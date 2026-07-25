@@ -1,0 +1,268 @@
+:root {
+  color: #242422;
+  background: #f4f4f1;
+  font-family:
+    Inter, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  min-width: 720px;
+  min-height: 480px;
+  overflow: hidden;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-rows: 64px minmax(0, 1fr) 28px;
+  width: 100%;
+  height: 100%;
+  background: #f4f4f1;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px;
+  border-bottom: 1px solid #d9d9d4;
+  background: #fafaf8;
+}
+
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.identity > div {
+  display: grid;
+  gap: 1px;
+}
+
+.identity strong {
+  font-size: 14px;
+  letter-spacing: 0;
+}
+
+.identity span:not(.monogram) {
+  color: #777770;
+  font-size: 12px;
+}
+
+.monogram {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid #242422;
+  border-radius: 4px;
+  background: #242422;
+  color: #ffffff;
+  font-family: Georgia, serif;
+  font-size: 17px;
+}
+
+.runtime-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #555550;
+  font-size: 12px;
+}
+
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2d8a55;
+  box-shadow: 0 0 0 3px #dcecdf;
+}
+
+.status-dot--preview,
+.status-dot--loading {
+  background: #a46c18;
+  box-shadow: 0 0 0 3px #eee3cd;
+}
+
+.status-dot--error {
+  background: #a53c35;
+  box-shadow: 0 0 0 3px #efdad7;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(280px, 42%) minmax(360px, 1fr);
+  min-height: 0;
+}
+
+.avatar-stage {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  place-items: center;
+  overflow: hidden;
+  border-right: 1px solid #d9d9d4;
+  background: #e8e8e3;
+}
+
+.stage-label {
+  position: absolute;
+  top: 20px;
+  left: 20px;
+  color: #7d7d75;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.avatar-placeholder {
+  display: grid;
+  width: min(220px, 58%);
+  aspect-ratio: 3 / 4;
+  place-items: end center;
+  border: 1px dashed #a5a59d;
+  border-radius: 6px 6px 0 0;
+  color: #74746d;
+}
+
+.avatar-placeholder span {
+  margin-bottom: 22px;
+  font-family: Georgia, "Microsoft YaHei UI", serif;
+  font-size: 22px;
+}
+
+.stage-status {
+  position: absolute;
+  right: 20px;
+  bottom: 18px;
+  left: 20px;
+  display: flex;
+  justify-content: space-between;
+  color: #686862;
+  font-size: 11px;
+}
+
+.conversation {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-width: 0;
+  background: #fafaf8;
+}
+
+.conversation-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 28px 30px 20px;
+  border-bottom: 1px solid #e4e4df;
+}
+
+.eyebrow {
+  color: #9c3f38;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+h1 {
+  margin: 4px 0 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.mode-label {
+  color: #686862;
+  font-size: 11px;
+}
+
+.timeline {
+  min-height: 0;
+  padding: 28px 30px;
+  overflow-y: auto;
+}
+
+.message {
+  max-width: 520px;
+  padding-left: 14px;
+  border-left: 2px solid #9c3f38;
+}
+
+.speaker {
+  color: #777770;
+  font-size: 11px;
+}
+
+.message p {
+  margin: 6px 0 0;
+  font-size: 15px;
+  line-height: 1.7;
+}
+
+.composer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 54px;
+  margin: 0 30px 26px;
+  padding: 0 14px;
+  border: 1px solid #d7d7d1;
+  border-radius: 5px;
+  background: #f0f0ec;
+  color: #82827b;
+  font-size: 12px;
+}
+
+.composer-state {
+  color: #9c3f38;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  border-top: 1px solid #d9d9d4;
+  background: #242422;
+  color: #d9d9d4;
+  font-size: 10px;
+}
+
+@media (max-width: 760px) {
+  .workspace {
+    grid-template-columns: minmax(240px, 36%) minmax(360px, 1fr);
+  }
+
+  .conversation-header,
+  .timeline {
+    padding-right: 20px;
+    padding-left: 20px;
+  }
+
+  .composer {
+    margin-right: 20px;
+    margin-left: 20px;
+  }
+}

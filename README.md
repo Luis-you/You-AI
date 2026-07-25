@@ -4,7 +4,7 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 ## 当前状态
 
-项目处于 **阶段 0：风险 PoC 准备期**。目前已完成技术方案、参考项目评审、Git 初始化和本地 Live2D 资产整理，尚未创建 Tauri/React 业务代码，也没有可运行程序。
+项目处于 **阶段 0：风险 PoC**。`P0-001` 已完成：Tauri 2、React、TypeScript 桌面空壳可以在 Windows 上开发运行和构建。当前界面提供最小 Rust IPC 健康检查，尚未接入 Live2D、对话、记忆或 Provider。
 
 准确进度、下一任务和阻塞项见 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。不要根据方案中的目标目录推断代码已经存在。
 
@@ -29,6 +29,23 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 - 两个隔离 Worker：本地模型、代码工具
 
 完整设计见 [`YOU_AI_SOLUTION.md`](YOU_AI_SOLUTION.md)。
+
+## 本地开发
+
+已验证环境：Node.js 24、pnpm 11、Rust 1.97.1 MSVC、Visual Studio 2022 C++ 工具和 WebView2 Runtime。
+
+```powershell
+pnpm install
+pnpm tauri dev
+```
+
+验证命令：
+
+```powershell
+pnpm build
+pnpm tauri build --debug --no-bundle
+cargo test --manifest-path src-tauri/Cargo.toml
+```
 
 ## 文档阅读顺序
 
