@@ -1,0 +1,28 @@
+# Local secrets and runtime data
+.env
+.env.*
+!.env.example
+/data/
+*.key
+*.pem
+
+# Purchased/private Live2D assets must not be pushed
+/assets/live2d/mari-idol-4k/
+/assets/live2d/mari-idol-8k/
+/assets/live2d/neko-mao-pro/
+
+# External source used for architecture study only
+/.reference/
+
+# Build output
+/dist/
+/target/
+/src-tauri/target/
+node_modules/
+
+# Local tooling
+.idea/
+.vscode/
+*.log
+Thumbs.db
+Desktop.ini
