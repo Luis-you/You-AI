@@ -44,7 +44,7 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 | 屏幕感知 | 首次启动引导选择 | 未选择时保持关闭，推荐按需模式 |
 | 音色克隆 | 首版关闭 | 权属和 Provider 保存/删除政策明确后再评估 |
 | 代码代理 | 首发 L3 | 当前任务内可写；删除、安装、联网和 Git 写操作仍需确认 |
-| Live2D | 4K 玛丽作为 MVP 默认模型 | 8K 作为高清选项，`mao_pro` 仅作本机测试 |
+| Live2D | 4K 玛丽作为 MVP 默认模型 | 三个模型允许非商业使用和重新分发；禁止商用；资产通过独立流程打包 |
 | 目标机器 | Ryzen 7 H 260 / 32 GB / RTX 5060 Laptop 8 GB | 不允许多个大型本地模型同时常驻 |
 
 ## MVP 范围
@@ -67,7 +67,7 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 - LLM 自动修改权限、安全策略或静态 Persona。
 - 自动覆写技能、自我修改代码或无限自主运行。
 - 在缺少评测数据时训练或微调自有大模型。
-- 未经确认的音色克隆和第三方模型再分发。
+- 音色克隆和任何现有 Live2D 资产的商业使用。
 
 ## 核心原则
 
@@ -352,9 +352,9 @@ flowchart LR
 
 | 模型 | 本地路径 | 用途 | Git/发布策略 |
 |---|---|---|---|
-| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/玛丽偶像4K_vts/` | MVP 默认 | Git 忽略；保存购买和授权凭证 |
-| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/玛丽偶像 _vts/` | 高清选项 | Git 忽略；保存购买和授权凭证 |
-| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | 动作/表情测试 | Git 忽略；未确认再分发权前不进入发布包 |
+| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/玛丽偶像4K_vts/` | MVP 默认 | 允许非商用及重新分发；禁止商用；Git 忽略 |
+| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/玛丽偶像 _vts/` | 高清选项 | 允许非商用及重新分发；禁止商用；Git 忽略 |
+| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | 动作/表情测试 | 允许非商用及重新分发；禁止商用；Git 忽略 |
 
 玛丽模型为 Cubism `model3.json` Version 3，含 61 个参数和 42 个部件。4K/8K 包只有 `慌张`、`露齿笑` 两个表情，没有 `motion3.json`，且 EyeBlink/LipSync 分组为空。应用 Manifest 必须显式绑定：
 
@@ -365,7 +365,7 @@ flowchart LR
 - 身体：`ParamBodyAngleX`、`ParamBodyAngleY`、`ParamBodyAngleZ`。
 - 呼吸：`ParamBreath`。
 
-不得修改购买模型原文件；表情注册和参数映射放在应用侧 Manifest。
+三个模型均可用于 You AI 的非商业开发、运行和重新分发，但不得用于商业用途。模型文件当前保持 Git 忽略，通过独立资产打包流程加入非商业安装包；发布包必须附带模型来源和非商业限制说明。不得修改购买模型原文件；表情注册和参数映射放在应用侧 Manifest。
 
 ### 音频链路
 
@@ -549,12 +549,11 @@ F:\you_ai\
 
 以下项目不阻塞阶段 0，但阻塞对应功能发布：
 
-1. 验证购买模型的 Cubism 兼容性，并在仓库外归档购买凭证和再分发范围。
+1. 验证购买模型的 Cubism 兼容性，并在仓库外归档允许非商业使用和重新分发的授权凭证。
 2. 确认 MiMo 账户实际可用模型 ID、限流、流式能力和价格。
 3. 设定 API 月度预算、软告警和硬停止阈值。
 4. 明确克隆音色权属及 Provider 音频保存/删除政策。
 5. 基准测试后冻结 Whisper 和 BGE-M3 量化规格。
-6. 确认 N.E.K.O `mao_pro` 的独立资产再分发权。
 
 ## 外部参考边界
 
@@ -569,4 +568,4 @@ N.E.K.O 参考代码固定在 `.reference/N.E.K.O` 的 `main@3412ed5`，只用�
 - Live2D 模型发现、路径校验、情绪映射和 fallback。
 - MiMo TTS Provider 的协议适配方式。
 
-不复制其 Python 三服务、ZeroMQ、JSON 多存储、大型插件系统和多 Avatar 技术栈。若复用 Apache-2.0 代码，必须保留对应版权、LICENSE 和 NOTICE；模型资产单独确认授权。
+不复制其 Python 三服务、ZeroMQ、JSON 多存储、大型插件系统和多 Avatar 技术栈。若复用 Apache-2.0 代码，必须保留对应版权、LICENSE 和 NOTICE。现有模型资产允许非商业使用和重新分发，但禁止商业使用，发布时必须保留来源和限制说明。
