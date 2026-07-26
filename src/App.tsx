@@ -191,7 +191,7 @@ function App() {
 
         <div className="avatar-placeholder" aria-hidden="true">
           <div className="avatar-mark">辉夜</div>
-          <span>Live2D 待加载</span>
+          <span>mao_pro 待加载</span>
         </div>
 
         <section className="companion-panel" aria-label="桌宠状态">

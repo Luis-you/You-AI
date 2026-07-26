@@ -69,9 +69,9 @@ AI 或开发者开始工作前按以下顺序阅读：
 
 | 模型 | 路径 | 用途 |
 |---|---|---|
-| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/` | MVP 默认模型 |
-| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/` | 高清选项 |
-| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | 动作和表情测试 |
+| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | P0-003 首选加载模型 |
+| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/` | MVP 备选模型 |
+| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/` | 高清备选模型 |
 
 三个模型均已确认可以用于 You AI 的非商业开发、运行和重新分发，但禁止商业使用。模型目录当前继续由 `.gitignore` 排除，避免二进制资产误入源码提交；非商业安装包可以通过独立打包流程包含模型，并随包保留来源与非商业限制说明。
 

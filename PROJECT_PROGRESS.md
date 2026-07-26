@@ -33,7 +33,7 @@
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
 | 测试 | 前端生产构建、Tauri debug build、Rust test、原生窗口和响应式回归已通过；当前 2 个 Rust 单元测试 |
 | 当前阶段 | 阶段 0 风险 PoC，P0-001/P0-002 已完成 |
-| 默认 Live2D | 玛丽偶像 4K |
+| 默认 Live2D | P0-003 首选 N.E.K.O `mao_pro`；MVP 默认待加载 PoC 后确认 |
 | AI Provider | MiMo 优先，接口尚未实测 |
 | 本地模型 | Whisper.cpp、BGE-M3，规格尚未基准冻结 |
 | 数据库 | 计划使用 SQLite/SQLCipher，尚未创建 schema |
@@ -96,7 +96,7 @@
 
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
-| P0-003 | P0 | Live2D 4K 模型加载 PoC | 加载本地 4K 模型的最小渲染页 | 模型非空白、比例正确，30/60 FPS 可切换，资源错误可诊断 |
+| P0-003 | P0 | N.E.K.O `mao_pro` 模型加载 PoC | 加载本地 `mao_pro` 的最小渲染页 | 模型非空白、比例正确，30/60 FPS 可切换，资源错误可诊断 |
 | P0-004 | P0 | Live2D 参数绑定 PoC | 应用侧 Avatar Manifest | 眨眼、呼吸、视线、口型可独立驱动，不修改模型原文件 |
 | P0-005 | P0 | MiMo Provider 连通性验证 | 独立 smoke test 和能力记录 | 文本、视觉、TTS 分别记录模型 ID、流式、延迟、限流和费用 |
 | P0-006 | P0 | 本地模型基准 | Whisper/BGE-M3 基准报告 | 记录 CPU/GPU、内存、显存、延迟和降级规格 |
@@ -132,7 +132,7 @@
 - 默认屏幕感知关闭，首次启动引导选择。
 - 音色克隆关闭。
 - 代码代理首发 L3，高风险操作确认。
-- 4K 玛丽模型作为 MVP 默认模型。
+- P0-003 首选 N.E.K.O `mao_pro`；玛丽偶像 4K/8K 保留为后续备选，MVP 默认在加载 PoC 后确认。
 - 三个现有 Live2D 模型允许非商业使用和重新分发，但禁止商业使用；源码 Git 与资产打包分离。
 - 原始截图和音频默认不落盘。
 
@@ -154,9 +154,9 @@
 
 | 资产 | 路径 | 状态 |
 |---|---|---|
-| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/玛丽偶像4K_vts/` | 已解压、引用完整、允许非商业重新分发、Git 忽略 |
-| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/玛丽偶像 _vts/` | 已解压、引用完整、允许非商业重新分发、Git 忽略 |
-| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | 已复制、引用完整、允许非商业重新分发、Git 忽略 |
+| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | P0-003 首选；引用完整、允许非商业重新分发、Git 忽略 |
+| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/玛丽偶像4K_vts/` | 已解压、引用完整、后续备选、允许非商业重新分发、Git 忽略 |
+| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/玛丽偶像 _vts/` | 已解压、引用完整、高清备选、允许非商业重新分发、Git 忽略 |
 | N.E.K.O 源码 | `.reference/N.E.K.O/` | `main@3412ed5`、Git 忽略 |
 
 ## 已知清理项
@@ -176,6 +176,7 @@
 - 记录三个 Live2D 模型“允许非商业使用和重新分发、禁止商业使用”的授权结论。
 - 完成 P0-001：Tauri 2 + React + TypeScript 桌面空壳、Rust IPC、前端与原生构建及窗口验收。
 - 完成 P0-002：透明无边框置顶窗口、拖动和窗口控制、鼠标穿透与全局恢复热键、窗口状态恢复；完成 DPR 1/1.5 响应式和重启验收。
+- 将 P0-003 首选模型切换为 N.E.K.O `mao_pro`；模型渲染尚未开始。
 
 ### P0-002 任务交接
 
@@ -188,7 +189,7 @@
 关键决策：使用官方 window-state 插件保存位置/尺寸；穿透状态只保存在运行时；使用 Ctrl+Shift+Y 作为全局恢复热键；按钮使用 lucide-react 图标。
 验证命令与结果：pnpm build 通过；pnpm tauri build --debug --no-bundle 通过；cargo test --manifest-path src-tauri/Cargo.toml 通过（2 个测试）；pnpm audit --prod 无已知漏洞；原生 WebView2 透明/置顶/按钮/穿透恢复/重启位置恢复通过；浏览器 420×640 DPR 1.5 与 360×520 DPR 1 无溢出且无控制台错误。
 未解决问题：当前机器未切换到第二块不同 DPI 显示器；自动化拖动 API 未能独立报告坐标变化，但显式 startDragging() 已接入，系统窗口移动模式验证了位置持久化链路。
-建议下一任务：P0-003，加载本地玛丽偶像 4K Live2D 模型并建立资源错误诊断。
+建议下一任务：P0-003，加载本地 N.E.K.O `mao_pro` Live2D 模型并建立资源错误诊断。
 ```
 
 ## AI 任务交接模板

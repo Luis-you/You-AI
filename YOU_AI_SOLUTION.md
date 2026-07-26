@@ -1,7 +1,7 @@
 # You AI 技术方案
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v1.2，阶段 0 PoC 进行中。
+> 当前状态：v1.3，阶段 0 PoC 进行中。
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
@@ -45,7 +45,7 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 | 屏幕感知 | 首次启动引导选择 | 未选择时保持关闭，推荐按需模式 |
 | 音色克隆 | 首版关闭 | 权属和 Provider 保存/删除政策明确后再评估 |
 | 代码代理 | 首发 L3 | 当前任务内可写；删除、安装、联网和 Git 写操作仍需确认 |
-| Live2D | 4K 玛丽作为 MVP 默认模型 | 三个模型允许非商业使用和重新分发；禁止商用；资产通过独立流程打包 |
+| Live2D | P0-003 首选 N.E.K.O `mao_pro`；MVP 默认待加载 PoC 后确认 | 三个模型允许非商业使用和重新分发；禁止商用；资产通过独立流程打包 |
 | 目标机器 | Ryzen 7 H 260 / 32 GB / RTX 5060 Laptop 8 GB | 不允许多个大型本地模型同时常驻 |
 
 ## MVP 范围
@@ -353,9 +353,9 @@ flowchart LR
 
 | 模型 | 本地路径 | 用途 | Git/发布策略 |
 |---|---|---|---|
-| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/玛丽偶像4K_vts/` | MVP 默认 | 允许非商用及重新分发；禁止商用；Git 忽略 |
-| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/玛丽偶像 _vts/` | 高清选项 | 允许非商用及重新分发；禁止商用；Git 忽略 |
-| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | 动作/表情测试 | 允许非商用及重新分发；禁止商用；Git 忽略 |
+| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | P0-003 首选加载模型 | 允许非商用及重新分发；禁止商用；Git 忽略 |
+| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/玛丽偶像4K_vts/` | MVP 备选 | 允许非商用及重新分发；禁止商用；Git 忽略 |
+| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/玛丽偶像 _vts/` | 高清备选 | 允许非商用及重新分发；禁止商用；Git 忽略 |
 
 玛丽模型为 Cubism `model3.json` Version 3，含 61 个参数和 42 个部件。4K/8K 包只有 `慌张`、`露齿笑` 两个表情，没有 `motion3.json`，且 EyeBlink/LipSync 分组为空。应用 Manifest 必须显式绑定：
 
