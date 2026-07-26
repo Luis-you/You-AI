@@ -4,7 +4,7 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 ## 当前状态
 
-项目处于 **阶段 0：风险 PoC**。`P0-001` 至 `P0-008` 已完成。P0-008 已验证单窗口 Windows Graphics Capture、每显示器 DPI 物理坐标、内存不落盘和真实密码控件过滤；当前机器只有一块物理显示器，双显示器实测保留为后续待验证项。透明桌宠窗口可真实渲染本地阿洛娜 4.6 Live2D 模型，并已完成应用侧参数绑定，当前固定 60 FPS；MiMo 的模型列表、文本、脱敏视觉输入、TTS 协议与错误边界已验证。本机 Whisper `large-v3-turbo` Q5_0 已验证 CUDA 优先、CPU 回退，BGE-M3 INT8 保持 CPU；SQLCipher、FTS5 与 `sqlite-vec` 已完成 Windows 打包兼容性 PoC。正式对话、音频播放和长期记忆库尚未接入。
+项目处于 **阶段 0：风险 PoC 已完成**。`P0-001` 至 `P0-009` 已完成，6 项高风险依赖决策已固化为 [`docs/adr/`](docs/adr/README.md) 下的 ADR。P0-008 已验证单窗口 Windows Graphics Capture、每显示器 DPI 物理坐标、内存不落盘和真实密码控件过滤；当前机器只有一块物理显示器，双显示器实测保留为后续待验证项。透明桌宠窗口可真实渲染本地阿洛娜 4.6 Live2D 模型，并已完成应用侧参数绑定，当前固定 60 FPS；MiMo 的模型列表、文本、脱敏视觉输入、TTS 协议与错误边界已验证。本机 Whisper `large-v3-turbo` Q5_0 已验证 CUDA 优先、CPU 回退，BGE-M3 INT8 保持 CPU；SQLCipher、FTS5 与 `sqlite-vec` 已完成 Windows 打包兼容性 PoC。正式对话、音频播放和长期记忆库尚未接入，属于阶段 1 起的工作。
 
 准确进度、下一任务和阻塞项见 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。不要根据方案中的目标目录推断代码已经存在。
 
@@ -59,12 +59,14 @@ AI 或开发者开始工作前按以下顺序阅读：
 1. `README.md`：项目目标和入口。
 2. `PROJECT_PROGRESS.md`：当前事实、下一任务、阻塞项。
 3. `YOU_AI_SOLUTION.md`：稳定架构和工程约束。
-4. `docs/N_E_K_O_REFERENCE_REVIEW.md`：需要参考 N.E.K.O 时再读。
+4. `docs/adr/`：已验证的架构决策记录，修改冻结约束前必读。
+5. `docs/N_E_K_O_REFERENCE_REVIEW.md`：需要参考 N.E.K.O 时再读。
 
 文档职责不能混用：
 
 - 实际完成状态只写入 `PROJECT_PROGRESS.md`。
 - 稳定技术决策和模块边界写入 `YOU_AI_SOLUTION.md`。
+- 已验证决策的背景、证据和被拒替代方案写入 `docs/adr/`。
 - 调研过程和外部项目分析放在 `docs/`。
 
 ## 本地资产

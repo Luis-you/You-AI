@@ -1,13 +1,13 @@
 # You AI 技术方案
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v1.5，阶段 0 PoC 进行中。
+> 当前状态：v1.6，阶段 0 PoC 已完成，决策固化于 `docs/adr/`。
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
 ## 文档职责
 
-本文回答“要构建什么、采用什么架构、模块边界是什么、如何验收”。实际完成状态、下一任务和阻塞项以 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md) 为唯一事实源。
+本文回答"要构建什么、采用什么架构、模块边界是什么、如何验收"。实际完成状态、下一任务和阻塞项以 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md) 为唯一事实源；已验证决策的背景、实测证据和被拒替代方案见 [`docs/adr/`](docs/adr/README.md)。
 
 开发时遵守以下规则：
 
@@ -548,7 +548,7 @@ F:\you_ai\
 
 ### 阶段 0：风险 PoC
 
-验证透明窗口、当前 Live2D 模型、Cubism 兼容性、参数绑定、Windows Capture、Whisper、BGE-M3、`sqlite-vec` 和 MiMo Provider。退出条件是所有高风险依赖都有实测结论或已验证替代方案。
+验证透明窗口、当前 Live2D 模型、Cubism 兼容性、参数绑定、Windows Capture、Whisper、BGE-M3、`sqlite-vec` 和 MiMo Provider。退出条件是所有高风险依赖都有实测结论或已验证替代方案。已满足：结论固化为 `docs/adr/` 的 ADR-0001 至 ADR-0006；双显示器实测保留为后续验证项。
 
 ### 阶段 1：桌宠骨架
 

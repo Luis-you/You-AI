@@ -2,7 +2,7 @@
 
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
 > 最后更新：2026-07-26。
-> 当前阶段：阶段 0 - 风险 PoC。
+> 当前阶段：阶段 0 - 风险 PoC 已完成（双显示器实测保留为后续验证项）；下一步规划阶段 1 桌宠骨架。
 > 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。系统托盘可打开独立的“阿洛娜的房间”设置窗口，MiMo 模型列表、文本、脱敏视觉输入、TTS 协议和错误边界已验证。P0-008 已完成单窗口内存抓帧、物理 DPI 坐标和真实密码控件脱敏验证；双显示器实测列为后续待验证项，不阻塞 PoC 完成。正式对话、音频播放和记忆尚未接入。
 
 ## AI 开发前必读
@@ -32,7 +32,7 @@
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
 | 测试 | 前端生产构建、隔离 Tauri debug build、Rust test、原生窗口和响应式回归已通过；P0-008 新增 2 个诊断单元测试及真实密码控件验证 |
-| 当前阶段 | 阶段 0 风险 PoC，P0-001 至 P0-008 已完成；下一项 P0-009 |
+| 当前阶段 | 阶段 0 已完成（P0-001 至 P0-009）；6 项高风险依赖决策已固化为 `docs/adr/` ADR；下一步规划阶段 1 |
 | 默认 Live2D | 阿洛娜 4.6；P0-004 已完成 |
 | AI Provider | MiMo 优先；`/v1/models`、文本、脱敏视觉输入、TTS 协议及 400/401 错误边界已实测。设置窗口按聊天/代码、视觉、TTS、STT、嵌入分别呈现真实接入状态 |
 | 本地模型 | Whisper `large-v3-turbo` Q5_0：CUDA 优先、CPU 回退均已实测；BGE-M3 INT8 ONNX 固定 CPU |
@@ -104,9 +104,20 @@
 - [x] 前端构建与隔离 Tauri debug `--no-bundle` 构建通过，正式产物为 `you-ai.exe`。
 - 后续待验证：当前机器只枚举到 1 块物理显示器；第二显示器（含负坐标或不同 DPI）的实际抓帧/坐标验收不阻塞本 PoC 完成。
 
+### P0-009 阶段 0 ADR 汇总
+
+- [x] 建立 `docs/adr/` 目录、索引和 ADR 模板；规则为"只固化已有实测结论的决策"。
+- [x] ADR-0001：Tauri 2 + Rust 模块化单体与透明置顶桌宠窗口（P0-001/P0-002）。
+- [x] ADR-0002：Cubism Core 5 + PixiJS 与应用侧 Manifest 参数绑定（P0-003/P0-004）。
+- [x] ADR-0003：能力路由的 MiMo Provider Adapter、`reasoning_content` 隔离与凭据管理器密钥存储（P0-005）。
+- [x] ADR-0004：Whisper `large-v3-turbo` Q5_0 CUDA 优先/CPU 回退与 BGE-M3 INT8 ONNX CPU 基线（P0-006）。
+- [x] ADR-0005：SQLCipher + FTS5 + `sqlite-vec` 静态扩展与索引可重建原则（P0-007）。
+- [x] ADR-0006：Windows Graphics Capture + UIA 只读脱敏摘要与回退帧禁上传约束（P0-008）。
+- [x] 每份 ADR 均包含实测证据、被拒替代方案和剩余风险；阶段 0 退出条件（所有高风险依赖有实测结论或替代方案）已满足。
+
 ## 正在进行
 
-当前没有进行中的编码任务。下一任务为 `P0-009`：阶段 0 ADR 汇总。
+当前没有进行中的编码任务。阶段 0 已收尾；下一步为规划阶段 1 桌宠骨架的任务清单（P1-001 起）。
 
 ## 下一任务
 
@@ -120,9 +131,9 @@
 | P0-006 | P0 | 本地模型基准 | Whisper/BGE-M3 基准报告 | 已完成：CPU/GPU Whisper、BGE-M3 CPU 规格、延迟、内存与功能降级策略均已记录 |
 | P0-007 | P0 | SQLite 能力 PoC | SQLCipher、FTS5、`sqlite-vec` 最小验证 | 已完成：Windows 打包环境可链接，迁移与索引重建通过；中文 FTS 分词待阶段 3 单独解决 |
 | P0-008 | P1 | Windows Capture/UIA PoC | 单窗口捕获和结构摘要样例 | 已完成：单屏/DPI/密码过滤通过；双显示器实测列为后续待验证 |
-| P0-009 | P1 | 阶段 0 ADR 汇总 | `docs/adr/` 下的决策记录 | 每项高风险依赖都有实测结论或替代方案 |
+| P0-009 | P1 | 阶段 0 ADR 汇总 | `docs/adr/` 下的决策记录 | 已完成：6 项高风险依赖均有 ADR，含实测结论、替代方案与剩余风险 |
 
-推荐下一步：执行 `P0-009`，将已验证的阶段 0 决策固化为 ADR；双显示器实测继续保留为后续待验证项。验证脚本为 `powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl`。
+推荐下一步：规划阶段 1 桌宠骨架的任务清单（P1-001 起：正式聊天 UI、流式回复、Provider 配置持久化、基础数据库）。双显示器实测继续保留为后续待验证项，连接第二显示器后重跑 `powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl`。
 
 ### P0-005 执行准备
 
@@ -142,8 +153,8 @@
 
 | 阶段 | 状态 | 说明 |
 |---|---|---|
-| 0 风险 PoC | 进行中 | P0-001 至 P0-008 已完成；下一项 P0-009 ADR 汇总 |
-| 1 桌宠骨架 | 未开始 | 依赖阶段 0 结论 |
+| 0 风险 PoC | 已完成 | P0-001 至 P0-009 全部完成；决策固化于 `docs/adr/`；双显示器实测为后续验证项 |
+| 1 桌宠骨架 | 未开始 | 阶段 0 结论已就绪，待规划 P1 任务清单 |
 | 2 语音闭环 | 未开始 | 依赖音频和 TTS PoC |
 | 3 记忆 v1 | 未开始 | 依赖数据库 PoC |
 | 4 屏幕理解 | 未开始 | 依赖 Capture/UIA PoC |
@@ -225,6 +236,7 @@
 - 完成 P0-005 Provider 边界 smoke test：新增 `scripts/mimo-provider-boundary-smoke.ps1`，验证错误 Key 的 401、无效模型的 400 与 `error.code`/`error.message` 结构；服务未公开限流/价格/追踪头，未人为触发 429。用户明确不设置项目月度费用硬上限。
 - 完成 P0-006：下载并校验 Whisper `large-v3-turbo` Q5_0 与 BGE-M3 INT8 ONNX；新增可复现的安装与基准脚本。Ryzen 7 H 260 CPU 上两次完整运行中，Whisper 对 11 秒公开样本的独立进程转写为 10.91–11.57 秒、峰值 808.3–808.8 MiB；BGE-M3 batch 1 中位推理为 14.12–15.01 ms、batch 8 为 75.40–75.77 ms，首次会话加载约 4.8 秒。Whisper CUDA 12.4 运行时在 RTX 5060 Laptop（compute capability 12.0）上完成同一转写为 1.49 秒，成为默认加速路径。
 - 完成 P0-007：固定 `rusqlite 0.40.1` SQLCipher vendored OpenSSL 与 `sqlite-vec 0.1.9`，新增可复现存储 PoC 脚本。错误 key 读取失败、WAL、FTS5、版本化迁移/回滚、vec0 最近邻与索引重建均通过；隔离 Cargo 目标目录生成 Tauri debug `you-ai.exe`。当前 FTS5 `unicode61` 仅证明英文关键词能力，中文分词留待阶段 3。
+- 完成 P0-009：新建 `docs/adr/`（索引 + ADR-0001 至 ADR-0006），将阶段 0 已验证的桌面外壳、Live2D、MiMo Provider、本地模型、存储和屏幕感知决策固化为 ADR，每份含实测证据、被拒替代方案和剩余风险；阶段 0 标记为已完成。
 
 ### P0-002 任务交接
 
@@ -352,6 +364,20 @@
 验证命令与结果：powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl 通过；2 个纯单元测试通过。实际前台窗口抓到 2560×1528 BGRA8 内存帧，窗口 DPI 为 144，显示器物理矩形为 0,0,2560,1600。临时空 Windows 密码框抓到 542×216 内存帧，UIA 识别 1 个密码控件并报告已脱敏。pnpm build、cargo build --locked --manifest-path src-tauri/Cargo.toml --bins --features tauri/custom-protocol、pnpm tauri build --debug --no-bundle 均通过，正式产物为 .tmp-p0-008/cargo-target/debug/you-ai.exe。
 后续待验证：当前机器只枚举到一块物理显示器，尚未在第二显示器或不同 DPI/负坐标场景完成真实抓帧验收；辅助窗口排除 API 在当前系统不受支持。
 建议下一任务：P0-009 ADR 汇总。连接第二显示器后重跑 P0-008 验证脚本并检查每个显示器物理矩形和目标窗口帧尺寸。
+```
+
+### P0-009 任务交接
+
+```text
+任务 ID：P0-009
+状态：完成
+日期：2026-07-26
+目标：将阶段 0 已验证的高风险决策固化为 docs/adr/ 下的架构决策记录，收尾阶段 0。
+变更文件：docs/adr/README.md、docs/adr/0001-desktop-shell-tauri.md、docs/adr/0002-live2d-cubism5-pixi.md、docs/adr/0003-mimo-capability-provider.md、docs/adr/0004-local-models-whisper-bge.md、docs/adr/0005-storage-sqlcipher-sqlite-vec.md、docs/adr/0006-perception-wgc-uia.md、PROJECT_PROGRESS.md、README.md、YOU_AI_SOLUTION.md。
+关键决策：ADR 只固化已有实测结论的决策，记录"为什么"，实现状态仍以本文为唯一事实源；每份 ADR 固定包含实测证据、被拒替代方案和剩余风险三节；修改已接受的 ADR 需要新实测证据并遵循冻结约束修改流程。6 项高风险依赖（桌面外壳、Live2D、MiMo Provider、本地模型、存储、屏幕感知）一一对应 ADR-0001 至 ADR-0006。
+验证命令与结果：纯文档任务，未触碰代码；git status 确认仅新增 docs/adr/ 7 个文件并更新 3 份文档；人工核对 ADR 事实均来自本文已验证的 PoC 结论，无新增未验证断言。
+未解决问题：双显示器实测（V-001）仍为后续验证项，已记入 ADR-0006 剩余风险；B-002 音色授权、B-005 Cubism Core 发布授权继续挂起，不阻塞开发。
+建议下一任务：规划阶段 1 桌宠骨架任务清单（P1-001 起：正式聊天 UI、流式回复、Provider 配置持久化、基础数据库），经用户确认后开始实施。
 ```
 
 不要粘贴大段日志或代码 diff。只记录下一位 AI 能据此继续工作的事实。
