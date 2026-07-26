@@ -56,7 +56,6 @@ pub(crate) struct ProviderCallCompletion<'a> {
 #[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct ProviderCallRecord {
-    pub(crate) id: String,
     pub(crate) status: String,
     pub(crate) latency_ms: Option<i64>,
     pub(crate) prompt_tokens: Option<i64>,
@@ -152,7 +151,10 @@ impl Storage {
         Ok(record)
     }
 
-    pub(crate) fn list_messages(&self, conversation_id: &str) -> Result<Vec<MessageRecord>, String> {
+    pub(crate) fn list_messages(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<MessageRecord>, String> {
         let connection = self.connection();
         let mut statement = connection
             .prepare(
@@ -167,10 +169,7 @@ impl Storage {
             .map_err(|error| format!("消息记录解析失败：{error}"))
     }
 
-    pub(crate) fn begin_provider_call(
-        &self,
-        call: NewProviderCall<'_>,
-    ) -> Result<String, String> {
+    pub(crate) fn begin_provider_call(&self, call: NewProviderCall<'_>) -> Result<String, String> {
         let id = new_record_id()?;
         let connection = self.connection();
         connection
@@ -224,7 +223,7 @@ impl Storage {
         let connection = self.connection();
         connection
             .query_row(
-                "SELECT id, status, latency_ms, prompt_tokens, completion_tokens,
+                "SELECT status, latency_ms, prompt_tokens, completion_tokens,
                         attempt_count, failure_category
                  FROM provider_calls ORDER BY started_at DESC, rowid DESC LIMIT 1",
                 [],
@@ -233,23 +232,6 @@ impl Storage {
             .optional()
             .map_err(|error| format!("无法读取最近 Provider 调用记录：{error}"))
     }
-}
-
-#[cfg(test)]
-fn read_provider_call(
-    connection: &Connection,
-    id: &str,
-) -> Result<Option<ProviderCallRecord>, String> {
-    connection
-        .query_row(
-            "SELECT id, status, latency_ms, prompt_tokens, completion_tokens,
-                    attempt_count, failure_category
-             FROM provider_calls WHERE id = ?1",
-            params![id],
-            map_provider_call,
-        )
-        .optional()
-        .map_err(|error| format!("无法读取 Provider 调用记录：{error}"))
 }
 
 fn read_conversation(
@@ -290,13 +272,12 @@ fn map_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
 #[cfg(test)]
 fn map_provider_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProviderCallRecord> {
     Ok(ProviderCallRecord {
-        id: row.get(0)?,
-        status: row.get(1)?,
-        latency_ms: row.get(2)?,
-        prompt_tokens: row.get(3)?,
-        completion_tokens: row.get(4)?,
-        attempt_count: row.get(5)?,
-        failure_category: row.get(6)?,
+        status: row.get(0)?,
+        latency_ms: row.get(1)?,
+        prompt_tokens: row.get(2)?,
+        completion_tokens: row.get(3)?,
+        attempt_count: row.get(4)?,
+        failure_category: row.get(5)?,
     })
 }
 

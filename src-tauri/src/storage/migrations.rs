@@ -154,10 +154,7 @@ mod tests {
             .execute("INSERT INTO schema_migrations (version) VALUES (1)", [])
             .expect("mark version one");
         connection
-            .execute(
-                "INSERT INTO conversations (id) VALUES ('conversation')",
-                [],
-            )
+            .execute("INSERT INTO conversations (id) VALUES ('conversation')", [])
             .expect("insert conversation");
         connection
             .execute(
@@ -178,7 +175,9 @@ mod tests {
         let messages = connection
             .prepare("SELECT content, sequence FROM messages ORDER BY sequence")
             .expect("prepare message query")
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
             .expect("query messages")
             .collect::<Result<Vec<_>, _>>()
             .expect("read messages");

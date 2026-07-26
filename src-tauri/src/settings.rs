@@ -214,7 +214,10 @@ mod tests {
             settings.provider.vision_model.as_deref(),
             Some(DEFAULT_VISION_MODEL)
         );
-        assert_eq!(settings.provider.tts_model.as_deref(), Some(DEFAULT_TTS_MODEL));
+        assert_eq!(
+            settings.provider.tts_model.as_deref(),
+            Some(DEFAULT_TTS_MODEL)
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

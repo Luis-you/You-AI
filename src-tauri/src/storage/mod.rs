@@ -44,22 +44,22 @@ impl Storage {
         let database_path = data_dir.join(DATABASE_FILE);
         let key_hex = key::load_or_create_key(&data_dir.join(WRAPPED_KEY_FILE))?;
 
-        let mut connection = Connection::open(&database_path)
-            .map_err(|error| format!("无法打开数据库：{error}"))?;
+        let mut connection =
+            Connection::open(&database_path).map_err(|error| format!("无法打开数据库：{error}"))?;
         configure_cipher(&connection, &key_hex)?;
 
         // 错误 key 打开旧库时首个查询即失败，避免带着错误状态继续运行。
         connection
             .query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-            .map_err(|error| {
-                format!("数据库密钥校验失败，文件可能已损坏或密钥不匹配：{error}")
-            })?;
+            .map_err(|error| format!("数据库密钥校验失败，文件可能已损坏或密钥不匹配：{error}"))?;
 
         let journal_mode: String = connection
             .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
             .map_err(|error| format!("无法启用 WAL：{error}"))?;
         if !journal_mode.eq_ignore_ascii_case("wal") {
-            return Err(format!("WAL 启用失败，当前 journal_mode 为 {journal_mode}。"));
+            return Err(format!(
+                "WAL 启用失败，当前 journal_mode 为 {journal_mode}。"
+            ));
         }
 
         let schema_version = migrations::apply(&mut connection)?;
@@ -168,7 +168,9 @@ mod tests {
             .expect("conversation persisted");
         assert_eq!(conversation.title.as_deref(), Some("第一次对话"));
 
-        let messages = reopened.list_messages(&conversation.id).expect("list messages");
+        let messages = reopened
+            .list_messages(&conversation.id)
+            .expect("list messages");
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].role, "user");
         assert_eq!(messages[1].model.as_deref(), Some("mimo-v2.5"));
@@ -183,7 +185,9 @@ mod tests {
 
         {
             let storage = Storage::open_in_dir(&dir).expect("open storage");
-            let conversation = storage.create_conversation(None).expect("create conversation");
+            let conversation = storage
+                .create_conversation(None)
+                .expect("create conversation");
             storage
                 .append_message(NewMessage {
                     conversation_id: &conversation.id,
@@ -235,7 +239,9 @@ mod tests {
     fn messages_keep_insertion_order_when_timestamps_match() {
         let dir = temp_data_dir("stable-order");
         let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let conversation = storage.create_conversation(None).expect("create conversation");
+        let conversation = storage
+            .create_conversation(None)
+            .expect("create conversation");
         let first = storage
             .append_message(NewMessage {
                 conversation_id: &conversation.id,
@@ -273,7 +279,9 @@ mod tests {
             )
             .expect("force timestamp and id collision ordering");
 
-        let messages = storage.list_messages(&conversation.id).expect("list messages");
+        let messages = storage
+            .list_messages(&conversation.id)
+            .expect("list messages");
         assert_eq!(messages[0].content, "first");
         assert_eq!(messages[1].content, "second");
 
@@ -285,7 +293,9 @@ mod tests {
     fn append_message_rolls_back_when_conversation_update_fails() {
         let dir = temp_data_dir("append-rollback");
         let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let conversation = storage.create_conversation(None).expect("create conversation");
+        let conversation = storage
+            .create_conversation(None)
+            .expect("create conversation");
         storage
             .connection()
             .execute_batch(
@@ -312,7 +322,9 @@ mod tests {
             .connection()
             .execute_batch("DROP TRIGGER fail_conversation_update")
             .expect("remove failure trigger");
-        let messages = storage.list_messages(&conversation.id).expect("list messages");
+        let messages = storage
+            .list_messages(&conversation.id)
+            .expect("list messages");
         assert!(messages.is_empty());
 
         drop(storage);

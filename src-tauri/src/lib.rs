@@ -2,16 +2,18 @@
 #[allow(dead_code)]
 mod storage_poc;
 
+mod provider;
 mod settings;
 mod storage;
-#[allow(dead_code)]
-mod provider;
 
+use provider::chat::{
+    ChatMessage, ChatRequest, ChatStreamEvent, MimoChatAdapter, StreamCancellation,
+};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Mutex,
+    Arc, Mutex,
 };
 use tauri::{
     menu::{Menu, MenuItem},
@@ -27,12 +29,59 @@ const MIMO_CREDENTIAL_TARGET: &str = "you-ai.mimo.api-key";
 const MIMO_CREDENTIAL_SERVICE: &str = "You AI";
 const MIMO_CREDENTIAL_ACCOUNT: &str = "MiMo API Key";
 const MIMO_API_KEY_ENV: &str = "YOU_AI_MIMO_API_KEY";
+const MAX_CHAT_MESSAGE_CHARS: usize = 16_000;
 
 #[derive(Default)]
 struct ClickThroughState(AtomicBool);
 
 /// 存储初始化结果：失败时应用继续运行，聊天等依赖存储的能力保持关闭并报告原因。
-struct StorageState(Result<storage::Storage, String>);
+struct StorageState(Result<Arc<storage::Storage>, String>);
+
+#[derive(Default)]
+struct ChatStreamState(Mutex<Option<ActiveChat>>);
+
+struct ActiveChat {
+    request_id: String,
+    cancellation: StreamCancellation,
+}
+
+impl ChatStreamState {
+    fn begin(&self, request_id: &str) -> Result<StreamCancellation, String> {
+        let mut active = self.0.lock().expect("chat stream lock");
+        if active.is_some() {
+            return Err("阿洛娜正在回复，请先等待当前回复结束或取消。".to_string());
+        }
+
+        let cancellation = StreamCancellation::default();
+        *active = Some(ActiveChat {
+            request_id: request_id.to_string(),
+            cancellation: cancellation.clone(),
+        });
+        Ok(cancellation)
+    }
+
+    fn cancel(&self, request_id: &str) -> bool {
+        let active = self.0.lock().expect("chat stream lock");
+        let Some(active) = active
+            .as_ref()
+            .filter(|active| active.request_id == request_id)
+        else {
+            return false;
+        };
+        active.cancellation.cancel();
+        true
+    }
+
+    fn finish(&self, request_id: &str) {
+        let mut active = self.0.lock().expect("chat stream lock");
+        if active
+            .as_ref()
+            .is_some_and(|active| active.request_id == request_id)
+        {
+            *active = None;
+        }
+    }
+}
 
 struct ProviderState {
     /// 设置文件所在目录；无法定位时拒绝保存并保留启动警告。
@@ -74,10 +123,7 @@ impl ProviderState {
         settings::save(data_dir, &updated)?;
 
         *self.settings.lock().expect("provider settings lock") = updated;
-        *self
-            .load_warning
-            .lock()
-            .expect("provider warning lock") = None;
+        *self.load_warning.lock().expect("provider warning lock") = None;
         Ok(())
     }
 }
@@ -122,6 +168,28 @@ struct ProviderSettingsInput {
     code_model: Option<String>,
     vision_model: Option<String>,
     tts_model: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatStreamInput {
+    request_id: String,
+    message: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ChatStreamDelta {
+    request_id: String,
+    content: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatStreamCompletion {
+    request_id: String,
+    attempts: u32,
+    latency_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -170,7 +238,7 @@ fn mimo_credential() -> Result<keyring::Entry, String> {
         MIMO_CREDENTIAL_SERVICE,
         MIMO_CREDENTIAL_ACCOUNT,
     )
-        .map_err(|error| format!("无法访问 Windows 凭据管理器：{error}"))
+    .map_err(|error| format!("无法访问 Windows 凭据管理器：{error}"))
 }
 
 fn mimo_api_key() -> Result<(String, ApiKeySource), String> {
@@ -333,6 +401,94 @@ fn list_mimo_models(state: State<'_, ProviderState>) -> Result<Vec<ProviderModel
         .collect())
 }
 
+#[tauri::command]
+async fn start_chat_stream(
+    app: tauri::AppHandle,
+    provider_state: State<'_, ProviderState>,
+    storage_state: State<'_, StorageState>,
+    chat_stream_state: State<'_, ChatStreamState>,
+    input: ChatStreamInput,
+) -> Result<ChatStreamCompletion, String> {
+    let request_id = input.request_id.trim();
+    if request_id.is_empty() || request_id.len() > 128 {
+        return Err("聊天请求标识无效，请重试。".to_string());
+    }
+
+    let message = input.message.trim();
+    if message.is_empty() {
+        return Err("请输入想对阿洛娜说的话。".to_string());
+    }
+    if message.chars().count() > MAX_CHAT_MESSAGE_CHARS {
+        return Err(format!(
+            "单条消息不能超过 {MAX_CHAT_MESSAGE_CHARS} 个字符。"
+        ));
+    }
+
+    let (base_url, model) = {
+        let settings = provider_state
+            .settings
+            .lock()
+            .expect("provider settings lock");
+        let model = settings
+            .provider
+            .chat_model
+            .clone()
+            .ok_or_else(|| "尚未选择聊天模型，请在设置的模型编队中保存。".to_string())?;
+        (settings.provider.base_url.clone(), model)
+    };
+    let api_key = mimo_api_key()?.0;
+    let storage = match &storage_state.0 {
+        Ok(storage) => Arc::clone(storage),
+        Err(error) => return Err(format!("聊天记录服务不可用：{error}")),
+    };
+    let adapter =
+        MimoChatAdapter::new(&base_url, api_key, storage).map_err(|error| error.message)?;
+    let cancellation = chat_stream_state.begin(request_id)?;
+    let event_request_id = request_id.to_string();
+    let result = adapter
+        .stream_chat(
+            ChatRequest::new(
+                model,
+                vec![ChatMessage::new(provider::chat::ChatRole::User, message)],
+                1_024,
+            ),
+            cancellation,
+            |event| match event {
+                ChatStreamEvent::ContentDelta(content) => app
+                    .emit(
+                        "chat-stream-delta",
+                        ChatStreamDelta {
+                            request_id: event_request_id.clone(),
+                            content,
+                        },
+                    )
+                    .map_err(|error| format!("无法发送流式聊天事件：{error}")),
+            },
+        )
+        .await;
+    chat_stream_state.finish(request_id);
+
+    result
+        .map(|result| ChatStreamCompletion {
+            request_id: request_id.to_string(),
+            attempts: result.attempts,
+            latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
+        })
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+fn cancel_chat_stream(
+    state: State<'_, ChatStreamState>,
+    request_id: String,
+) -> Result<bool, String> {
+    let request_id = request_id.trim();
+    if request_id.is_empty() {
+        return Err("聊天请求标识无效。".to_string());
+    }
+    Ok(state.cancel(request_id))
+}
+
 fn apply_click_through(
     window: &WebviewWindow,
     state: &ClickThroughState,
@@ -424,8 +580,11 @@ pub fn run() {
         .manage(ClickThroughState::default())
         .manage(ProviderState::initialize())
         .manage(StorageState(
-            storage::default_data_dir().and_then(|dir| storage::Storage::open_in_dir(&dir)),
+            storage::default_data_dir()
+                .and_then(|dir| storage::Storage::open_in_dir(&dir))
+                .map(Arc::new),
         ))
+        .manage(ChatStreamState::default())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::POSITION | StateFlags::SIZE)
@@ -471,7 +630,9 @@ pub fn run() {
             open_settings_window,
             get_provider_settings,
             save_provider_settings,
-            list_mimo_models
+            list_mimo_models,
+            start_chat_stream,
+            cancel_chat_stream
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -488,6 +649,21 @@ mod tests {
         assert_eq!(status.app_name, "You AI");
         assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(status.state, "ready");
+    }
+
+    #[test]
+    fn chat_stream_state_allows_only_one_active_request_and_cancels_by_id() {
+        let state = ChatStreamState::default();
+        let cancellation = state.begin("first").expect("begin first request");
+
+        assert!(state.begin("second").is_err());
+        assert!(!state.cancel("second"));
+        assert!(!cancellation.is_cancelled());
+        assert!(state.cancel("first"));
+        assert!(cancellation.is_cancelled());
+
+        state.finish("first");
+        assert!(state.begin("second").is_ok());
     }
 
     #[test]

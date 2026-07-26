@@ -35,10 +35,15 @@ pub(crate) fn run_storage_poc() -> Result<StoragePocReport> {
     let path = unique_poc_database_path();
     let mut connection = Connection::open(&path)?;
     configure_cipher(&connection)?;
-    let cipher_version: String = connection.query_row("PRAGMA cipher_version", [], |row| row.get(0))?;
-    assert!(!cipher_version.is_empty(), "SQLCipher did not report a version");
+    let cipher_version: String =
+        connection.query_row("PRAGMA cipher_version", [], |row| row.get(0))?;
+    assert!(
+        !cipher_version.is_empty(),
+        "SQLCipher did not report a version"
+    );
 
-    let journal_mode: String = connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    let journal_mode: String =
+        connection.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     assert_eq!(journal_mode.to_lowercase(), "wal");
 
     apply_migrations(&mut connection)?;
@@ -81,7 +86,10 @@ pub(crate) fn run_storage_poc() -> Result<StoragePocReport> {
 
     assert_database_requires_the_right_key(&path)?;
     let bytes = fs::read(&path).expect("read SQLCipher PoC database");
-    assert!(!contains_bytes(&bytes, "阿洛娜喜欢整理长期记忆。".as_bytes()));
+    assert!(!contains_bytes(
+        &bytes,
+        "阿洛娜喜欢整理长期记忆。".as_bytes()
+    ));
 
     Ok(StoragePocReport {
         database_path: path,
@@ -158,8 +166,11 @@ fn rebuild_vector_index(connection: &Connection) -> Result<()> {
         ",
     )?;
 
-    let mut statement = connection.prepare("SELECT id, embedding_json FROM memories ORDER BY id")?;
-    let rows = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    let mut statement =
+        connection.prepare("SELECT id, embedding_json FROM memories ORDER BY id")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
     for row in rows {
         let (memory_id, embedding_json) = row?;
         connection.execute(
@@ -173,7 +184,9 @@ fn rebuild_vector_index(connection: &Connection) -> Result<()> {
 fn assert_failed_migration_rolls_back(connection: &mut Connection) -> Result<()> {
     let transaction = connection.transaction()?;
     transaction.execute_batch("CREATE TABLE must_not_persist (id INTEGER PRIMARY KEY)")?;
-    let error = transaction.execute_batch("THIS IS INVALID SQL").unwrap_err();
+    let error = transaction
+        .execute_batch("THIS IS INVALID SQL")
+        .unwrap_err();
     assert!(error.to_string().contains("near"));
     drop(transaction);
 
@@ -195,7 +208,8 @@ fn assert_database_requires_the_right_key(path: &Path) -> Result<()> {
 
     let correct_key_connection = Connection::open(path)?;
     configure_cipher(&correct_key_connection)?;
-    let count: i64 = correct_key_connection.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))?;
+    let count: i64 =
+        correct_key_connection.query_row("SELECT COUNT(*) FROM memories", [], |row| row.get(0))?;
     assert_eq!(count, 2);
     Ok(())
 }
@@ -214,7 +228,9 @@ fn unique_poc_database_path() -> PathBuf {
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 #[cfg(test)]

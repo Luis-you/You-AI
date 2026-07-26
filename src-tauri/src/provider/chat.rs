@@ -91,9 +91,7 @@ impl std::error::Error for ChatError {}
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ChatRole {
-    System,
     User,
-    Assistant,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -371,10 +369,7 @@ impl MimoChatAdapter {
 
         let outcome = loop {
             attempts += 1;
-            match self
-                .attempt(&request, &cancellation, &mut on_event)
-                .await
-            {
+            match self.attempt(&request, &cancellation, &mut on_event).await {
                 Ok(success) => break Ok(success),
                 Err(failure) => {
                     let Some(delay) = self.retry_delay(&failure, attempts) else {
@@ -436,9 +431,9 @@ impl MimoChatAdapter {
         let send = std::pin::pin!(send);
         let response = match select(cancelled, send).await {
             Either::Left(_) => return Err(AttemptFailure::new(cancelled_error(), false)),
-            Either::Right((response, _)) => response.map_err(|error| {
-                AttemptFailure::new(request_error(error), false)
-            })?,
+            Either::Right((response, _)) => {
+                response.map_err(|error| AttemptFailure::new(request_error(error), false))?
+            }
         };
 
         let status = response.status();
@@ -599,7 +594,10 @@ where
         let next_chunk = std::pin::pin!(stream.next());
         let chunk = match select(cancelled, next_chunk).await {
             Either::Left(_) => {
-                return Err(AttemptFailure::new(cancelled_error(), !state.content.is_empty()));
+                return Err(AttemptFailure::new(
+                    cancelled_error(),
+                    !state.content.is_empty(),
+                ));
             }
             Either::Right((chunk, _)) => chunk,
         };
@@ -666,9 +664,9 @@ fn apply_event<F>(
 where
     F: FnMut(ChatStreamEvent) -> Result<(), String>,
 {
-    match parse_stream_event(event).map_err(|error| {
-        AttemptFailure::new(error, !state.content.is_empty())
-    })? {
+    match parse_stream_event(event)
+        .map_err(|error| AttemptFailure::new(error, !state.content.is_empty()))?
+    {
         ParsedStreamEvent::Done => {
             state.done = true;
             Ok(true)
@@ -737,12 +735,13 @@ fn parse_stream_event(event: &str) -> Result<ParsedStreamEvent, ChatError> {
     if event.trim() == "[DONE]" {
         return Ok(ParsedStreamEvent::Done);
     }
-    let chunk = serde_json::from_str::<MimoStreamChunk>(event).map_err(|error| {
-        protocol_error(format!("Provider SSE JSON 无法解析：{error}"))
-    })?;
+    let chunk = serde_json::from_str::<MimoStreamChunk>(event)
+        .map_err(|error| protocol_error(format!("Provider SSE JSON 无法解析：{error}")))?;
     let choice = chunk.choices.into_iter().next();
     Ok(ParsedStreamEvent::Chunk(ParsedChunk {
-        content: choice.as_ref().and_then(|choice| choice.delta.content.clone()),
+        content: choice
+            .as_ref()
+            .and_then(|choice| choice.delta.content.clone()),
         finish_reason: choice.and_then(|choice| choice.finish_reason),
         usage: chunk.usage.map(|usage| ChatUsage {
             prompt_tokens: usage.prompt_tokens,
@@ -959,10 +958,7 @@ mod tests {
         }
 
         fn finish(&self, _id: &str, finish: &CallFinish) -> Result<(), String> {
-            self.finishes
-                .lock()
-                .expect("finishes")
-                .push(finish.clone());
+            self.finishes.lock().expect("finishes").push(finish.clone());
             Ok(())
         }
     }
@@ -970,69 +966,79 @@ mod tests {
     #[test]
     fn streams_only_final_content_and_records_usage() {
         run_async(async {
-        let body = concat!(
-            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hidden\"}}]}\n\n",
-            "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n",
-            "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}],",
-            "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8}}\n\n",
-            "data: [DONE]\n\n"
-        );
-        let server = MockServer::start(vec![vec![response(200, &[], body)]]);
-        let recorder = Arc::new(MemoryRecorder::default());
-        let adapter = test_adapter(&server, recorder.clone(), RetryPolicy::default(), Duration::from_secs(2));
-        let mut deltas = Vec::new();
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hidden\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"lo\"},\"finish_reason\":\"stop\"}],",
+                "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let server = MockServer::start(vec![vec![response(200, &[], body)]]);
+            let recorder = Arc::new(MemoryRecorder::default());
+            let adapter = test_adapter(
+                &server,
+                recorder.clone(),
+                RetryPolicy::default(),
+                Duration::from_secs(2),
+            );
+            let mut deltas = Vec::new();
 
-        let result = adapter
-            .stream_chat(test_request(), StreamCancellation::default(), |event| {
-                deltas.push(event);
-                Ok(())
-            })
-            .await
-            .expect("stream chat");
+            let result = adapter
+                .stream_chat(test_request(), StreamCancellation::default(), |event| {
+                    deltas.push(event);
+                    Ok(())
+                })
+                .await
+                .expect("stream chat");
 
-        assert_eq!(result.content, "hello");
-        assert_eq!(result.usage.prompt_tokens, Some(12));
-        assert_eq!(result.usage.completion_tokens, Some(8));
-        assert_eq!(result.finish_reason.as_deref(), Some("stop"));
-        assert_eq!(result.attempts, 1);
-        assert_eq!(
-            deltas,
-            vec![
-                ChatStreamEvent::ContentDelta("hel".to_string()),
-                ChatStreamEvent::ContentDelta("lo".to_string()),
-            ]
-        );
-        let finish = recorder.finishes.lock().expect("finishes")[0].clone();
-        assert_eq!(finish.status, "completed");
-        assert!(finish.failure_category.is_none());
-        let request = server.first_request();
-        assert!(request.to_ascii_lowercase().contains("api-key: test-key"));
-        let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
-        assert!(body.contains("\"stream\":true"));
-        assert!(!body.contains("test-key"));
+            assert_eq!(result.content, "hello");
+            assert_eq!(result.usage.prompt_tokens, Some(12));
+            assert_eq!(result.usage.completion_tokens, Some(8));
+            assert_eq!(result.finish_reason.as_deref(), Some("stop"));
+            assert_eq!(result.attempts, 1);
+            assert_eq!(
+                deltas,
+                vec![
+                    ChatStreamEvent::ContentDelta("hel".to_string()),
+                    ChatStreamEvent::ContentDelta("lo".to_string()),
+                ]
+            );
+            let finish = recorder.finishes.lock().expect("finishes")[0].clone();
+            assert_eq!(finish.status, "completed");
+            assert!(finish.failure_category.is_none());
+            let request = server.first_request();
+            assert!(request.to_ascii_lowercase().contains("api-key: test-key"));
+            let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
+            assert!(body.contains("\"stream\":true"));
+            assert!(!body.contains("test-key"));
         });
     }
 
     #[test]
     fn reasoning_only_http_200_is_a_failure() {
         run_async(async {
-        let body = concat!(
-            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hidden\"}}]}\n\n",
-            "data: [DONE]\n\n"
-        );
-        let server = MockServer::start(vec![vec![response(200, &[], body)]]);
-        let recorder = Arc::new(MemoryRecorder::default());
-        let adapter = test_adapter(&server, recorder.clone(), RetryPolicy::default(), Duration::from_secs(2));
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hidden\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let server = MockServer::start(vec![vec![response(200, &[], body)]]);
+            let recorder = Arc::new(MemoryRecorder::default());
+            let adapter = test_adapter(
+                &server,
+                recorder.clone(),
+                RetryPolicy::default(),
+                Duration::from_secs(2),
+            );
 
-        let error = adapter
-            .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
-            .await
-            .expect_err("reasoning-only response must fail");
+            let error = adapter
+                .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
+                .await
+                .expect_err("reasoning-only response must fail");
 
-        assert_eq!(error.category, FailureCategory::NoContent);
-        let finish = recorder.finishes.lock().expect("finishes")[0].clone();
-        assert_eq!(finish.status, "failed");
-        assert_eq!(finish.failure_category, Some(FailureCategory::NoContent));
+            assert_eq!(error.category, FailureCategory::NoContent);
+            let finish = recorder.finishes.lock().expect("finishes")[0].clone();
+            assert_eq!(finish.status, "failed");
+            assert_eq!(finish.failure_category, Some(FailureCategory::NoContent));
         });
     }
 
@@ -1060,129 +1066,131 @@ mod tests {
     #[test]
     fn retry_count_is_bounded() {
         run_async(async {
-        let unavailable = vec![response(503, &[], r#"{"error":{"message":"busy"}}"#)];
-        let server = MockServer::start(vec![
-            unavailable.clone(),
-            unavailable.clone(),
-            unavailable,
-        ]);
-        let recorder = Arc::new(MemoryRecorder::default());
-        let retry_policy = RetryPolicy {
-            max_attempts: 3,
-            base_delay: Duration::ZERO,
-            max_delay: Duration::ZERO,
-        };
-        let adapter = test_adapter(&server, recorder.clone(), retry_policy, Duration::from_secs(2));
+            let unavailable = vec![response(503, &[], r#"{"error":{"message":"busy"}}"#)];
+            let server =
+                MockServer::start(vec![unavailable.clone(), unavailable.clone(), unavailable]);
+            let recorder = Arc::new(MemoryRecorder::default());
+            let retry_policy = RetryPolicy {
+                max_attempts: 3,
+                base_delay: Duration::ZERO,
+                max_delay: Duration::ZERO,
+            };
+            let adapter = test_adapter(
+                &server,
+                recorder.clone(),
+                retry_policy,
+                Duration::from_secs(2),
+            );
 
-        let error = adapter
-            .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
-            .await
-            .expect_err("server remains unavailable");
+            let error = adapter
+                .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
+                .await
+                .expect_err("server remains unavailable");
 
-        assert_eq!(error.category, FailureCategory::Server);
-        assert_eq!(server.request_count(), 3);
-        assert_eq!(
-            recorder.finishes.lock().expect("finishes")[0].attempt_count,
-            3
-        );
+            assert_eq!(error.category, FailureCategory::Server);
+            assert_eq!(server.request_count(), 3);
+            assert_eq!(
+                recorder.finishes.lock().expect("finishes")[0].attempt_count,
+                3
+            );
         });
     }
 
     #[test]
     fn retry_after_above_local_limit_is_not_ignored() {
         run_async(async {
-        let server = MockServer::start(vec![vec![response(
-            429,
-            &[("Retry-After", "9")],
-            r#"{"error":{"message":"slow down"}}"#,
-        )]]);
-        let recorder = Arc::new(MemoryRecorder::default());
-        let retry_policy = RetryPolicy {
-            max_attempts: 3,
-            base_delay: Duration::ZERO,
-            max_delay: Duration::from_secs(1),
-        };
-        let adapter = test_adapter(&server, recorder, retry_policy, Duration::from_secs(2));
+            let server = MockServer::start(vec![vec![response(
+                429,
+                &[("Retry-After", "9")],
+                r#"{"error":{"message":"slow down"}}"#,
+            )]]);
+            let recorder = Arc::new(MemoryRecorder::default());
+            let retry_policy = RetryPolicy {
+                max_attempts: 3,
+                base_delay: Duration::ZERO,
+                max_delay: Duration::from_secs(1),
+            };
+            let adapter = test_adapter(&server, recorder, retry_policy, Duration::from_secs(2));
 
-        let error = adapter
-            .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
-            .await
-            .expect_err("long Retry-After should be returned to caller");
+            let error = adapter
+                .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
+                .await
+                .expect_err("long Retry-After should be returned to caller");
 
-        assert_eq!(error.category, FailureCategory::RateLimited);
-        assert_eq!(error.retry_after, Some(Duration::from_secs(9)));
-        assert_eq!(server.request_count(), 1);
+            assert_eq!(error.category, FailureCategory::RateLimited);
+            assert_eq!(error.retry_after, Some(Duration::from_secs(9)));
+            assert_eq!(server.request_count(), 1);
         });
     }
 
     #[test]
     fn request_timeout_is_classified_and_recorded() {
         run_async(async {
-        let delayed_headers = ResponsePart {
-            delay: Duration::from_millis(200),
-            bytes: response(200, &[], "").bytes,
-        };
-        let server = MockServer::start(vec![vec![delayed_headers]]);
-        let recorder = Arc::new(MemoryRecorder::default());
-        let retry_policy = RetryPolicy {
-            max_attempts: 1,
-            ..RetryPolicy::default()
-        };
-        let adapter = test_adapter(
-            &server,
-            recorder.clone(),
-            retry_policy,
-            Duration::from_millis(50),
-        );
+            let delayed_headers = ResponsePart {
+                delay: Duration::from_millis(200),
+                bytes: response(200, &[], "").bytes,
+            };
+            let server = MockServer::start(vec![vec![delayed_headers]]);
+            let recorder = Arc::new(MemoryRecorder::default());
+            let retry_policy = RetryPolicy {
+                max_attempts: 1,
+                ..RetryPolicy::default()
+            };
+            let adapter = test_adapter(
+                &server,
+                recorder.clone(),
+                retry_policy,
+                Duration::from_millis(50),
+            );
 
-        let error = adapter
-            .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
-            .await
-            .expect_err("request must time out");
+            let error = adapter
+                .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
+                .await
+                .expect_err("request must time out");
 
-        assert_eq!(error.category, FailureCategory::Timeout);
-        assert_eq!(
-            recorder.finishes.lock().expect("finishes")[0].failure_category,
-            Some(FailureCategory::Timeout)
-        );
+            assert_eq!(error.category, FailureCategory::Timeout);
+            assert_eq!(
+                recorder.finishes.lock().expect("finishes")[0].failure_category,
+                Some(FailureCategory::Timeout)
+            );
         });
     }
 
     #[test]
     fn cancellation_closes_pending_stream_and_is_recorded() {
         run_async(async {
-        let headers = ResponsePart {
-            delay: Duration::ZERO,
-            bytes: response_headers(200, &[("Transfer-Encoding", "chunked")]),
-        };
-        let delayed_body = ResponsePart {
-            delay: Duration::from_secs(1),
-            bytes: b"E\r\ndata: [DONE]\n\n\r\n0\r\n\r\n".to_vec(),
-        };
-        let server = MockServer::start(vec![vec![headers, delayed_body]]);
-        let recorder = Arc::new(MemoryRecorder::default());
-        let adapter = test_adapter(
-            &server,
-            recorder.clone(),
-            RetryPolicy::default(),
-            Duration::from_secs(2),
-        );
-        let cancellation = StreamCancellation::default();
-        let cancel_from_task = cancellation.clone();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(30));
-            cancel_from_task.cancel();
-        });
+            let headers = ResponsePart {
+                delay: Duration::ZERO,
+                bytes: response_headers(200, &[("Transfer-Encoding", "chunked")]),
+            };
+            let delayed_body = ResponsePart {
+                delay: Duration::from_secs(1),
+                bytes: b"E\r\ndata: [DONE]\n\n\r\n0\r\n\r\n".to_vec(),
+            };
+            let server = MockServer::start(vec![vec![headers, delayed_body]]);
+            let recorder = Arc::new(MemoryRecorder::default());
+            let adapter = test_adapter(
+                &server,
+                recorder.clone(),
+                RetryPolicy::default(),
+                Duration::from_secs(2),
+            );
+            let cancellation = StreamCancellation::default();
+            let cancel_from_task = cancellation.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(30));
+                cancel_from_task.cancel();
+            });
 
-        let error = adapter
-            .stream_chat(test_request(), cancellation, |_| Ok(()))
-            .await
-            .expect_err("stream must be cancelled");
+            let error = adapter
+                .stream_chat(test_request(), cancellation, |_| Ok(()))
+                .await
+                .expect_err("stream must be cancelled");
 
-        assert_eq!(error.category, FailureCategory::Cancelled);
-        let finish = recorder.finishes.lock().expect("finishes")[0].clone();
-        assert_eq!(finish.status, "cancelled");
-        assert_eq!(finish.failure_category, Some(FailureCategory::Cancelled));
+            assert_eq!(error.category, FailureCategory::Cancelled);
+            let finish = recorder.finishes.lock().expect("finishes")[0].clone();
+            assert_eq!(finish.status, "cancelled");
+            assert_eq!(finish.failure_category, Some(FailureCategory::Cancelled));
         });
     }
 
@@ -1224,7 +1232,9 @@ mod tests {
     }
 
     fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-        haystack.windows(needle.len()).position(|window| window == needle)
+        haystack
+            .windows(needle.len())
+            .position(|window| window == needle)
     }
 
     fn test_request() -> ChatRequest {

@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 import { type MouseEvent, useCallback, useEffect, useState } from "react";
+import { ChatPanel } from "./components/ChatPanel";
 import { Live2DCanvas, type Live2DStatus } from "./components/Live2DCanvas";
 import { SettingsWindow } from "./components/SettingsWindow";
 import "./App.css";
@@ -230,25 +231,12 @@ function PetWindow() {
           <Live2DCanvas onStatusChange={handleLive2dStatus} />
         </div>
 
-        <section className="companion-panel" aria-label="桌宠状态">
-          <div className="companion-heading">
-            <div>
-              <span className="eyebrow">ARONA 4.6</span>
-              <h1>我在。</h1>
-            </div>
-            <span className="phase-label">P0-004</span>
-          </div>
-
-          <p className="companion-message">
-            {clickThrough ? "鼠标穿透已开启，按 Ctrl+Shift+Y 恢复交互。" : live2dMessage}
-          </p>
-
-          <div className="runtime-details" aria-live="polite">
-            <span>{coreStatus?.appName ?? "You AI"}</span>
-            <span>v{coreStatus?.version ?? "0.1.0"}</span>
-            <span>60 FPS</span>
-          </div>
-        </section>
+        <ChatPanel
+          coreVersion={coreStatus?.version ?? "0.1.0"}
+          clickThrough={clickThrough}
+          live2dMessage={live2dMessage}
+          live2dStatusLabel={currentStatusLabel}
+        />
       </main>
 
       {windowError && (
