@@ -92,6 +92,7 @@ impl std::error::Error for ChatError {}
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ChatRole {
     User,
+    Assistant,
 }
 
 #[derive(Debug, Clone, Serialize)]

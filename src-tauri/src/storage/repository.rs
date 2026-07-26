@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 use super::Storage;
@@ -36,6 +36,17 @@ pub(crate) struct NewMessage<'a> {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct CompletedTurn<'a> {
+    pub(crate) conversation_id: Option<&'a str>,
+    pub(crate) new_conversation_title: &'a str,
+    pub(crate) user_content: &'a str,
+    pub(crate) assistant_content: &'a str,
+    pub(crate) model: &'a str,
+    pub(crate) prompt_tokens: Option<i64>,
+    pub(crate) completion_tokens: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct NewProviderCall<'a> {
     pub(crate) provider: &'a str,
     pub(crate) capability: &'a str,
@@ -64,9 +75,8 @@ pub(crate) struct ProviderCallRecord {
     pub(crate) failure_category: Option<String>,
 }
 
-// 会话仓储在 P1-005 Conversation Coordinator 接入前仅由测试调用。
-#[allow(dead_code)]
 impl Storage {
+    #[cfg(test)]
     pub(crate) fn create_conversation(
         &self,
         title: Option<&str>,
@@ -103,32 +113,14 @@ impl Storage {
             .map_err(|error| format!("无法读取最近会话：{error}"))
     }
 
+    #[cfg(test)]
     pub(crate) fn append_message(&self, message: NewMessage<'_>) -> Result<MessageRecord, String> {
         let id = new_record_id()?;
         let mut connection = self.connection();
         let transaction = connection
             .transaction()
             .map_err(|error| format!("无法开启消息事务：{error}"))?;
-        transaction
-            .execute(
-                "INSERT INTO messages
-                    (id, conversation_id, role, content, status, model, prompt_tokens, completion_tokens, sequence)
-                 VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                    COALESCE((SELECT MAX(sequence) + 1 FROM messages WHERE conversation_id = ?2), 0)
-                 )",
-                params![
-                    id,
-                    message.conversation_id,
-                    message.role,
-                    message.content,
-                    message.status,
-                    message.model,
-                    message.prompt_tokens,
-                    message.completion_tokens,
-                ],
-            )
-            .map_err(|error| format!("无法写入消息：{error}"))?;
+        let record = insert_message(&transaction, &id, &message)?;
         transaction
             .execute(
                 "UPDATE conversations
@@ -137,18 +129,82 @@ impl Storage {
             )
             .map_err(|error| format!("无法更新会话时间：{error}"))?;
 
-        let record = transaction
-            .query_row(
-                "SELECT id, conversation_id, role, content, status, created_at, model
-                 FROM messages WHERE id = ?1",
-                params![id],
-                map_message,
-            )
-            .map_err(|error| format!("消息写入后读取失败：{error}"))?;
         transaction
             .commit()
             .map_err(|error| format!("无法提交消息事务：{error}"))?;
         Ok(record)
+    }
+
+    pub(crate) fn append_completed_turn(
+        &self,
+        turn: CompletedTurn<'_>,
+    ) -> Result<(ConversationRecord, MessageRecord, MessageRecord), String> {
+        let user_id = new_record_id()?;
+        let assistant_id = new_record_id()?;
+        let mut connection = self.connection();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("无法开启回合事务：{error}"))?;
+
+        let conversation_id = match turn.conversation_id {
+            Some(conversation_id) => {
+                if read_conversation(&transaction, conversation_id)?.is_none() {
+                    return Err("当前会话不存在，无法保存本轮对话。".to_string());
+                }
+                conversation_id.to_string()
+            }
+            None => {
+                let conversation_id = new_record_id()?;
+                transaction
+                    .execute(
+                        "INSERT INTO conversations (id, title) VALUES (?1, ?2)",
+                        params![conversation_id, turn.new_conversation_title],
+                    )
+                    .map_err(|error| format!("无法创建会话：{error}"))?;
+                conversation_id
+            }
+        };
+
+        let user = insert_message(
+            &transaction,
+            &user_id,
+            &NewMessage {
+                conversation_id: &conversation_id,
+                role: "user",
+                content: turn.user_content,
+                status: "completed",
+                model: None,
+                prompt_tokens: None,
+                completion_tokens: None,
+            },
+        )?;
+        let assistant = insert_message(
+            &transaction,
+            &assistant_id,
+            &NewMessage {
+                conversation_id: &conversation_id,
+                role: "assistant",
+                content: turn.assistant_content,
+                status: "completed",
+                model: Some(turn.model),
+                prompt_tokens: turn.prompt_tokens,
+                completion_tokens: turn.completion_tokens,
+            },
+        )?;
+        transaction
+            .execute(
+                "UPDATE conversations
+                 SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+                params![conversation_id],
+            )
+            .map_err(|error| format!("无法更新会话时间：{error}"))?;
+        let conversation = read_conversation(&transaction, &conversation_id)?
+            .ok_or_else(|| "会话保存后立即读取失败。".to_string())?;
+        transaction
+            .commit()
+            .map_err(|error| format!("无法提交完整回合：{error}"))?;
+
+        Ok((conversation, user, assistant))
     }
 
     pub(crate) fn list_messages(
@@ -246,6 +302,41 @@ fn read_conversation(
         )
         .optional()
         .map_err(|error| format!("无法读取会话：{error}"))
+}
+
+fn insert_message(
+    transaction: &Transaction<'_>,
+    id: &str,
+    message: &NewMessage<'_>,
+) -> Result<MessageRecord, String> {
+    transaction
+        .execute(
+            "INSERT INTO messages
+                (id, conversation_id, role, content, status, model, prompt_tokens, completion_tokens, sequence)
+             VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                COALESCE((SELECT MAX(sequence) + 1 FROM messages WHERE conversation_id = ?2), 0)
+             )",
+            params![
+                id,
+                message.conversation_id,
+                message.role,
+                message.content,
+                message.status,
+                message.model,
+                message.prompt_tokens,
+                message.completion_tokens,
+            ],
+        )
+        .map_err(|error| format!("无法写入消息：{error}"))?;
+    transaction
+        .query_row(
+            "SELECT id, conversation_id, role, content, status, created_at, model
+             FROM messages WHERE id = ?1",
+            params![id],
+            map_message,
+        )
+        .map_err(|error| format!("消息写入后读取失败：{error}"))
 }
 
 fn map_conversation(row: &rusqlite::Row<'_>) -> rusqlite::Result<ConversationRecord> {

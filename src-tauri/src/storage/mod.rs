@@ -2,10 +2,10 @@ mod key;
 mod migrations;
 mod repository;
 
-// 仓储记录类型在 P1-005 Conversation Coordinator 接入前仅由测试使用。
-#[allow(unused_imports)]
+#[cfg(test)]
+pub(crate) use repository::NewMessage;
 pub(crate) use repository::{
-    ConversationRecord, MessageRecord, NewMessage, NewProviderCall, ProviderCallCompletion,
+    CompletedTurn, ConversationRecord, MessageRecord, NewProviderCall, ProviderCallCompletion,
 };
 
 use rusqlite::Connection;
@@ -326,6 +326,76 @@ mod tests {
             .list_messages(&conversation.id)
             .expect("list messages");
         assert!(messages.is_empty());
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn completed_turn_is_saved_as_a_pair_or_not_at_all() {
+        let dir = temp_data_dir("completed-turn");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+
+        let (conversation, user, assistant) = storage
+            .append_completed_turn(CompletedTurn {
+                conversation_id: None,
+                new_conversation_title: "第一次聊天",
+                user_content: "你好",
+                assistant_content: "老师你好。",
+                model: "mimo-v2.5",
+                prompt_tokens: Some(8),
+                completion_tokens: Some(6),
+            })
+            .expect("save completed turn");
+        assert_eq!(conversation.title.as_deref(), Some("第一次聊天"));
+        assert_eq!(user.role, "user");
+        assert_eq!(assistant.role, "assistant");
+        assert_eq!(assistant.model.as_deref(), Some("mimo-v2.5"));
+        assert_eq!(
+            storage
+                .list_messages(&conversation.id)
+                .expect("read saved messages")
+                .len(),
+            2
+        );
+
+        storage
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER fail_conversation_update
+                 BEFORE UPDATE ON conversations
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced update failure');
+                 END;",
+            )
+            .expect("install failure trigger");
+        let result = storage.append_completed_turn(CompletedTurn {
+            conversation_id: None,
+            new_conversation_title: "不应保存",
+            user_content: "这轮会失败",
+            assistant_content: "不会落盘",
+            model: "mimo-v2.5",
+            prompt_tokens: None,
+            completion_tokens: None,
+        });
+        assert!(result.is_err());
+
+        storage
+            .connection()
+            .execute_batch("DROP TRIGGER fail_conversation_update")
+            .expect("remove failure trigger");
+        let latest = storage
+            .latest_conversation()
+            .expect("read latest conversation")
+            .expect("first conversation remains");
+        assert_eq!(latest.id, conversation.id);
+        assert_eq!(
+            storage
+                .list_messages(&conversation.id)
+                .expect("read saved messages")
+                .len(),
+            2
+        );
 
         drop(storage);
         let _ = fs::remove_dir_all(&dir);

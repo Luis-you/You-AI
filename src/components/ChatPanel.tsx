@@ -15,6 +15,21 @@ type ChatStreamDelta = {
   content: string;
 };
 
+type ChatStreamCompletion = {
+  persistenceWarning?: string;
+};
+
+type StoredChatMessage = {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  status: string;
+};
+
+type RecentChat = {
+  messages: StoredChatMessage[];
+};
+
 type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "error";
@@ -48,9 +63,54 @@ export function ChatPanel({
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
+  const [isHistoryLoading, setIsHistoryLoading] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const nativeRuntime = isTauri();
   const isStreaming = activeRequestId !== null;
+  const isChatUnavailable = clickThrough || isHistoryLoading || historyError !== null;
+
+  useEffect(() => {
+    if (!nativeRuntime) {
+      setIsHistoryLoading(false);
+      return;
+    }
+
+    let disposed = false;
+    invoke<RecentChat>("load_recent_chat")
+      .then(({ messages: storedMessages }) => {
+        if (disposed) {
+          return;
+        }
+        setMessages(
+          storedMessages
+            .filter(
+              (message) =>
+                message.status === "completed" &&
+                (message.role === "user" || message.role === "assistant"),
+            )
+            .map((message) => ({
+              id: message.id,
+              role: message.role === "user" ? "user" : "assistant",
+              content: message.content,
+            })),
+        );
+      })
+      .catch((error) => {
+        if (!disposed) {
+          setHistoryError(describeFailure(error));
+        }
+      })
+      .finally(() => {
+        if (!disposed) {
+          setIsHistoryLoading(false);
+        }
+      });
+
+    return () => {
+      disposed = true;
+    };
+  }, [nativeRuntime]);
 
   useEffect(() => {
     if (!nativeRuntime) {
@@ -90,7 +150,7 @@ export function ChatPanel({
 
   const send = async () => {
     const message = draft.trim();
-    if (!message || isStreaming) {
+    if (!message || isStreaming || isChatUnavailable) {
       return;
     }
     if (!nativeRuntime) {
@@ -115,7 +175,9 @@ export function ChatPanel({
     ]);
 
     try {
-      await invoke("start_chat_stream", { input: { requestId, message } });
+      const completion = await invoke<ChatStreamCompletion>("start_chat_stream", {
+        input: { requestId, message },
+      });
       setMessages((current) =>
         current.map((item) =>
           item.id === `assistant-${requestId}` && !item.content
@@ -123,6 +185,17 @@ export function ChatPanel({
             : item,
         ),
       );
+      const persistenceWarning = completion.persistenceWarning;
+      if (persistenceWarning) {
+        setMessages((current) => [
+          ...current,
+          {
+            id: `persistence-${requestId}`,
+            role: "error",
+            content: persistenceWarning,
+          },
+        ]);
+      }
     } catch (error) {
       setMessages((current) =>
         current.map((item) =>
@@ -204,7 +277,11 @@ export function ChatPanel({
       {isOpen && (
         <div className="chat-note">
           <div ref={feedRef} className="chat-feed" aria-live="polite" aria-label="聊天记录">
-            {messages.length === 0 ? (
+            {isHistoryLoading ? (
+              <p className="chat-empty">正在恢复最近的对话…</p>
+            ) : historyError ? (
+              <p className="chat-empty">聊天记录暂时不可用：{historyError}</p>
+            ) : messages.length === 0 ? (
               <p className="chat-empty">想从哪里开始？我会在这里陪你把事情理清楚。</p>
             ) : (
               messages.map((message) => (
@@ -227,8 +304,16 @@ export function ChatPanel({
               value={draft}
               rows={2}
               maxLength={16_000}
-              placeholder={clickThrough ? "请先关闭鼠标穿透" : "和阿洛娜说点什么…"}
-              disabled={clickThrough || isStreaming}
+              placeholder={
+                clickThrough
+                  ? "请先关闭鼠标穿透"
+                  : historyError
+                    ? "聊天记录不可用"
+                    : isHistoryLoading
+                      ? "正在恢复对话…"
+                      : "和阿洛娜说点什么…"
+              }
+              disabled={isChatUnavailable || isStreaming}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={handleKeyDown}
             />
@@ -238,13 +323,13 @@ export function ChatPanel({
                 <span>停止</span>
               </button>
             ) : (
-              <button className="chat-send" type="submit" disabled={clickThrough || !draft.trim()}>
+              <button className="chat-send" type="submit" disabled={isChatUnavailable || !draft.trim()}>
                 <SendHorizontal size={15} aria-hidden="true" />
                 <span>发送</span>
               </button>
             )}
           </form>
-          <p className="chat-hint">Enter 发送 · Shift + Enter 换行 · 本阶段不保存聊天内容</p>
+          <p className="chat-hint">Enter 发送 · Shift + Enter 换行 · 完整对话会加密保存在本机</p>
         </div>
       )}
     </section>

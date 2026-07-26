@@ -2,12 +2,13 @@
 #[allow(dead_code)]
 mod storage_poc;
 
+mod conversation;
 mod provider;
 mod settings;
 mod storage;
 
 use provider::chat::{
-    ChatMessage, ChatRequest, ChatStreamEvent, MimoChatAdapter, StreamCancellation,
+    CallRecorder, ChatRequest, ChatStreamEvent, MimoChatAdapter, StreamCancellation,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -190,6 +191,16 @@ struct ChatStreamCompletion {
     request_id: String,
     attempts: u32,
     latency_ms: u64,
+    conversation_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    persistence_warning: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChatHistory {
+    conversation: Option<storage::ConversationRecord>,
+    messages: Vec<storage::MessageRecord>,
 }
 
 #[derive(Serialize)]
@@ -230,6 +241,28 @@ fn get_storage_status(state: State<'_, StorageState>) -> Result<storage::Storage
         Ok(storage) => storage.status(),
         Err(error) => Err(error.clone()),
     }
+}
+
+#[tauri::command]
+fn load_recent_chat(state: State<'_, StorageState>) -> Result<ChatHistory, String> {
+    let storage = match &state.0 {
+        Ok(storage) => storage,
+        Err(error) => return Err(format!("聊天记录服务不可用：{error}")),
+    };
+    let conversation = storage
+        .latest_conversation()
+        .map_err(|error| format!("无法恢复最近会话：{error}"))?;
+    let messages = match &conversation {
+        Some(conversation) => storage
+            .list_messages(&conversation.id)
+            .map_err(|error| format!("无法读取最近会话消息：{error}"))?,
+        None => Vec::new(),
+    };
+
+    Ok(ChatHistory {
+        conversation,
+        messages,
+    })
 }
 
 fn mimo_credential() -> Result<keyring::Entry, String> {
@@ -424,6 +457,21 @@ async fn start_chat_stream(
         ));
     }
 
+    let storage = match &storage_state.0 {
+        Ok(storage) => Arc::clone(storage),
+        Err(error) => return Err(format!("聊天记录服务不可用：{error}")),
+    };
+    let conversation = storage
+        .latest_conversation()
+        .map_err(|error| format!("无法读取当前会话：{error}"))?;
+    let history = match &conversation {
+        Some(conversation) => storage
+            .list_messages(&conversation.id)
+            .map_err(|error| format!("无法读取当前会话消息：{error}"))?,
+        None => Vec::new(),
+    };
+    let context = conversation::build_context(&history, message)?;
+
     let (base_url, model) = {
         let settings = provider_state
             .settings
@@ -437,21 +485,14 @@ async fn start_chat_stream(
         (settings.provider.base_url.clone(), model)
     };
     let api_key = mimo_api_key()?.0;
-    let storage = match &storage_state.0 {
-        Ok(storage) => Arc::clone(storage),
-        Err(error) => return Err(format!("聊天记录服务不可用：{error}")),
-    };
+    let recorder: Arc<dyn CallRecorder> = storage.clone();
     let adapter =
-        MimoChatAdapter::new(&base_url, api_key, storage).map_err(|error| error.message)?;
+        MimoChatAdapter::new(&base_url, api_key, recorder).map_err(|error| error.message)?;
     let cancellation = chat_stream_state.begin(request_id)?;
     let event_request_id = request_id.to_string();
     let result = adapter
         .stream_chat(
-            ChatRequest::new(
-                model,
-                vec![ChatMessage::new(provider::chat::ChatRole::User, message)],
-                1_024,
-            ),
+            ChatRequest::new(model.clone(), context, 1_024),
             cancellation,
             |event| match event {
                 ChatStreamEvent::ContentDelta(content) => app
@@ -466,15 +507,49 @@ async fn start_chat_stream(
             },
         )
         .await;
+    let completion = result
+        .map(|result| {
+            let title = conversation::conversation_title(message);
+            let persistence = storage.append_completed_turn(storage::CompletedTurn {
+                conversation_id: conversation
+                    .as_ref()
+                    .map(|conversation| conversation.id.as_str()),
+                new_conversation_title: &title,
+                user_content: message,
+                assistant_content: &result.content,
+                model: &model,
+                prompt_tokens: result
+                    .usage
+                    .prompt_tokens
+                    .map(|tokens| tokens.min(i64::MAX as u64) as i64),
+                completion_tokens: result
+                    .usage
+                    .completion_tokens
+                    .map(|tokens| tokens.min(i64::MAX as u64) as i64),
+            });
+            let _ = result.finish_reason;
+
+            match persistence {
+                Ok((conversation, _, _)) => ChatStreamCompletion {
+                    request_id: request_id.to_string(),
+                    attempts: result.attempts,
+                    latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
+                    conversation_id: Some(conversation.id),
+                    persistence_warning: None,
+                },
+                Err(error) => ChatStreamCompletion {
+                    request_id: request_id.to_string(),
+                    attempts: result.attempts,
+                    latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
+                    conversation_id: None,
+                    persistence_warning: Some(format!("回复已显示，但本轮未能保存：{error}")),
+                },
+            }
+        })
+        .map_err(|error| error.message);
     chat_stream_state.finish(request_id);
 
-    result
-        .map(|result| ChatStreamCompletion {
-            request_id: request_id.to_string(),
-            attempts: result.attempts,
-            latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
-        })
-        .map_err(|error| error.message)
+    completion
 }
 
 #[tauri::command]
@@ -625,6 +700,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_core_status,
             get_storage_status,
+            load_recent_chat,
             get_click_through,
             set_click_through,
             open_settings_window,
