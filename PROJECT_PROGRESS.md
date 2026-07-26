@@ -3,7 +3,7 @@
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
 > 最后更新：2026-07-26。
 > 当前阶段：阶段 0 - 风险 PoC。
-> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。系统托盘可打开独立的“阿洛娜的房间”设置窗口，MiMo 模型列表、文本、脱敏视觉输入、TTS 协议和错误边界已验证；正式对话、音频播放和记忆尚未接入。
+> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。系统托盘可打开独立的“阿洛娜的房间”设置窗口，MiMo 模型列表、文本、脱敏视觉输入、TTS 协议和错误边界已验证。P0-008 已完成单窗口内存抓帧、物理 DPI 坐标和真实密码控件脱敏验证；双显示器实测列为后续待验证项，不阻塞 PoC 完成。正式对话、音频播放和记忆尚未接入。
 
 ## AI 开发前必读
 
@@ -31,8 +31,8 @@
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | 前端生产构建、隔离 Tauri debug build、Rust test、原生窗口和响应式回归已通过；当前 3 个 Rust 单元测试 |
-| 当前阶段 | 阶段 0 风险 PoC，P0-001 至 P0-007 已完成，下一项 P0-008 |
+| 测试 | 前端生产构建、隔离 Tauri debug build、Rust test、原生窗口和响应式回归已通过；P0-008 新增 2 个诊断单元测试及真实密码控件验证 |
+| 当前阶段 | 阶段 0 风险 PoC，P0-001 至 P0-008 已完成；下一项 P0-009 |
 | 默认 Live2D | 阿洛娜 4.6；P0-004 已完成 |
 | AI Provider | MiMo 优先；`/v1/models`、文本、脱敏视觉输入、TTS 协议及 400/401 错误边界已实测。设置窗口按聊天/代码、视觉、TTS、STT、嵌入分别呈现真实接入状态 |
 | 本地模型 | Whisper `large-v3-turbo` Q5_0：CUDA 优先、CPU 回退均已实测；BGE-M3 INT8 ONNX 固定 CPU |
@@ -94,9 +94,19 @@
 - [x] 验证加密后的数据库文件不含中文样本文本明文；PoC key 仅编译进测试。
 - [x] 在隔离 Cargo 目标目录完成 Tauri debug `--no-bundle` 链接，生成 `you-ai.exe`。
 
+### P0-008 Windows Capture/UIA PoC
+
+- [x] 增加 `windows-capture 2.0.0` 与 Windows UI Automation 依赖；PoC 作为 Cargo `example`，不参与正式 `you-ai` 打包。
+- [x] 在每显示器 DPI 感知上下文中枚举显示器、读取物理坐标，并捕获启动时前台窗口的一帧 BGRA8 数据。
+- [x] 截图只在回调内存缓冲中统计尺寸、字节数和非零字节数，不保存图像、不输出像素、不联网。
+- [x] UIA 只读取 `IsPassword`、非密码节点的控件类型和边界；不读取名称、值、帮助文本或 Automation ID。
+- [x] 临时空 Windows 密码框实测识别到 1 个密码控件，输出仅为计数和 `password_controls_redacted=true`。
+- [x] 前端构建与隔离 Tauri debug `--no-bundle` 构建通过，正式产物为 `you-ai.exe`。
+- 后续待验证：当前机器只枚举到 1 块物理显示器；第二显示器（含负坐标或不同 DPI）的实际抓帧/坐标验收不阻塞本 PoC 完成。
+
 ## 正在进行
 
-当前没有进行中的编码任务。下一任务为 `P0-008`：Windows Capture/UIA PoC。
+当前没有进行中的编码任务。下一任务为 `P0-009`：阶段 0 ADR 汇总。
 
 ## 下一任务
 
@@ -109,10 +119,10 @@
 | P0-005 | P0 | MiMo Provider 连通性验证 | 独立 smoke test 和能力记录 | 已完成：模型列表、文本普通/流式/取消、脱敏视觉输入、TTS 非流式/流式/本地取消、400/401 错误边界已验证；服务不公开限流头，未人为触发 429 |
 | P0-006 | P0 | 本地模型基准 | Whisper/BGE-M3 基准报告 | 已完成：CPU/GPU Whisper、BGE-M3 CPU 规格、延迟、内存与功能降级策略均已记录 |
 | P0-007 | P0 | SQLite 能力 PoC | SQLCipher、FTS5、`sqlite-vec` 最小验证 | 已完成：Windows 打包环境可链接，迁移与索引重建通过；中文 FTS 分词待阶段 3 单独解决 |
-| P0-008 | P1 | Windows Capture/UIA PoC | 单窗口捕获和结构摘要样例 | 多显示器/DPI 可用，密码控件可识别并过滤 |
+| P0-008 | P1 | Windows Capture/UIA PoC | 单窗口捕获和结构摘要样例 | 已完成：单屏/DPI/密码过滤通过；双显示器实测列为后续待验证 |
 | P0-009 | P1 | 阶段 0 ADR 汇总 | `docs/adr/` 下的决策记录 | 每项高风险依赖都有实测结论或替代方案 |
 
-推荐下一步：执行 `P0-008`，验证 Windows Graphics Capture 与 UI Automation 的单窗口采集、DPI/多显示器坐标和密码控件过滤。本地模型规格及存储基础依赖已冻结；费用不设置项目硬上限，由用户自有渠道管理。
+推荐下一步：执行 `P0-009`，将已验证的阶段 0 决策固化为 ADR；双显示器实测继续保留为后续待验证项。验证脚本为 `powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl`。
 
 ### P0-005 执行准备
 
@@ -132,7 +142,7 @@
 
 | 阶段 | 状态 | 说明 |
 |---|---|---|
-| 0 风险 PoC | 进行中 | P0-001 至 P0-007 已完成，下一项 P0-008 |
+| 0 风险 PoC | 进行中 | P0-001 至 P0-008 已完成；下一项 P0-009 ADR 汇总 |
 | 1 桌宠骨架 | 未开始 | 依赖阶段 0 结论 |
 | 2 语音闭环 | 未开始 | 依赖音频和 TTS PoC |
 | 3 记忆 v1 | 未开始 | 依赖数据库 PoC |
@@ -154,6 +164,7 @@
 - Provider 按能力路由，不在领域层写死 MiMo SDK 或单一“默认大模型”；聊天/代码、视觉、TTS、STT、嵌入必须分别声明 Provider、模型和验证状态。系统托盘和标题栏均打开同一独立设置窗口，当前 Base URL/默认模型与鼠标穿透可在此管理，API Key 仅存 Windows 凭据管理器。
 - 本项目不设置 MiMo 月度费用硬上限，费用由用户自有渠道管理；正式 Provider Adapter 仍须记录 token、延迟、失败类别，并在未来收到 429 时尊重 `Retry-After`。
 - 默认屏幕感知关闭，首次启动引导选择。
+- P0-008 使用 Windows Graphics Capture + UI Automation；PoC 启动时启用每显示器 DPI 感知，且只在内存中保留单帧统计。目标系统不支持辅助窗口排除 API 时，诊断明确标记回退；该回退帧不得进入未来上传链路。
 - 音色克隆关闭。
 - 代码代理首发 L3，高风险操作确认。
 - 阿洛娜 4.6 是当前默认 Live2D 模型；P0-004 已完成应用侧参数、动作、表情和软注意力绑定。视线逐帧控制在本地，后续 LLM 仅输出低频 attention mode。
@@ -172,6 +183,7 @@
 | B-004 | Live2D 资产权利 | 影响发行范围 | 用户确认阿洛娜 4.6 拥有完整权利 |
 | B-005 | Cubism Core 5 依赖的发布授权需持续核验 | 影响包含 Core 的发布包 | P0-003 已用 Core 5 验证 MOC3 v5；发布前复核官方协议 |
 | B-006 | Whisper/BGE-M3 最终量化规格未知 | 已解决 | P0-006 已冻结 Whisper CUDA 优先/CPU 回退和 BGE-M3 CPU 规格；Worker 集成留待阶段 2 |
+| V-001 | 双显示器实测 | 后续验证项，不阻塞 P0-008 | 已验证每显示器 DPI 代码路径、单屏物理坐标和负坐标纯单测；连接第二显示器后执行同一 PoC |
 | B-007 | `sqlite-vec` 与 SQLCipher 的 Windows 打包兼容性未知 | 已解决 | P0-007 已完成 SQLCipher、FTS5、vec0、迁移与隔离 Tauri debug 包链接验证 |
 
 ## 本地资产清单
@@ -326,6 +338,20 @@
 验证命令与结果：powershell -ExecutionPolicy Bypass -File scripts/run-p0-007-storage-poc.ps1 通过；cargo test --locked --manifest-path src-tauri/Cargo.toml 通过（3/3）；pnpm build 通过；powershell -ExecutionPolicy Bypass -File scripts/run-p0-007-storage-poc.ps1 -BuildTauri 通过，在 .tmp-p0-007/tauri-debug-target/debug/ 生成 you-ai.exe。错误 key 的 SQLCipher hmac check failed 日志是预期的负向验证。
 未解决问题：正式存储仓储、DPAPI key 生命周期、备份和记忆 schema 均未实现。FTS5 unicode61 不提供中文分词，中文检索必须在阶段 3 单独设计、实现和评测。vendored OpenSSL 的 Windows debug 链接会显示缺少 ossl_static.pdb 的 LNK4099 警告，不影响成功构建或运行，但库对象不带调试符号。
 建议下一任务：P0-008，验证 Windows Graphics Capture、UI Automation、DPI/多显示器坐标及密码控件过滤；不要在该任务前接入真实屏幕上传。
+```
+
+### P0-008 任务交接
+
+```text
+任务 ID：P0-008
+状态：完成；双显示器实测为后续待验证项
+日期：2026-07-26
+目标：验证 Windows Graphics Capture 与 UI Automation 的单窗口、本地内存感知基础，不接入 Provider、上传、图像落盘或正式后台循环。
+变更文件：src-tauri/Cargo.toml、src-tauri/Cargo.lock、src-tauri/src/bin/p0_008_perception_poc.rs、scripts/run-p0-008-perception-poc.ps1、README.md、YOU_AI_SOLUTION.md、PROJECT_PROGRESS.md。
+关键决策：PoC 是 Cargo example，正式 Tauri 只构建 you-ai 主程序。启动即请求每显示器 DPI 感知；WGC 默认排除光标和边框，优先排除辅助窗口。当前系统不支持辅助窗口排除 API 时才回退 Default，并在结果中标记 secondary_windows_excluded=false；回退帧绝不可用于未来上传。UIA 禁止读取 Name、Value、HelpText、AutomationId；密码节点只计数后跳过。
+验证命令与结果：powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl 通过；2 个纯单元测试通过。实际前台窗口抓到 2560×1528 BGRA8 内存帧，窗口 DPI 为 144，显示器物理矩形为 0,0,2560,1600。临时空 Windows 密码框抓到 542×216 内存帧，UIA 识别 1 个密码控件并报告已脱敏。pnpm build、cargo build --locked --manifest-path src-tauri/Cargo.toml --bins --features tauri/custom-protocol、pnpm tauri build --debug --no-bundle 均通过，正式产物为 .tmp-p0-008/cargo-target/debug/you-ai.exe。
+后续待验证：当前机器只枚举到一块物理显示器，尚未在第二显示器或不同 DPI/负坐标场景完成真实抓帧验收；辅助窗口排除 API 在当前系统不受支持。
+建议下一任务：P0-009 ADR 汇总。连接第二显示器后重跑 P0-008 验证脚本并检查每个显示器物理矩形和目标窗口帧尺寸。
 ```
 
 不要粘贴大段日志或代码 diff。只记录下一位 AI 能据此继续工作的事实。

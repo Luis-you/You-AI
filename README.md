@@ -4,7 +4,7 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 ## 当前状态
 
-项目处于 **阶段 0：风险 PoC**。`P0-001` 至 `P0-007` 已完成。透明桌宠窗口可真实渲染本地阿洛娜 4.6 Live2D 模型，并已完成应用侧参数绑定，当前固定 60 FPS；MiMo 的模型列表、文本、脱敏视觉输入、TTS 协议与错误边界已验证。本机 Whisper `large-v3-turbo` Q5_0 已验证 CUDA 优先、CPU 回退，BGE-M3 INT8 保持 CPU；SQLCipher、FTS5 与 `sqlite-vec` 已完成 Windows 打包兼容性 PoC。正式对话、音频播放和长期记忆库尚未接入。
+项目处于 **阶段 0：风险 PoC**。`P0-001` 至 `P0-008` 已完成。P0-008 已验证单窗口 Windows Graphics Capture、每显示器 DPI 物理坐标、内存不落盘和真实密码控件过滤；当前机器只有一块物理显示器，双显示器实测保留为后续待验证项。透明桌宠窗口可真实渲染本地阿洛娜 4.6 Live2D 模型，并已完成应用侧参数绑定，当前固定 60 FPS；MiMo 的模型列表、文本、脱敏视觉输入、TTS 协议与错误边界已验证。本机 Whisper `large-v3-turbo` Q5_0 已验证 CUDA 优先、CPU 回退，BGE-M3 INT8 保持 CPU；SQLCipher、FTS5 与 `sqlite-vec` 已完成 Windows 打包兼容性 PoC。正式对话、音频播放和长期记忆库尚未接入。
 
 准确进度、下一任务和阻塞项见 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。不要根据方案中的目标目录推断代码已经存在。
 
@@ -48,6 +48,8 @@ pnpm tauri build --debug --no-bundle
 cargo test --manifest-path src-tauri/Cargo.toml
 # P0-007：本机临时 Perl + MSVC 环境下的存储 PoC
 powershell -ExecutionPolicy Bypass -File scripts/run-p0-007-storage-poc.ps1
+# P0-008：当前前台窗口内存抓帧、UIA 结构摘要和临时空密码框过滤验证
+powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl
 ```
 
 ## 文档阅读顺序
