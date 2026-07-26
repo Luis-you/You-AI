@@ -12,9 +12,11 @@ import {
 install({ ShaderSystem });
 
 export type Live2DStatus = "loading" | "ready" | "error";
+export type AvatarCue = "idle" | "thinking" | "speaking";
 
 type Live2DCanvasProps = {
   onStatusChange: (status: Live2DStatus, message?: string) => void;
+  cue?: AvatarCue;
   expression?: AronaExpression;
   speechLevel?: number;
 };
@@ -71,6 +73,7 @@ function describeLoadError(error: unknown): string {
 
 export function Live2DCanvas({
   onStatusChange,
+  cue = "idle",
   expression,
   speechLevel = 0,
 }: Live2DCanvasProps) {
@@ -78,11 +81,16 @@ export function Live2DCanvas({
   const appRef = useRef<PIXI.Application | null>(null);
   const modelRef = useRef<AronaModel | null>(null);
   const speechLevelRef = useRef(clamp(speechLevel));
+  const cueRef = useRef<AvatarCue>(cue);
   const expressionRef = useRef<AronaExpression | undefined>(expression);
 
   useEffect(() => {
     speechLevelRef.current = clamp(speechLevel);
   }, [speechLevel]);
+
+  useEffect(() => {
+    cueRef.current = cue;
+  }, [cue]);
 
   useEffect(() => {
     expressionRef.current = expression;
@@ -291,6 +299,11 @@ export function Live2DCanvas({
         }
 
         const coreModel = loadedModel.internalModel.coreModel;
+        const cue = cueRef.current;
+        const speakingMotion = cue === "speaking" ? (Math.sin(now / 92) + 1) / 2 : 0;
+        const thinkingTilt = cue === "thinking" ? -8 : 0;
+        const thinkingBodyTurn = cue === "thinking" ? 3 : 0;
+        const speakingNod = cue === "speaking" ? Math.sin(now / 170) * 1.1 : 0;
         coreModel.setParameterValueById(aronaAvatar.parameters.eyeLeftOpen, blinkValue);
         coreModel.setParameterValueById(aronaAvatar.parameters.eyeRightOpen, blinkValue);
         coreModel.setParameterValueById(aronaAvatar.parameters.mouseTrackX, gazeX);
@@ -302,9 +315,15 @@ export function Live2DCanvas({
         );
         coreModel.addParameterValueById(aronaAvatar.parameters.angleY, breathPhase * 1.2);
         coreModel.addParameterValueById(aronaAvatar.parameters.bodyAngleY, breathPhase * 1.8);
+        coreModel.addParameterValueById(aronaAvatar.parameters.angleZ, thinkingTilt);
+        coreModel.addParameterValueById(aronaAvatar.parameters.bodyAngleX, thinkingBodyTurn);
+        coreModel.addParameterValueById(aronaAvatar.parameters.angleY, speakingNod);
         coreModel.setParameterValueById(
           aronaAvatar.parameters.mouthOpen,
-          speechLevelRef.current,
+          Math.max(
+            speechLevelRef.current,
+            cue === "speaking" ? 0.14 + speakingMotion * 0.42 : 0,
+          ),
         );
       };
       loadedModel.internalModel.on("beforeModelUpdate", applyParameters);

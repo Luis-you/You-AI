@@ -10,7 +10,11 @@ import {
 } from "lucide-react";
 import { type MouseEvent, useCallback, useEffect, useState } from "react";
 import { ChatPanel } from "./components/ChatPanel";
-import { Live2DCanvas, type Live2DStatus } from "./components/Live2DCanvas";
+import {
+  Live2DCanvas,
+  type AvatarCue,
+  type Live2DStatus,
+} from "./components/Live2DCanvas";
 import { SettingsWindow } from "./components/SettingsWindow";
 import "./App.css";
 
@@ -36,6 +40,7 @@ function PetWindow() {
   const [coreStatus, setCoreStatus] = useState<CoreStatus | null>(null);
   const [live2dStatus, setLive2dStatus] = useState<Live2DStatus>("loading");
   const [live2dMessage, setLive2dMessage] = useState("正在连接 Live2D 渲染器…");
+  const [avatarCue, setAvatarCue] = useState<AvatarCue>("idle");
   const [clickThrough, setClickThrough] = useState(false);
   const [windowError, setWindowError] = useState<string | null>(null);
   const [isChangingClickThrough, setIsChangingClickThrough] = useState(false);
@@ -228,7 +233,7 @@ function PetWindow() {
         </div>
 
         <div className="avatar-canvas-wrap">
-          <Live2DCanvas onStatusChange={handleLive2dStatus} />
+          <Live2DCanvas onStatusChange={handleLive2dStatus} cue={avatarCue} />
         </div>
 
         <ChatPanel
@@ -236,6 +241,7 @@ function PetWindow() {
           clickThrough={clickThrough}
           live2dMessage={live2dMessage}
           live2dStatusLabel={currentStatusLabel}
+          onAvatarCueChange={setAvatarCue}
         />
       </main>
 

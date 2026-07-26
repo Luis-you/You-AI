@@ -1,9 +1,9 @@
 # You AI 项目进度
 
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
-> 最后更新：2026-07-26。
-> 当前阶段：阶段 0 已完成；阶段 1 桌宠骨架进行中，P1-001 至 P1-005 已完成，下一任务 P1-006。
-> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。系统托盘可打开独立的“阿洛娜的房间”设置窗口，MiMo 模型列表、文本、脱敏视觉输入、TTS 协议和错误边界已验证。正式 `chat.stream` Adapter 已实现 SSE、取消、超时、有界重试和 HTTP 错误归一化；调用记录不保存任何正文或隐藏推理。聊天 UI 支持流式回复、取消和错误呈现；最近完整会话会在重启后恢复。Coordinator 以约 3072 token 预算组织最近会话，成功回合才以用户/助手成对事务写入 SQLCipher；取消、超时和失败不写入半回合。P0-008 已完成单窗口内存抓帧、物理 DPI 坐标和真实密码控件脱敏验证；双显示器实测列为后续待验证项，不阻塞 PoC 完成。音频播放和长期记忆尚未接入。
+> 最后更新：2026-07-27。
+> 当前阶段：阶段 0 已完成；阶段 1 桌宠骨架进行中，P1-001 至 P1-006 已完成，下一任务 P1-007。
+> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。聊天状态通过本地 `thinking`、`speaking`、`idle` Cue 驱动：等待首段文本时头部侧倾与身体转向，收到流式文本后口型和轻微点头，完成、取消或错误后回到空闲。系统托盘可打开独立的“阿洛娜的房间”设置窗口，MiMo 模型列表、文本、脱敏视觉输入、TTS 协议和错误边界已验证。正式 `chat.stream` Adapter 已实现 SSE、取消、超时、有界重试和 HTTP 错误归一化；调用记录不保存任何正文或隐藏推理。聊天 UI 支持流式回复、取消和错误呈现；最近完整会话会在重启后恢复。Coordinator 以约 3072 token 预算组织最近会话，成功回合才以用户/助手成对事务写入 SQLCipher；取消、超时和失败不写入半回合。P0-008 已完成单窗口内存抓帧、物理 DPI 坐标和真实密码控件脱敏验证；双显示器实测列为后续待验证项，不阻塞 PoC 完成。音频播放和长期记忆尚未接入。
 
 ## AI 开发前必读
 
@@ -31,10 +31,10 @@
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | Rust lib 38/38、全部 target（另含 2 个 P0-008 测试）、前端生产构建、Tauri debug build 通过；Provider 覆盖 SSE、取消、超时、重试、错误和隐私边界；真实 MiMo 回合与重启恢复已人工验证 |
-| 当前阶段 | 阶段 0 已完成（P0-001 至 P0-009）；阶段 1 进行中，P1-001 至 P1-005 已完成，下一任务 P1-006 |
+| 测试 | Rust lib 38/38、全部 target（另含 2 个 P0-008 测试）、前端生产构建、Tauri debug build 通过；Provider 覆盖 SSE、取消、超时、重试、错误和隐私边界；真实 MiMo 回合、会话恢复与三态 Avatar Cue 已人工验证 |
+| 当前阶段 | 阶段 0 已完成（P0-001 至 P0-009）；阶段 1 进行中，P1-001 至 P1-006 已完成，下一任务 P1-007 |
 | 数据库 | SQLCipher + DPAPI 随机 key、迁移框架、`conversations`/`messages` schema v2 与 `provider_calls` schema v3；完整聊天回合成对原子保存，最近会话可恢复；调用记录只含元数据，数据在 LocalAppData；记忆表未建（阶段 3） |
-| 默认 Live2D | 阿洛娜 4.6；P0-004 已完成 |
+| 默认 Live2D | 阿洛娜 4.6；P0-004 参数绑定和 P1-006 对话 Cue 已完成；原始资产有 17 个表情文件，运行时先精选 5 个，完整情绪映射留待阶段 5 |
 | AI Provider | MiMo 优先；正式 `chat.stream` Adapter 已完成，本机 mock 流覆盖取消与错误边界。Base URL 与聊天/代码/视觉/TTS 路由随 `settings.json` 持久化；API Key 仍只存 Windows 凭据管理器 |
 | 本地模型 | Whisper `large-v3-turbo` Q5_0：CUDA 优先、CPU 回退均已实测；BGE-M3 INT8 ONNX 固定 CPU |
 
@@ -53,6 +53,7 @@
 
 - [x] P1-004：聊天面板接入 MiMo 流式回复，支持取消、错误呈现和已显示文本保留。
 - [x] P1-005：最近完整会话可跨重启恢复；上下文预算和完整回合原子落盘已接入。
+- [x] P1-006：聊天状态本地驱动 Live2D 的思考、说话和空闲 Cue，并完成真实流式对话人工验收。
 
 ### P0-001 桌面空壳
 
@@ -122,7 +123,7 @@
 
 ## 正在进行
 
-当前没有进行中的编码任务。P1-001 至 P1-005 已完成；下一任务为 `P1-006`：Live2D 对话状态联动。
+当前没有进行中的编码任务。P1-001 至 P1-006 已完成；下一任务为 `P1-007`：阶段 1 验收。
 
 ## 下一任务
 
@@ -138,7 +139,7 @@
 | P0-008 | P1 | Windows Capture/UIA PoC | 单窗口捕获和结构摘要样例 | 已完成：单屏/DPI/密码过滤通过；双显示器实测列为后续待验证 |
 | P0-009 | P1 | 阶段 0 ADR 汇总 | `docs/adr/` 下的决策记录 | 已完成：6 项高风险依赖均有 ADR，含实测结论、替代方案与剩余风险 |
 
-推荐下一步：开始 `P1-006` Live2D 对话状态联动。双显示器实测继续保留为后续待验证项，连接第二显示器后重跑 `powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl`。
+推荐下一步：开始 `P1-007` 阶段 1 验收，记录 8 小时 Live2D 长稳、断网/无效 Key/服务端错误回归，以及设置和会话跨重启恢复。双显示器实测继续保留为后续待验证项，连接第二显示器后重跑 `powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl`。
 
 ### 阶段 1 任务清单（桌宠骨架）
 
@@ -151,7 +152,7 @@
 | P1-003 | P0 | Chat Provider Adapter 正式化 | `chat.stream` 能力适配器与调用记录 | 已完成：异步 SSE、取消、超时、有界重试、400/401/429/5xx 归一化和 `Retry-After`；`reasoning_content` 不暴露、不持久化；schema v3 调用记录仅保存元数据；HTTP 200 无最终 `content` 判失败 |
 | P1-004 | P0 | 聊天 UI 与流式回复 | 桌宠窗口聊天界面 | 已完成：流式渲染、取消和错误提示可用；Provider 故障不崩溃并保留已显示文本；私人对话回复不做跨会话缓存 |
 | P1-005 | P0 | Conversation Coordinator 雏形 | 回合编排、上下文预算、会话落盘 | 已完成：最近消息按约 3072 token 预算组装；最近完整会话跨重启恢复已人工验证；取消/超时/失败不留下孤儿回合 |
-| P1-006 | P1 | Live2D 对话状态联动 | `speaking`/`thinking`/`idle` Avatar Cue | 聊天状态切换驱动表情/动作可视验证通过；渲染循环不调用 LLM；Provider 超时回退 `idle`；不含情绪引擎 |
+| P1-006 | P1 | Live2D 对话状态联动 | `speaking`/`thinking`/`idle` Avatar Cue | 已完成：聊天状态切换驱动思考姿态与说话口型/点头，真实流式对话可视验证通过；渲染循环不调用 LLM；完成、取消和错误回退 `idle`；不含情绪引擎 |
 | P1-007 | P1 | 阶段 1 验收 | 8 小时长稳与故障注入回归记录 | Live2D 连续 8 小时无崩溃、内存无持续增长；断网/无效 Key/服务端错误注入均不崩溃；设置与会话跨重启恢复全部通过 |
 
 任务默认按 ID 顺序执行，一次只做一个；每项完成后按交接模板更新本文。
@@ -175,7 +176,7 @@
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | 0 风险 PoC | 已完成 | P0-001 至 P0-009 全部完成；决策固化于 `docs/adr/`；双显示器实测为后续验证项 |
-| 1 桌宠骨架 | 进行中 | P1-001 至 P1-005 已完成；下一项 P1-006 Live2D 对话状态联动 |
+| 1 桌宠骨架 | 进行中 | P1-001 至 P1-006 已完成；下一项 P1-007 阶段 1 验收 |
 | 2 语音闭环 | 未开始 | 依赖音频和 TTS PoC |
 | 3 记忆 v1 | 未开始 | 依赖数据库 PoC |
 | 4 屏幕理解 | 未开始 | 依赖 Capture/UIA PoC |
@@ -263,6 +264,7 @@
 - 完成 P1-002：新增 `src-tauri/src/settings.rs`，Base URL 与聊天/代码/视觉/TTS 路由持久化到 schema v2 `settings.json`；旧 `selectedModel` 自动迁移；保存采用落盘后更新内存，API Key 在 JSON 失败时回滚，损坏警告在成功保存后清除。
 - 完成 P1-004：聊天面板接入 `start_chat_stream`，提供流式气泡、停止、错误归一化提示和请求并发保护；真实 MiMo 回合已由用户从 UI 发起验证。
 - 完成 P1-005：新增 `conversation.rs` 与 `load_recent_chat` IPC；最近完整会话启动时恢复。Coordinator 按约 3072 token 预算选取最近完整上下文，且不会以助手消息开头；单条超预算输入被拒绝。模型成功后才以单一 SQLCipher 事务保存用户/助手消息；取消、超时或失败不落盘，持久化失败保留界面回复并提示。用户已关闭并重启程序，实机确认最近会话恢复。
+- 完成 P1-006：新增 `thinking`、`speaking`、`idle` Avatar Cue。发送后先以 `Param7` 和 `ParamBodyAngleX` 显示思考姿态；首个流式文本到达后以 `ParamMouthOpenY` 和轻微点头显示说话；完成、取消或失败均回到 `idle`。用户在真实 MiMo 流式对话中人工确认三态可见。已核对原始模型资产包含 17 个表情文件；当前运行时只精选 5 个，完整的情绪语义映射留待阶段 5。
 
 ### P0-002 任务交接
 
@@ -474,6 +476,20 @@
 验证命令与结果：cargo test --lib --offline（38/38）；cargo test --all-targets --offline（另含 2 个 P0-008 测试）；pnpm build；pnpm tauri build --debug --no-bundle 均通过。存储专项测试覆盖完整回合的事务回滚。用户从 UI 发送真实 MiMo 消息后关闭程序，重启调试程序并人工确认会话恢复；未读取、记录或输出对话正文。
 未解决问题：不实现新建/归档/切换会话 UI，不接入 Persona、长期记忆、情绪或屏幕感知上下文；这些内容仍按后续阶段逐项接入。
 建议下一任务：P1-006，按聊天状态驱动 Live2D 的 thinking/speaking/idle Cue，保持渲染循环与 LLM 调用隔离。
+```
+
+### P1-006 任务交接
+
+```text
+任务 ID：P1-006
+状态：完成
+日期：2026-07-27
+目标：把聊天请求状态映射为可见的 Live2D thinking/speaking/idle Cue，且不在渲染循环调用 LLM。
+变更文件：src/App.tsx、src/components/ChatPanel.tsx、src/components/Live2DCanvas.tsx、src/live2d/aronaManifest.ts、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：ChatPanel 在发出请求后设为 thinking，在仅属于当前活动请求的首个流式 delta 到达时设为 speaking，在完成、取消或 Provider 错误后设为 idle；迟到 delta 被忽略。Live2D 只在本地 beforeModelUpdate 中读取 Cue：thinking 使用 Param7 和 ParamBodyAngleX 的侧倾/转向，speaking 使用 ParamMouthOpenY 的程序化口型与轻微点头。它们不使用情绪表情，不新增模型调用，也不修改原始模型文件。
+验证命令与结果：pnpm build、pnpm tauri build --debug --no-bundle 通过。用户在真实 MiMo 流式对话中确认口型、思考侧倾/身体转向与结束后的空闲恢复均可见。初版思考姿态使用 ParamAngleX 被鼠标视线掩盖，已改用 Param7 和 ParamBodyAngleX 后复验通过。
+未解决问题：原始阿洛娜资产有 17 个表情文件，但运行时 Manifest 当前仅精选 5 个。不得按文件名直接把表情等同于情绪；待阶段 5 建立可解释的情绪映射、优先级和最短保持时间后再逐项接入。
+建议下一任务：P1-007，执行阶段 1 长稳与故障注入验收；不扩展功能范围。
 ```
 
 不要粘贴大段日志或代码 diff。只记录下一位 AI 能据此继续工作的事实。

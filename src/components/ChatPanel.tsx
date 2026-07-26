@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { AvatarCue } from "./Live2DCanvas";
 
 type ChatStreamDelta = {
   requestId: string;
@@ -41,6 +42,7 @@ type ChatPanelProps = {
   clickThrough: boolean;
   live2dMessage: string;
   live2dStatusLabel: string;
+  onAvatarCueChange: (cue: AvatarCue) => void;
 };
 
 const createRequestId = () =>
@@ -58,6 +60,7 @@ export function ChatPanel({
   clickThrough,
   live2dMessage,
   live2dStatusLabel,
+  onAvatarCueChange,
 }: ChatPanelProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -66,6 +69,7 @@ export function ChatPanel({
   const [isHistoryLoading, setIsHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
+  const activeRequestIdRef = useRef<string | null>(null);
   const nativeRuntime = isTauri();
   const isStreaming = activeRequestId !== null;
   const isChatUnavailable = clickThrough || isHistoryLoading || historyError !== null;
@@ -120,6 +124,10 @@ export function ChatPanel({
     let unlisten: (() => void) | undefined;
     let disposed = false;
     listen<ChatStreamDelta>("chat-stream-delta", ({ payload }) => {
+      if (payload.requestId !== activeRequestIdRef.current) {
+        return;
+      }
+      onAvatarCueChange("speaking");
       setMessages((current) =>
         current.map((message) =>
           message.id === `assistant-${payload.requestId}`
@@ -139,7 +147,7 @@ export function ChatPanel({
       disposed = true;
       unlisten?.();
     };
-  }, [nativeRuntime]);
+  }, [nativeRuntime, onAvatarCueChange]);
 
   useLayoutEffect(() => {
     const feed = feedRef.current;
@@ -167,7 +175,9 @@ export function ChatPanel({
 
     const requestId = createRequestId();
     setDraft("");
+    activeRequestIdRef.current = requestId;
     setActiveRequestId(requestId);
+    onAvatarCueChange("thinking");
     setMessages((current) => [
       ...current,
       { id: `user-${requestId}`, role: "user", content: message },
@@ -205,7 +215,11 @@ export function ChatPanel({
         ),
       );
     } finally {
-      setActiveRequestId((current) => (current === requestId ? null : current));
+      if (activeRequestIdRef.current === requestId) {
+        activeRequestIdRef.current = null;
+        setActiveRequestId(null);
+        onAvatarCueChange("idle");
+      }
     }
   };
 

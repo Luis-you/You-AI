@@ -5,6 +5,8 @@ export const aronaAvatar = {
   parameters: {
     angleX: "ParamAngleX",
     angleY: "ParamAngleY",
+    angleZ: "Param7",
+    bodyAngleX: "ParamBodyAngleX",
     bodyAngleY: "ParamBodyAngleY",
     eyeLeftOpen: "ParamEyeLOpen",
     eyeRightOpen: "ParamEyeROpen",
