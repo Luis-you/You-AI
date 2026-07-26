@@ -6,10 +6,8 @@
 *.key
 *.pem
 
-# Purchased/private Live2D assets must not be pushed
-/assets/live2d/mari-idol-4k/
-/assets/live2d/mari-idol-8k/
-/assets/live2d/neko-mao-pro/
+# Private model archives must not be pushed
+/阿洛娜4.6版本.zip
 
 # External source used for architecture study only
 /.reference/
@@ -27,3 +25,5 @@ node_modules/
 *.log
 Thumbs.db
 Desktop.ini
+/.tmp-*
+/.tmp-core/

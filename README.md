@@ -4,14 +4,14 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 ## 当前状态
 
-项目处于 **阶段 0：风险 PoC**。`P0-001` 和 `P0-002` 已完成：Tauri 2、React、TypeScript 桌面壳可在 Windows 上开发运行和构建，当前窗口已经具备透明、无边框、置顶、拖动、鼠标穿透切换和位置恢复能力。Live2D、对话、记忆和 Provider 尚未接入。
+项目处于 **阶段 0：风险 PoC**。`P0-001` 至 `P0-007` 已完成。透明桌宠窗口可真实渲染本地阿洛娜 4.6 Live2D 模型，并已完成应用侧参数绑定，当前固定 60 FPS；MiMo 的模型列表、文本、脱敏视觉输入、TTS 协议与错误边界已验证。本机 Whisper `large-v3-turbo` Q5_0 已验证 CUDA 优先、CPU 回退，BGE-M3 INT8 保持 CPU；SQLCipher、FTS5 与 `sqlite-vec` 已完成 Windows 打包兼容性 PoC。正式对话、音频播放和长期记忆库尚未接入。
 
 准确进度、下一任务和阻塞项见 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。不要根据方案中的目标目录推断代码已经存在。
 
 ## 核心能力
 
 - Live2D 桌面形象、表情、动作、视线和口型。
-- 透明置顶桌宠窗口，支持拖动、最小化、关闭和鼠标穿透恢复热键。
+- 透明置顶桌宠窗口，支持拖动、最小化、关闭、系统托盘设置和鼠标穿透恢复热键。
 - MiMo 模型族驱动的对话、视觉理解和语音合成。
 - Whisper.cpp 本地语音识别。
 - 屏幕按需感知、隐私遮罩和主动交流控制。
@@ -46,6 +46,8 @@ pnpm tauri dev
 pnpm build
 pnpm tauri build --debug --no-bundle
 cargo test --manifest-path src-tauri/Cargo.toml
+# P0-007：本机临时 Perl + MSVC 环境下的存储 PoC
+powershell -ExecutionPolicy Bypass -File scripts/run-p0-007-storage-poc.ps1
 ```
 
 ## 文档阅读顺序
@@ -65,15 +67,13 @@ AI 或开发者开始工作前按以下顺序阅读：
 
 ## 本地资产
 
-本机已准备三个 Live2D 模型：
+本机当前使用一个本地私有 Live2D 模型：
 
 | 模型 | 路径 | 用途 |
 |---|---|---|
-| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | P0-003 首选加载模型 |
-| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/` | MVP 备选模型 |
-| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/` | 高清备选模型 |
+| 阿洛娜 4.6 | `assets/live2d/arona-4-6/` | 当前默认模型、P0-004 已验证 |
 
-三个模型均已确认可以用于 You AI 的非商业开发、运行和重新分发，但禁止商业使用。模型目录当前继续由 `.gitignore` 排除，避免二进制资产误入源码提交；非商业安装包可以通过独立打包流程包含模型，并随包保留来源与非商业限制说明。
+阿洛娜 4.6 为用户拥有完整权利的项目资产，可与项目代码一起由 Git 追踪。
 
 ## 仓库
 
@@ -93,4 +93,4 @@ AI 或开发者开始工作前按以下顺序阅读：
 
 ## 许可证
 
-项目源代码许可证尚未确定。当前三个 Live2D 模型允许非商业使用和重新分发，但禁止商业使用；该限制不因项目未来采用开源许可证而改变，发布包必须明确区分源代码许可证与模型资产条款。
+项目源代码许可证尚未确定。阿洛娜 4.6 为用户拥有完整权利的项目资产。

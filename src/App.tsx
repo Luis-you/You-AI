@@ -1,7 +1,16 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { EyeOff, GripHorizontal, Minus, MousePointer2, X } from "lucide-react";
-import { type MouseEvent, useEffect, useState } from "react";
+import {
+  EyeOff,
+  GripHorizontal,
+  Minus,
+  MousePointer2,
+  Settings2,
+  X,
+} from "lucide-react";
+import { type MouseEvent, useCallback, useEffect, useState } from "react";
+import { Live2DCanvas, type Live2DStatus } from "./components/Live2DCanvas";
+import { SettingsWindow } from "./components/SettingsWindow";
 import "./App.css";
 
 type CoreState = "ready" | "preview" | "error";
@@ -18,19 +27,28 @@ const browserPreviewStatus: CoreStatus = {
   state: "preview",
 };
 
-const statusLabels: Record<CoreState | "loading", string> = {
-  ready: "核心就绪",
-  preview: "浏览器预览",
-  error: "核心不可用",
-  loading: "正在连接",
-};
-
 function App() {
+  return isTauri() && getCurrentWindow().label === "settings" ? <SettingsWindow /> : <PetWindow />;
+}
+
+function PetWindow() {
   const [coreStatus, setCoreStatus] = useState<CoreStatus | null>(null);
+  const [live2dStatus, setLive2dStatus] = useState<Live2DStatus>("loading");
+  const [live2dMessage, setLive2dMessage] = useState("正在连接 Live2D 渲染器…");
   const [clickThrough, setClickThrough] = useState(false);
   const [windowError, setWindowError] = useState<string | null>(null);
   const [isChangingClickThrough, setIsChangingClickThrough] = useState(false);
   const nativeRuntime = isTauri();
+
+  const handleLive2dStatus = useCallback(
+    (status: Live2DStatus, message?: string) => {
+      setLive2dStatus(status);
+      if (message) {
+        setLive2dMessage(message);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!nativeRuntime) {
@@ -123,7 +141,17 @@ function App() {
     }
   };
 
-  const currentState = coreStatus?.state ?? "loading";
+  const openSettings = () => {
+    invoke("open_settings_window").catch(() => setWindowError("无法打开设置窗口"));
+  };
+
+  const currentState = live2dStatus;
+  const currentStatusLabel =
+    live2dStatus === "ready"
+      ? "Live2D 就绪"
+      : live2dStatus === "error"
+        ? "Live2D 不可用"
+        : "正在加载 Live2D";
 
   return (
     <div className="app-shell">
@@ -138,6 +166,15 @@ function App() {
         </div>
 
         <div className="window-actions">
+          <button
+            className="icon-button"
+            type="button"
+            title="设置"
+            aria-label="打开设置"
+            onClick={openSettings}
+          >
+            <Settings2 size={16} aria-hidden="true" />
+          </button>
           <button
             className={`icon-button${clickThrough ? " icon-button--active" : ""}`}
             type="button"
@@ -186,32 +223,30 @@ function App() {
             className={`status-dot status-dot--${currentState}`}
             aria-hidden="true"
           />
-          <span>{statusLabels[currentState]}</span>
+          <span>{currentStatusLabel}</span>
         </div>
 
-        <div className="avatar-placeholder" aria-hidden="true">
-          <div className="avatar-mark">辉夜</div>
-          <span>mao_pro 待加载</span>
+        <div className="avatar-canvas-wrap">
+          <Live2DCanvas onStatusChange={handleLive2dStatus} />
         </div>
 
         <section className="companion-panel" aria-label="桌宠状态">
           <div className="companion-heading">
             <div>
-              <span className="eyebrow">KAGUYA</span>
+              <span className="eyebrow">ARONA 4.6</span>
               <h1>我在。</h1>
             </div>
-            <span className="phase-label">P0-002</span>
+            <span className="phase-label">P0-004</span>
           </div>
 
           <p className="companion-message">
-            {clickThrough
-              ? "鼠标穿透已开启，按 Ctrl+Shift+Y 恢复交互。"
-              : "透明窗口已就绪，可以拖动到桌面任意位置。"}
+            {clickThrough ? "鼠标穿透已开启，按 Ctrl+Shift+Y 恢复交互。" : live2dMessage}
           </p>
 
           <div className="runtime-details" aria-live="polite">
             <span>{coreStatus?.appName ?? "You AI"}</span>
             <span>v{coreStatus?.version ?? "0.1.0"}</span>
+            <span>60 FPS</span>
           </div>
         </section>
       </main>
@@ -221,6 +256,7 @@ function App() {
           {windowError}
         </div>
       )}
+
     </div>
   );
 }

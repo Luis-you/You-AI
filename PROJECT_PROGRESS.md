@@ -3,7 +3,7 @@
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
 > 最后更新：2026-07-26。
 > 当前阶段：阶段 0 - 风险 PoC。
-> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，Live2D 和业务功能尚未接入。
+> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。系统托盘可打开独立的“阿洛娜的房间”设置窗口，MiMo 模型列表、文本、脱敏视觉输入、TTS 协议和错误边界已验证；正式对话、音频播放和记忆尚未接入。
 
 ## AI 开发前必读
 
@@ -31,12 +31,12 @@
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | 前端生产构建、Tauri debug build、Rust test、原生窗口和响应式回归已通过；当前 2 个 Rust 单元测试 |
-| 当前阶段 | 阶段 0 风险 PoC，P0-001/P0-002 已完成 |
-| 默认 Live2D | P0-003 首选 N.E.K.O `mao_pro`；MVP 默认待加载 PoC 后确认 |
-| AI Provider | MiMo 优先，接口尚未实测 |
-| 本地模型 | Whisper.cpp、BGE-M3，规格尚未基准冻结 |
-| 数据库 | 计划使用 SQLite/SQLCipher，尚未创建 schema |
+| 测试 | 前端生产构建、隔离 Tauri debug build、Rust test、原生窗口和响应式回归已通过；当前 3 个 Rust 单元测试 |
+| 当前阶段 | 阶段 0 风险 PoC，P0-001 至 P0-007 已完成，下一项 P0-008 |
+| 默认 Live2D | 阿洛娜 4.6；P0-004 已完成 |
+| AI Provider | MiMo 优先；`/v1/models`、文本、脱敏视觉输入、TTS 协议及 400/401 错误边界已实测。设置窗口按聊天/代码、视觉、TTS、STT、嵌入分别呈现真实接入状态 |
+| 本地模型 | Whisper `large-v3-turbo` Q5_0：CUDA 优先、CPU 回退均已实测；BGE-M3 INT8 ONNX 固定 CPU |
+| 数据库 | P0-007 已验证 SQLCipher、WAL、FTS5、版本化迁移、`sqlite-vec` 与 Windows 打包链接；正式 schema 尚未创建 |
 
 ## 已完成
 
@@ -86,9 +86,17 @@
 - [x] 确认吸收事件/Outbox、记忆证据晋升、Agent 终态保护、主动交流分层和 Live2D fallback 设计。
 - [x] 确认不复制其 Python 三服务、ZeroMQ、JSON 多存储和大型插件架构。
 
+### P0-007 SQLite 能力 PoC
+
+- [x] 固定 `rusqlite 0.40.1` 的 SQLCipher vendored OpenSSL 配置与 `sqlite-vec 0.1.9` 静态自动扩展。
+- [x] 验证 SQLCipher `cipher_version`、错误 key 拒绝读取、WAL、FTS5、版本化迁移与失败迁移回滚。
+- [x] 验证 vec0 向量写入、最近邻查询，以及删除并从事实表重建向量索引。
+- [x] 验证加密后的数据库文件不含中文样本文本明文；PoC key 仅编译进测试。
+- [x] 在隔离 Cargo 目标目录完成 Tauri debug `--no-bundle` 链接，生成 `you-ai.exe`。
+
 ## 正在进行
 
-当前没有已开始但未完成的编码任务。下一任务为 `P0-003`，首选模型为 N.E.K.O `mao_pro`。
+当前没有进行中的编码任务。下一任务为 `P0-008`：Windows Capture/UIA PoC。
 
 ## 下一任务
 
@@ -96,21 +104,35 @@
 
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
-| P0-003 | P0 | N.E.K.O `mao_pro` 模型加载 PoC | 加载本地 `mao_pro` 的最小渲染页 | 模型非空白、比例正确，30/60 FPS 可切换，资源错误可诊断 |
-| P0-004 | P0 | Live2D 参数绑定 PoC | 应用侧 Avatar Manifest | 眨眼、呼吸、视线、口型可独立驱动，不修改模型原文件 |
-| P0-005 | P0 | MiMo Provider 连通性验证 | 独立 smoke test 和能力记录 | 文本、视觉、TTS 分别记录模型 ID、流式、延迟、限流和费用 |
-| P0-006 | P0 | 本地模型基准 | Whisper/BGE-M3 基准报告 | 记录 CPU/GPU、内存、显存、延迟和降级规格 |
-| P0-007 | P0 | SQLite 能力 PoC | SQLCipher、FTS5、`sqlite-vec` 最小验证 | Windows 打包环境可加载，迁移与索引重建通过 |
+| P0-003 | P0 | 阿洛娜 4.6 模型加载 PoC | 加载本地阿洛娜 4.6 的最小渲染页 | 已完成：模型非空白、比例正确，固定 60 FPS，资源错误可诊断 |
+| P0-004 | P0 | Live2D 参数绑定 PoC | 应用侧 Avatar Manifest | 已完成：眨眼、呼吸、视线、口型可独立驱动；Idle 和基础表情已注册；不修改模型原文件 |
+| P0-005 | P0 | MiMo Provider 连通性验证 | 独立 smoke test 和能力记录 | 已完成：模型列表、文本普通/流式/取消、脱敏视觉输入、TTS 非流式/流式/本地取消、400/401 错误边界已验证；服务不公开限流头，未人为触发 429 |
+| P0-006 | P0 | 本地模型基准 | Whisper/BGE-M3 基准报告 | 已完成：CPU/GPU Whisper、BGE-M3 CPU 规格、延迟、内存与功能降级策略均已记录 |
+| P0-007 | P0 | SQLite 能力 PoC | SQLCipher、FTS5、`sqlite-vec` 最小验证 | 已完成：Windows 打包环境可链接，迁移与索引重建通过；中文 FTS 分词待阶段 3 单独解决 |
 | P0-008 | P1 | Windows Capture/UIA PoC | 单窗口捕获和结构摘要样例 | 多显示器/DPI 可用，密码控件可识别并过滤 |
 | P0-009 | P1 | 阶段 0 ADR 汇总 | `docs/adr/` 下的决策记录 | 每项高风险依赖都有实测结论或替代方案 |
 
-推荐下一步：`P0-003`。不要在 Live2D PoC 完成前实现记忆、情绪或代码代理。
+推荐下一步：执行 `P0-008`，验证 Windows Graphics Capture 与 UI Automation 的单窗口采集、DPI/多显示器坐标和密码控件过滤。本地模型规格及存储基础依赖已冻结；费用不设置项目硬上限，由用户自有渠道管理。
+
+### P0-005 执行准备
+
+- 范围仅限 Provider 连通性 PoC：不接入正式聊天 UI、不写入记忆库、不上传屏幕或音色克隆素材。
+- 已按文本、视觉、TTS 与错误边界完成验证；每项记录实际模型 ID、请求/响应格式、流式、首包/完成延迟与错误类别。服务未公开限流或价格头，未为测试而刻意触发 429。
+- 配置只从用户提供的本地环境变量或系统密钥存储读取；不得把 API Key、完整请求内容或音频写入仓库和进度文档。
+- 交付物预定为独立 smoke test、可脱敏的能力记录和失败/降级结论；Provider 未知或不可用时保持功能关闭。
+- 已确认 API Base URL 为 `https://api.xiaomimimo.com/v1`，`GET /v1/models` 返回 `mimo-v2.5`、`mimo-v2.5-asr`、`mimo-v2.5-pro`、`mimo-v2.5-tts`、`mimo-v2.5-tts-voiceclone`、`mimo-v2.5-tts-voicedesign`。该结果只证明模型列表可访问，不证明具体能力、流式或价格。
+- 文本 smoke test 已通过，模型为 `mimo-v2.5`、端点为 `POST /v1/chat/completions`、鉴权头为 `api-key`。普通请求 HTTP 200，观测完成延迟约 3.6–4.8 s；SSE HTTP 200，首段生成内容约 0.8–2.9 s，正常以 `[DONE]` 结束。响应的 `reasoning_content` 与最终 `content` 分离；低 token 上限可能只返回推理而不返回最终内容。客户端在首段生成内容后关闭连接可取消流；假 Key 返回 HTTP 401，应归类为鉴权失败。测试仅输出脱敏指标，未记录 Key 或文本。
+- 视觉 smoke test 已通过，模型为 `mimo-v2.5`、端点与鉴权方式同文本调用。消息采用 OpenAI 兼容的 `image_url` 数据 URI 加文本指令；脚本在内存生成 PNG，不读取屏幕或用户文件。一次通过样本为 HTTP 200、完成延迟 8.09 s、usage 346/430/776（prompt/completion/total），最终 `content` 通过 6/6 图形语义校验。响应仍含 `reasoning_content`，只能使用最终 `content`；测试不输出图片、请求体或回答正文。此结果仅证明云端视觉输入格式，不代表屏幕捕获或敏感信息过滤已完成。
+- TTS smoke test 已通过，模型为 `mimo-v2.5-tts`、端点与鉴权方式同文本调用。固定无敏感文本以预置音色“冰糖”请求：非流式 `audio.format=wav` 返回 `choices[0].message.audio` 中的 Base64 WAV，一次样本 HTTP 200、1.70 s、176,684 字节、usage 137/25/162；流式 `audio.format=pcm16` 返回 SSE `delta.audio`，首音频约 0.70 s、正常完成 14 个音频事件。客户端在首个音频事件后关闭连接可立即停止本地接收；不能据此认定云端已物理取消。音频未播放、未写盘，音色克隆未使用。
+- Provider 边界 smoke test 已通过：错误 Key 为 HTTP 401；无效模型为 HTTP 400，JSON 仅含 `error.code` 与 `error.message`。`GET /models` 与 400 响应均未返回 `Retry-After`、限流或请求追踪头。正式 Adapter 必须通用处理未来的 HTTP 429 与可选 `Retry-After`；不通过高频请求人为验证 429。
+- 系统托盘和桌宠齿轮均打开独立、可缩放的“阿洛娜的房间”设置窗口。该窗口按形象、模型编队、桌面交互、屏幕感知、声音、隐私与数据导航；未接入模块只展示真实状态，不提供无效开关。
+- 设置入口提供自动模型列表和默认模型选择；API Key 保存于 Windows 凭据管理器。若通过环境变量临时注入 Key，界面明确提示其仅对本次运行有效，用户重新输入后才会安全持久化。Base URL 与默认模型当前只保留在运行时，持久化配置属于后续桌宠骨架阶段。TTS 能力编队仅表示协议已验证，不表示已接入播放；本项目不设置月度费用硬上限，费用由用户自有渠道管理。
 
 ## 阶段状态
 
 | 阶段 | 状态 | 说明 |
 |---|---|---|
-| 0 风险 PoC | 进行中 | P0-001/P0-002 已完成，下一项 P0-003 |
+| 0 风险 PoC | 进行中 | P0-001 至 P0-007 已完成，下一项 P0-008 |
 | 1 桌宠骨架 | 未开始 | 依赖阶段 0 结论 |
 | 2 语音闭环 | 未开始 | 依赖音频和 TTS PoC |
 | 3 记忆 v1 | 未开始 | 依赖数据库 PoC |
@@ -126,14 +148,16 @@
 - Tauri 2 + Rust 模块化单体。
 - 主窗口透明、无边框、始终置顶，位置/尺寸由官方窗口状态插件恢复；鼠标穿透默认关闭且不跨重启持久化，`Ctrl+Shift+Y` 作为恢复热键。
 - React + TypeScript 前端。
-- SQLite/SQLCipher 单一事实源。
+- SQLite/SQLCipher 单一事实源；固定 `rusqlite 0.40.1` 的 SQLCipher vendored OpenSSL 构建与 `sqlite-vec 0.1.9` 静态自动扩展。WAL、版本化迁移和 vec0 索引重建已验证；FTS5 `unicode61` 不提供中文分词，阶段 3 必须单独处理。
 - 两个隔离 Worker：本地模型和工具执行。
-- Provider 能力适配，不在领域层写死 MiMo SDK。
+- 本地模型基线：Whisper.cpp `large-v3-turbo` Q5_0 优先使用已验证的 CUDA 路径；仅在探测失败或可用显存低于 1.5 GiB 时回退 CPU/8 线程。BGE-M3 使用 INT8 ONNX 与 CPU/8 intra-op 线程；模型按需加载，STT 与向量推理不并发执行。Whisper/BGE 不可用时分别降级为文本输入和 FTS 关键词检索，不自动把本地内容上传到云端。
+- Provider 按能力路由，不在领域层写死 MiMo SDK 或单一“默认大模型”；聊天/代码、视觉、TTS、STT、嵌入必须分别声明 Provider、模型和验证状态。系统托盘和标题栏均打开同一独立设置窗口，当前 Base URL/默认模型与鼠标穿透可在此管理，API Key 仅存 Windows 凭据管理器。
+- 本项目不设置 MiMo 月度费用硬上限，费用由用户自有渠道管理；正式 Provider Adapter 仍须记录 token、延迟、失败类别，并在未来收到 429 时尊重 `Retry-After`。
 - 默认屏幕感知关闭，首次启动引导选择。
 - 音色克隆关闭。
 - 代码代理首发 L3，高风险操作确认。
-- P0-003 首选 N.E.K.O `mao_pro`；玛丽偶像 4K/8K 保留为后续备选，MVP 默认在加载 PoC 后确认。
-- 三个现有 Live2D 模型允许非商业使用和重新分发，但禁止商业使用；源码 Git 与资产打包分离。
+- 阿洛娜 4.6 是当前默认 Live2D 模型；P0-004 已完成应用侧参数、动作、表情和软注意力绑定。视线逐帧控制在本地，后续 LLM 仅输出低频 attention mode。
+- 阿洛娜 4.6 为用户拥有完整权利的默认 Live2D 资产，可由 Git 追踪。
 - 原始截图和音频默认不落盘。
 
 修改冻结约束需要：实测问题、替代方案、影响范围、迁移成本和 ADR。
@@ -142,26 +166,25 @@
 
 | ID | 事项 | 影响 | 当前处理 |
 |---|---|---|---|
-| B-001 | MiMo 账户实际模型 ID、API、价格和限流未知 | 阻塞正式 Provider 接入 | P0-005 实测 |
-| B-002 | MiMo TTS 流式和预置音色授权未知 | 阻塞语音发布 | 首版保持 Adapter，克隆关闭 |
-| B-003 | 月度 API 预算未设定 | 阻塞费用硬上限 | Provider 配置阶段确认 |
-| B-004 | 三个模型禁止商业使用 | 阻塞任何包含这些资产的商业版本 | 项目当前保持非商业；商业版本必须替换资产或另购授权 |
-| B-005 | Cubism SDK/Core 兼容版本未实测 | 阻塞 Live2D 技术锁定 | P0-003 验证 |
-| B-006 | Whisper/BGE-M3 最终量化规格未知 | 影响资源和延迟 | P0-006 基准 |
-| B-007 | `sqlite-vec` 与 SQLCipher 的 Windows 打包兼容性未知 | 影响存储方案 | P0-007 验证 |
+| B-001 | MiMo 未在 API 响应公开价格、限流或请求追踪头 | 可观测性限制，不阻塞阶段 0 | 已验证 400/401 错误结构；正式 Adapter 通用处理 429 与可选 `Retry-After`，不人为施压验证 |
+| B-002 | MiMo 预置音色发布授权与音色克隆数据政策未知 | 阻塞语音发布 | 首版保持 Adapter，克隆关闭 |
+| B-003 | 月度 API 预算 | 不设置项目硬上限 | 用户明确费用由自有渠道管理；后续对外发布再评估可选预算保护 |
+| B-004 | Live2D 资产权利 | 影响发行范围 | 用户确认阿洛娜 4.6 拥有完整权利 |
+| B-005 | Cubism Core 5 依赖的发布授权需持续核验 | 影响包含 Core 的发布包 | P0-003 已用 Core 5 验证 MOC3 v5；发布前复核官方协议 |
+| B-006 | Whisper/BGE-M3 最终量化规格未知 | 已解决 | P0-006 已冻结 Whisper CUDA 优先/CPU 回退和 BGE-M3 CPU 规格；Worker 集成留待阶段 2 |
+| B-007 | `sqlite-vec` 与 SQLCipher 的 Windows 打包兼容性未知 | 已解决 | P0-007 已完成 SQLCipher、FTS5、vec0、迁移与隔离 Tauri debug 包链接验证 |
 
 ## 本地资产清单
 
 | 资产 | 路径 | 状态 |
 |---|---|---|
-| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | P0-003 首选；引用完整、允许非商业重新分发、Git 忽略 |
-| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/玛丽偶像4K_vts/` | 已解压、引用完整、后续备选、允许非商业重新分发、Git 忽略 |
-| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/玛丽偶像 _vts/` | 已解压、引用完整、高清备选、允许非商业重新分发、Git 忽略 |
+| 阿洛娜 4.6 | `assets/live2d/arona-4-6/` | P0-004 当前默认；引用完整、用户拥有完整权利、可由 Git 追踪 |
 | N.E.K.O 源码 | `.reference/N.E.K.O/` | `main@3412ed5`、Git 忽略 |
 
 ## 已知清理项
 
 - `.reference/N.E.K.O-metadata-cache/` 是首次稀疏克隆失败留下的约 10.25 MB 缓存。它已被 Git 忽略且不影响开发；删除前需要用户确认。
+- 用户已手动清理 `assets/live2d/mari-idol-4k/`、`assets/live2d/mari-idol-8k/`、`assets/live2d/neko-mao-pro/` 与根目录 `阿洛娜4.6版本.zip`；已核对当前仅保留阿洛娜 4.6 资产且代码引用正常。
 
 ## 变更记录
 
@@ -177,6 +200,19 @@
 - 完成 P0-001：Tauri 2 + React + TypeScript 桌面空壳、Rust IPC、前端与原生构建及窗口验收。
 - 完成 P0-002：透明无边框置顶窗口、拖动和窗口控制、鼠标穿透与全局恢复热键、窗口状态恢复；完成 DPR 1/1.5 响应式和重启验收。
 - 将 P0-003 首选模型切换为 N.E.K.O `mao_pro`；模型渲染尚未开始。
+- 完成 P0-003：将默认模型切换为阿洛娜 4.6，使用 Cubism Core 5、PixiJS 和 pixi-live2d-display 完成真实 WebGL 渲染；浏览器验收模型非空白，当前固定 60 FPS。
+- 完成 P0-004：建立应用侧阿洛娜 Manifest，生成 ASCII 运行时资产副本，绑定眨眼、呼吸、全局鼠标软注意力、口型接口、Idle 和基础表情；原生 Tauri 调试包实测正常渲染。
+- 开始 P0-005：验证 MiMo `GET /v1/models`；新增 Windows 凭据管理器保存 API Key、系统托盘设置入口、MiMo Base URL/默认模型设置和自动模型列表。
+- 完成 P0-005 设置子项：Provider 设置后端、Control Deck 设置面板和托盘入口已构建通过；临时环境变量 Key 与凭据管理器 Key 在界面中明确区分，避免误以为临时配置已持久化。
+- 重做 P0-005 设置子项：将叠层 Control Deck 改为独立的“阿洛娜的房间”窗口；以能力编队展示对话/代码、视觉、TTS、STT、记忆嵌入的独立状态，未验证能力保持不可用而非伪造可配置。
+- 修复 P0-005 设置窗口：Tauri Capability 已覆盖 `settings` 窗口，恢复其调用 Provider IPC 的权限；设置内容改为窗口内滚动，避免全局桌宠窗口禁滚动规则阻塞模型配置。
+- 修复 P0-005 凭据存储：`keyring` 显式启用 `windows-native`，避免 Windows 上退回进程内 mock 存储；保存 API Key 后立即从 Windows 凭据管理器回读校验，失败将返回明确错误而不再继续请求模型。
+- 完成 P0-005 文本 smoke test：新增 `scripts/mimo-text-smoke.ps1`，验证 `mimo-v2.5` 的普通请求、SSE、客户端取消和 401 鉴权分类；请求使用 MiMo 的 `api-key` 头，脚本只输出延迟、状态、usage 和字段统计。
+- 完成 P0-005 视觉 smoke test：新增 `scripts/mimo-vision-smoke.ps1`，用内存生成的无敏感 PNG 验证 `mimo-v2.5` 的 `image_url` 数据 URI 输入和最终 `content` 语义；实测 HTTP 200、6/6 语义校验通过，不读取屏幕、不写入图片或模型正文。
+- 完成 P0-005 TTS smoke test：新增 `scripts/mimo-tts-smoke.ps1`，验证 `mimo-v2.5-tts` 的预置音色非流式 WAV、PCM16 SSE 首音频和客户端关闭连接取消；音频只在内存中校验，不播放、不落盘，未使用音色克隆。
+- 完成 P0-005 Provider 边界 smoke test：新增 `scripts/mimo-provider-boundary-smoke.ps1`，验证错误 Key 的 401、无效模型的 400 与 `error.code`/`error.message` 结构；服务未公开限流/价格/追踪头，未人为触发 429。用户明确不设置项目月度费用硬上限。
+- 完成 P0-006：下载并校验 Whisper `large-v3-turbo` Q5_0 与 BGE-M3 INT8 ONNX；新增可复现的安装与基准脚本。Ryzen 7 H 260 CPU 上两次完整运行中，Whisper 对 11 秒公开样本的独立进程转写为 10.91–11.57 秒、峰值 808.3–808.8 MiB；BGE-M3 batch 1 中位推理为 14.12–15.01 ms、batch 8 为 75.40–75.77 ms，首次会话加载约 4.8 秒。Whisper CUDA 12.4 运行时在 RTX 5060 Laptop（compute capability 12.0）上完成同一转写为 1.49 秒，成为默认加速路径。
+- 完成 P0-007：固定 `rusqlite 0.40.1` SQLCipher vendored OpenSSL 与 `sqlite-vec 0.1.9`，新增可复现存储 PoC 脚本。错误 key 读取失败、WAL、FTS5、版本化迁移/回滚、vec0 最近邻与索引重建均通过；隔离 Cargo 目标目录生成 Tauri debug `you-ai.exe`。当前 FTS5 `unicode61` 仅证明英文关键词能力，中文分词留待阶段 3。
 
 ### P0-002 任务交接
 
@@ -206,6 +242,90 @@
 验证命令与结果：
 未解决问题：
 建议下一任务：
+```
+
+### P0-003 任务交接
+
+```
+任务 ID：P0-003
+状态：完成
+日期：2026-07-26
+目标：加载阿洛娜 4.6 本地 Live2D 模型并建立资源错误诊断。
+变更文件：vite.config.ts、index.html、src/components/Live2DCanvas.tsx、src/App.tsx、src/App.css、package.json、pnpm-lock.yaml、.gitignore、README.md、YOU_AI_SOLUTION.md、PROJECT_PROGRESS.md。
+关键决策：使用 Cubism Core 5 支持 MOC3 v5；开发时由 Vite 提供私有资产，构建时复制到本机产物；Pixi 共享 ticker 负责绘制；启用 preserveDrawingBuffer 以稳定透明画布验收。
+验证命令与结果：pnpm build 通过；cargo test --manifest-path src-tauri/Cargo.toml 通过（2 个测试）；pnpm tauri build --debug --no-bundle 通过；浏览器 420×640 画布有 18,551 个非透明像素，模型比例正确，当前固定 60 FPS。
+未解决问题：无；原模型 JSON 未声明 EyeBlink、LipSync 或 Motion Group 的问题已在 P0-004 通过应用侧 Manifest 解决。
+建议下一任务：P0-005，验证 MiMo 文本、视觉与 TTS Provider 的实际能力和费用。
+```
+
+### P0-004 任务交接
+
+```text
+任务 ID：P0-004
+状态：完成
+日期：2026-07-26
+目标：在不修改阿洛娜原始资产的前提下，建立运行时 Manifest 并绑定眨眼、呼吸、视线、口型、Idle 和基础表情。
+变更文件：src/live2d/aronaManifest.ts、src/components/Live2DCanvas.tsx、vite.config.ts、src-tauri/tauri.conf.json、src-tauri/build.rs、src/App.tsx、README.md、YOU_AI_SOLUTION.md、PROJECT_PROGRESS.md。
+关键决策：构建时只生成 ASCII 路径的运行时副本并重写 model3.json 引用；原始模型资产保持不变。CSP 的 connect-src 显式包含 self；build.rs 监视 dist，确保桌面包更新时重新嵌入前端资源。视线采用本地软注意力，后续 LLM 只允许低频切换 attention mode。
+验证命令与结果：pnpm build 通过；cargo test --manifest-path src-tauri/Cargo.toml 通过（2 个测试）；pnpm tauri build --debug --no-bundle 通过；启动 src-tauri/target/debug/you-ai.exe 后视觉验收“Live2D 就绪”且模型非空白。
+未解决问题：口型接口已接收 0 到 1 的语音能量值，待 P0-005/P2 的 TTS 音频管线提供实际输入。
+建议下一任务：P0-005，验证 MiMo Provider 连通性，记录文本、视觉和 TTS 的模型 ID、流式、延迟、限流与费用。
+```
+
+### P0-005 设置子项交接
+
+```text
+任务 ID：P0-005（设置与模型发现子项）
+状态：部分完成
+日期：2026-07-26
+目标：提供可从系统托盘进入的统一设置入口，安全配置 MiMo 并自动读取账户模型列表；将已存在的鼠标穿透收拢到同一入口。
+变更文件：src-tauri/src/lib.rs、src-tauri/Cargo.toml、src-tauri/Cargo.lock、src/App.tsx、src/components/SettingsWindow.tsx、src/App.css、src-tauri/build.rs、PROJECT_PROGRESS.md、README.md、YOU_AI_SOLUTION.md。
+关键决策：API Key 只通过 keyring 写入 Windows 凭据管理器；运行进程环境变量仅作临时调试回退并在 UI 中标识。托盘和标题栏齿轮均打开同一个独立、可缩放的设置窗口；既有鼠标穿透开关也已纳入。设置以能力编队而非单一默认 LLM 呈现，未实测能力不提供无效配置。Base URL 和默认模型暂不持久化，避免在 Provider 能力结论前引入额外运行时配置层。
+验证命令与结果：pnpm build 通过；cargo test --manifest-path src-tauri/Cargo.toml 通过（2/2）；pnpm tauri build --debug --no-bundle 通过，生成 src-tauri/target/debug/you-ai.exe。
+未解决问题：该子项完成时尚未有正式聊天界面；后续独立 smoke test 已完成文本、视觉和 TTS 协议验证。限流与费用仍未验证。用户需在设置面板中输入 Key 并点击“连接并更新模型”后，才会将 Key 安全保存并获得跨重启配置。
+建议下一任务：继续 P0-005，验证限流、费用和月度预算，再决定是否进入正式聊天 UI。
+```
+
+### P0-005 Provider 连通性子项交接
+
+```text
+任务 ID：P0-005（MiMo Provider 连通性）
+状态：完成
+日期：2026-07-26
+目标：验证 MiMo 的文本、流式取消、视觉输入、TTS 与 Provider 错误边界，不接入正式聊天、播放或屏幕采集。
+变更文件：scripts/mimo-text-smoke.ps1、scripts/mimo-vision-smoke.ps1、scripts/mimo-tts-smoke.ps1、scripts/mimo-provider-boundary-smoke.ps1、src/components/SettingsWindow.tsx、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md、README.md。
+关键决策：MiMo 使用 api-key 请求头。mimo-v2.5 的 reasoning_content 绝不进入 UI、记忆、日志或工具输入；只有最终 content 可用。视觉测试图必须在内存生成。TTS 只使用固定文本和预置音色：非流式 WAV 用于一次性验证，流式 PCM16 用于低延迟播放；客户端关闭连接只保证本地停止接收。禁止音色克隆和任何音频落盘。用户明确不设置项目月度费用硬上限；不得为测试而高频施压触发 429。
+验证命令与结果：mimo-text-smoke.ps1 已验证普通 HTTP 200、SSE、客户端关闭流取消和错误 Key 的 401。mimo-vision-smoke.ps1 已验证 mimo-v2.5 接收 PNG data URI，HTTP 200 且 6/6 图形语义校验通过；一次成功样本的完成延迟为 8.09 s、usage 为 346/430/776。mimo-tts-smoke.ps1 已验证 mimo-v2.5-tts：WAV 响应为 176,684 字节，PCM16 SSE 首音频约 0.70 s，首块后取消时本地立即停止接收。mimo-provider-boundary-smoke.ps1 已验证无效模型 HTTP 400 的 error.code/error.message；正常和 400 响应均无 Retry-After、限流或追踪头。脚本均仅输出脱敏指标。
+未解决问题：预置音色发布授权与音色克隆数据政策仍待确认。真实屏幕捕获、压缩、黑名单和敏感控件过滤不属于本子项，仍由 P0-008/阶段 4 负责；音频播放、设备处理、打断和口型同步属于阶段 2。正式 Adapter 仍须通用处理未来 429 与可选 Retry-After。
+建议下一任务：P0-006，本机 Whisper/BGE-M3 基准，冻结量化与并发加载规格。
+```
+
+### P0-006 任务交接
+
+```text
+任务 ID：P0-006
+状态：完成
+日期：2026-07-26
+目标：在目标机器上验证本地 Whisper 和 BGE-M3 的可用量化、CPU 延迟、内存与故障降级边界。
+变更文件：scripts/setup-p0-006-bench.ps1、scripts/bge-m3-bench.py、scripts/run-p0-006-bench.ps1、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：Whisper 固定为 large-v3-turbo Q5_0，目标机器优先 CUDA、可用显存低于 1.5 GiB 或探测失败时回退 CPU/8 线程；BGE-M3 固定为 INT8 ONNX CPU/8 intra-op 线程。模型按需加载；PTT 期间不并发运行向量推理。若本地模型加载失败，保持文本输入和 FTS 关键词检索，不自动发送本地语音或记忆内容给云端。
+验证命令与结果：环境为 AMD Ryzen 7 H 260（8C/16T）、31.29 GiB RAM、RTX 5060 Laptop GPU（8151 MiB VRAM；采样时 2897 MiB 空闲）、F 盘空闲 445.52 GiB；ONNX Runtime 仅报告 CPUExecutionProvider。运行 setup-p0-006-bench.ps1 后校验 SHA-256；运行 run-p0-006-bench.ps1 两次。Whisper 对 11 秒公开 JFK WAV 的独立进程完整转写为 10,911.00–11,574.19 ms、峰值工作集 808.3–808.8 MiB，结果通过固定短语校验。BGE-M3 产出 1024 维单位向量；batch 1 中位 14.12–15.01 ms、batch 8 中位 75.40–75.77 ms。第一次模型会话加载约 4.8 s，重跑受文件缓存影响为 0.81–2.87 s；独立进程峰值工作集为 868.7–1086.2 MiB。已校验 CUDA 12.4 预编译包 SHA-256；其在 RTX 5060（compute capability 12.0）上完成同一转写为 1,486.59 ms、进程峰值工作集 404.6 MiB，运行日志确认 573.45 MiB 模型载入 CUDA。
+未解决问题：结果不是常驻 Worker 的首段流式延迟；长音频、打断和显存竞争策略待阶段 2 的真实音频管线验证。BGE-M3 的 GPU 加速不在首版范围。
+建议下一任务：P0-007，验证 SQLCipher、FTS5、sqlite-vec 与 Windows 打包兼容性；不要在该任务前实现正式长期记忆库。
+```
+
+### P0-007 任务交接
+
+```text
+任务 ID：P0-007
+状态：完成
+日期：2026-07-26
+目标：验证 SQLCipher、FTS5、版本化迁移和 sqlite-vec 能否在 Windows Tauri 打包环境共同工作。
+变更文件：src-tauri/Cargo.toml、src-tauri/Cargo.lock、src-tauri/src/lib.rs、src-tauri/src/storage_poc.rs、scripts/run-p0-007-storage-poc.ps1、README.md、YOU_AI_SOLUTION.md、PROJECT_PROGRESS.md。
+关键决策：固定 rusqlite 0.40.1 的 bundled-sqlcipher-vendored-openssl 和 sqlite-vec 0.1.9；sqlite-vec 通过静态 auto-extension 注册，不加载外部 DLL；数据库事实表和 vec0 索引分离，索引允许删除后重建；固定 PoC key 只编译进测试，正式 key 必须随机生成并经 DPAPI 包装。
+验证命令与结果：powershell -ExecutionPolicy Bypass -File scripts/run-p0-007-storage-poc.ps1 通过；cargo test --locked --manifest-path src-tauri/Cargo.toml 通过（3/3）；pnpm build 通过；powershell -ExecutionPolicy Bypass -File scripts/run-p0-007-storage-poc.ps1 -BuildTauri 通过，在 .tmp-p0-007/tauri-debug-target/debug/ 生成 you-ai.exe。错误 key 的 SQLCipher hmac check failed 日志是预期的负向验证。
+未解决问题：正式存储仓储、DPAPI key 生命周期、备份和记忆 schema 均未实现。FTS5 unicode61 不提供中文分词，中文检索必须在阶段 3 单独设计、实现和评测。vendored OpenSSL 的 Windows debug 链接会显示缺少 ossl_static.pdb 的 LNK4099 警告，不影响成功构建或运行，但库对象不带调试符号。
+建议下一任务：P0-008，验证 Windows Graphics Capture、UI Automation、DPI/多显示器坐标及密码控件过滤；不要在该任务前接入真实屏幕上传。
 ```
 
 不要粘贴大段日志或代码 diff。只记录下一位 AI 能据此继续工作的事实。

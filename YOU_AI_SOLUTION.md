@@ -1,7 +1,7 @@
 # You AI 技术方案
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v1.3，阶段 0 PoC 进行中。
+> 当前状态：v1.4，阶段 0 PoC 进行中。
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
@@ -37,16 +37,16 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 | 桌宠窗口 | 透明、无边框、始终置顶，默认 420×640 | 位置/尺寸由官方 `window-state` 插件恢复；鼠标穿透不跨重启持久化 |
 | 前端 | React + TypeScript + Vite | 负责桌宠、聊天、设置和管理界面 |
 | 数据 | SQLite/SQLCipher 单一事实源 | FTS5 和向量索引均可重建 |
-| LLM | MiMo 模型族优先 | 文本/代码首选 MiMo-V2-Flash，必须通过 Provider Adapter |
-| 视觉 | MiMo 模型族优先 | 首选 MiMo-VL，实际 API 能力需在 PoC 验证 |
-| TTS | MiMo 模型族优先 | 使用支持 TTS 的 MiMo Provider；模型 ID、流式能力和授权需验证 |
-| 本地 STT | Whisper.cpp | PTT 起步，量化规格由目标机器基准决定 |
-| 本地 Embedding | BGE-M3 INT8 ONNX | Worker 懒加载，默认 CPU 推理 |
+| LLM | MiMo 模型族优先 | 当前 `mimo-v2.5` 已完成文本连通性验证；代码能力仍须经 Provider Adapter 接入后验证 |
+| 视觉 | MiMo 模型族优先 | 当前 `mimo-v2.5` 已完成脱敏图片输入验证；真实屏幕链路仍须单独 PoC |
+| TTS | MiMo 模型族优先 | `mimo-v2.5-tts` 的 WAV、PCM16 SSE 和本地取消已验证；播放、音色政策和音频链路仍待接入 |
+| 本地 STT | Whisper.cpp `large-v3-turbo` Q5_0 | P0-006 已验证 CUDA 优先、CPU/8 线程回退；PTT 起步 |
+| 本地 Embedding | BGE-M3 INT8 ONNX | P0-006 已完成 CPU/8 intra-op 线程基准；Worker 懒加载 |
 | 屏幕感知 | 首次启动引导选择 | 未选择时保持关闭，推荐按需模式 |
 | 音色克隆 | 首版关闭 | 权属和 Provider 保存/删除政策明确后再评估 |
 | 代码代理 | 首发 L3 | 当前任务内可写；删除、安装、联网和 Git 写操作仍需确认 |
-| Live2D | P0-003 首选 N.E.K.O `mao_pro`；MVP 默认待加载 PoC 后确认 | 三个模型允许非商业使用和重新分发；禁止商用；资产通过独立流程打包 |
-| 目标机器 | Ryzen 7 H 260 / 32 GB / RTX 5060 Laptop 8 GB | 不允许多个大型本地模型同时常驻 |
+| Live2D | 阿洛娜 4.6；P0-004 已完成加载和参数绑定验证 | 用户拥有完整权利；可由 Git 追踪 |
+| 目标机器 | Ryzen 7 H 260 / 32 GB / RTX 5060 Laptop 8 GB | Whisper 使用 CUDA；可用显存低于 1.5 GiB 时回退 CPU |
 
 ## MVP 范围
 
@@ -139,14 +139,24 @@ flowchart TB
 | Frontend | React、TypeScript、Vite | 不承载安全策略 |
 | Live2D | Cubism SDK for Web、PixiJS 适配层 | PoC 后锁定兼容版本 |
 | Windows | `windows-rs` | Graphics Capture、UIA、热键、Job Object |
-| Storage | SQLCipher/SQLite、WAL、migrations | DB key 经 DPAPI 包装 |
-| Search | FTS5、`sqlite-vec` | 向量是派生数据 |
-| Embedding | BGE-M3 INT8、ONNX Runtime | 默认 CPU、按需加载 |
-| STT | Whisper.cpp | 优先测试 `large-v3-turbo` Q5，保留 `medium` 降级 |
+| Storage | `rusqlite 0.40.1`、SQLCipher、WAL、migrations | `bundled-sqlcipher-vendored-openssl`；DB key 经 DPAPI 包装 |
+| Search | FTS5、`sqlite-vec 0.1.9` | `sqlite-vec` 静态自动扩展；向量是派生数据 |
+| Embedding | BGE-M3 INT8、ONNX Runtime | 默认 CPU、按需加载、8 intra-op 线程 |
+| STT | Whisper.cpp `large-v3-turbo` Q5_0 | CUDA 优先；可用显存低于 1.5 GiB 时 CPU/8 线程回退 |
 | Audio | WASAPI/CPAL、本地 VAD | 原始音频默认不落盘 |
 | AI | Capability-based Provider Gateway | 领域层不引用厂商 SDK |
 
-Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。领域层按 `chat.stream`、`vision.analyze`、`tts.stream`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
+Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。领域层按 `chat.stream`、`code.assist`、`vision.analyze`、`tts.stream`、`stt.transcribe`、`embed`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
+
+设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音和嵌入。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 与 BGE-M3 的 CPU 模型规格已基准冻结但尚未接入 Worker，TTS 播放链路与代码链路也保持未接入状态。Provider Base URL、模型选择和能力状态由系统托盘打开的独立设置窗口管理；API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。
+
+MiMo 文本适配器必须使用 `api-key` 请求头。`mimo-v2.5` 的响应和 SSE 事件可能同时包含 `reasoning_content` 与最终 `content`；UI、记忆、日志、诊断导出和工具输入只能使用 `content`，不得显示、持久化或转发 `reasoning_content`。流式调用需支持连接关闭式取消；输出预算必须覆盖模型的推理与最终文本，不能把“HTTP 200 但没有 content”误判为成功回复。
+
+MiMo 已验证的错误边界为：错误 Key 返回 HTTP 401；无效模型返回 HTTP 400，JSON 结构为 `error.code` 与 `error.message`。`GET /models` 和该 400 响应均未提供 `Retry-After`、限流或请求追踪头；正式 Adapter 必须按 HTTP 状态统一分类，并在未来收到 429 时尊重 `Retry-After`、不盲目重试。不得为测试而刻意制造高频压力。当前项目不设置月度费用硬上限，费用由用户自有渠道管理；这不改变每次调用必须记录模型、能力、延迟、token 和失败类别的要求。
+
+MiMo 视觉请求沿用 `POST /v1/chat/completions` 与 `api-key` 请求头。用户消息使用 OpenAI 兼容的多段 `content`：`{ type: "image_url", image_url: { url: "data:image/png;base64,..." } }` 加文本指令。P0-005 已用仅存在于内存中的程序生成 PNG 验证 `mimo-v2.5` 能返回正确的图形语义；测试脚本只输出状态、耗时、usage、字段长度和语义校验，不输出图片、请求体或模型正文。该结论不授权读取屏幕，也不代表 Windows Capture、敏感内容过滤、截图压缩或真实屏幕交互已经完成；这些仍由阶段 4 的感知模块负责。
+
+MiMo TTS 同样使用 `POST /v1/chat/completions` 与 `api-key` 请求头。已验证的预置音色请求为 `mimo-v2.5-tts`、`messages: [{ role: "assistant", content: text }]` 及 `audio: { format, voice }`；非流式 `format: "wav"` 从 `choices[0].message.audio` 返回 Base64 WAV，流式 `format: "pcm16"` 在 SSE 的 `choices[].delta.audio` 返回音频块。客户端取消以关闭连接实现，只保证立即停止本地接收和播放，不能假定云端任务必然被物理取消。测试文本固定、音频只在内存中验证容器/字节，不落盘、不播放；`mimo-v2.5-tts-voiceclone` 和所有参考音频上传继续禁用。
 
 ## 模块边界
 
@@ -296,6 +306,10 @@ flowchart LR
 
 初始权重由离线评测调整。没有评测证明前不增加 reranker 或图数据库。
 
+`sqlite-vec` 的表是可丢弃的派生索引：重建时删除 vec0 表，再从已提交的 `memory_items` / `memory_embeddings` 批量写入。P0-007 已验证 SQLCipher、WAL、版本化迁移、FTS5、vec0 最近邻查询和索引重建可在同一 Windows Tauri 调试包中链接；这不代表正式长期记忆 schema 已实现。
+
+FTS5 当前使用 `unicode61`，它不提供中文分词。中文记忆检索在阶段 3 必须采用单独的分词或查询扩展策略并加入评测；不得把本 PoC 的英文关键词命中当作中文全文检索完成。
+
 ### 巩固、遗忘与人格晋升
 
 - 巩固只在空闲、接电且资源允许时运行。
@@ -349,15 +363,22 @@ flowchart LR
 - 模型缺少动作或表情时回退到 neutral，不得导致加载失败。
 - 模型发现和配置写入必须校验相对路径，禁止目录穿越。
 
+### Attention Policy
+
+视线的逐帧插值、眨眼、呼吸和微动作始终由本地 Avatar Controller 执行；LLM 不得逐帧控制参数。
+
+- 默认采用**软注意力**：光标靠近桌宠或明显移动时短暂关注，随后平滑回到低幅度空闲扫视；远处光标不持续牵引头部。
+- 后续接入 LLM 后，只允许其以低频、结构化的 `attention_mode` 改变关注意图，例如 `attentive`、`thinking`、`speaking`、`curious`、`idle`、`avoid`。
+- `attention_mode` 必须有最长保持时间和本地 fallback；Provider 超时或不可用时回退到 `idle`，不能卡住视线或渲染循环。
+- LLM 可决定“关注什么”，不可直接决定每帧看向何处；具体目标、幅度、衰减与缓动均由本地控制器限制。
+
 ### 已有模型资产
 
 | 模型 | 本地路径 | 用途 | Git/发布策略 |
 |---|---|---|---|
-| N.E.K.O `mao_pro` | `assets/live2d/neko-mao-pro/` | P0-003 首选加载模型 | 允许非商用及重新分发；禁止商用；Git 忽略 |
-| 玛丽偶像 4K | `assets/live2d/mari-idol-4k/玛丽偶像4K_vts/` | MVP 备选 | 允许非商用及重新分发；禁止商用；Git 忽略 |
-| 玛丽偶像 8K | `assets/live2d/mari-idol-8k/玛丽偶像 _vts/` | 高清备选 | 允许非商用及重新分发；禁止商用；Git 忽略 |
+| 阿洛娜 4.6 | `assets/live2d/arona-4-6/` | 当前默认模型；P0-004 已验证 | 用户拥有完整权利；可由 Git 追踪 |
 
-玛丽模型为 Cubism `model3.json` Version 3，含 61 个参数和 42 个部件。4K/8K 包只有 `慌张`、`露齿笑` 两个表情，没有 `motion3.json`，且 EyeBlink/LipSync 分组为空。应用 Manifest 必须显式绑定：
+阿洛娜 4.6 为 Cubism `model3.json` Version 3，含两张 8192 纹理、物理文件、17 个表情文件和独立 Idle 动作文件；原模型 JSON 未声明 EyeBlink、LipSync 或 Motion Group。P0-004 已由应用侧 Manifest 在不修改模型原文件的前提下完成绑定：
 
 - 眨眼：`ParamEyeLOpen`、`ParamEyeROpen`。
 - 口型：`ParamMouthOpenY`、`ParamMouthForm`。
@@ -366,7 +387,7 @@ flowchart LR
 - 身体：`ParamBodyAngleX`、`ParamBodyAngleY`、`ParamBodyAngleZ`。
 - 呼吸：`ParamBreath`。
 
-三个模型均可用于 You AI 的非商业开发、运行和重新分发，但不得用于商业用途。模型文件当前保持 Git 忽略，通过独立资产打包流程加入非商业安装包；发布包必须附带模型来源和非商业限制说明。不得修改购买模型原文件；表情注册和参数映射放在应用侧 Manifest。
+阿洛娜 4.6 为用户拥有完整权利的项目资产，可由 Git 追踪。不得修改原文件；表情注册和参数映射放在应用侧 Manifest。
 
 ### 音频链路
 
@@ -377,7 +398,7 @@ flowchart LR
 
 第一版先实现 PTT，再增加常驻唤醒。用户开始说话时立即停止播报。TTS 期间启用回声抑制或暂停唤醒判定。
 
-MiMo TTS 接入前必须验证实际模型 ID、流式协议、预置音色授权、参考音频保留和删除方式。音色克隆保持关闭，不上传任何克隆参考音频。
+MiMo TTS 的实际模型 ID、非流式 WAV、PCM16 流式协议与本地取消已验证；预置音色的发布授权以及参考音频的保留和删除方式仍需确认。音色克隆保持关闭，不上传任何克隆参考音频。
 
 ## 代码与任务代理
 
@@ -419,6 +440,7 @@ MiMo TTS 接入前必须验证实际模型 ID、流式协议、预置音色授�
 ## 数据安全与恢复
 
 - SQLCipher 数据库 key 随机生成，经当前 Windows 用户 DPAPI 包装。
+- PoC 中的固定测试 key 仅允许存在于 `#[cfg(test)]` 测试代码，正式数据库绝不复用。
 - API Key 只存 Windows Credential Manager。
 - 备份使用加密一致性快照，包含 schema 版本和校验和。
 - 向量索引不进入必要备份，可由事实数据重建。
@@ -449,7 +471,7 @@ MiMo TTS 接入前必须验证实际模型 ID、流式协议、预置音色授�
 | 空闲 CPU | 常态低于单核 5% |
 | Live2D | 60 FPS，低功耗模式 30 FPS |
 | 记忆检索 P95 | 10 万事件下 < 250 ms |
-| PTT 到 STT 首段 | < 1.5 s 目标 |
+| PTT 到 STT 首段 | 常驻 Worker < 1.5 s 目标；当前 CUDA 独立进程对 11 秒音频完整转写为 1.49 s，尚未验证首段流式输出 |
 | 对话首个文本 token | 网络正常时 < 2.5 s 目标 |
 | 原始截图持久化 | 默认 0 |
 | Worker 故障 | 不退出主 UI，不损坏数据库 |
@@ -457,10 +479,22 @@ MiMo TTS 接入前必须验证实际模型 ID、流式协议、预置音色授�
 
 本地模型资源策略：
 
-- Whisper 优先测试 `large-v3-turbo` Q5，保留 CPU 和 `medium` 降级路径。
-- BGE-M3 使用 INT8 ONNX，默认 CPU 按需加载。
-- 8 GB 显存优先用于渲染和低延迟 STT，不运行 MiMo-V2-Flash 本地版本。
-- Whisper、BGE-M3、MiMo-VL、MiMo TTS 大模型不得同时常驻。
+- Whisper 固定为 `large-v3-turbo` Q5_0，默认使用已验证的 CUDA 12.4 运行时；Worker 在启动时探测 CUDA，且可用显存至少为 1.5 GiB 时才加载，否则回退 CPU/8 线程。
+- BGE-M3 固定为 INT8 ONNX，默认 CPU/8 intra-op 线程按需加载。
+- PTT 转写与向量推理由 Local Model Worker 串行调度，避免 CPU 争用；常驻策略与长会话内存仍待真实 Worker 实现后复测。
+- 本地 STT 或嵌入模型不可用时，不自动上传语音、记忆或截图到云端；分别降级为文本输入和 FTS 关键词检索。
+- 8 GB 显存不运行 MiMo-V2-Flash 本地版本；Whisper 之外不新增首版 GPU 大模型。
+
+P0-006 本机 CPU 基准（Ryzen 7 H 260、8 线程）如下。Whisper 是独立进程冷启动结果；BGE 会话加载与每次向量推理分开计量，不能将前者算入检索热路径。
+
+| 模型 | 量化与输入 | 结果 | 峰值工作集 |
+|---|---|---|---|
+| Whisper `large-v3-turbo` | Q5_0，CUDA 12.4，公开 11 秒 WAV | 完整转写 1.49 s；固定短语校验通过，模型载入 CUDA 573.45 MiB | 404.6 MiB 进程内存 |
+| Whisper `large-v3-turbo` | Q5_0，CPU/8 线程，公开 11 秒 WAV | 两次独立进程完整转写 10.91–11.57 s；固定短语校验通过 | 808.3–808.8 MiB |
+| BGE-M3 | INT8 ONNX，batch 1 / 16 tokens | 首次会话加载 4.86 s；推理中位 14.12–15.01 ms | 868.7–1005.8 MiB |
+| BGE-M3 | INT8 ONNX，batch 8 / 20 tokens | 首次会话加载 4.80 s；推理中位 75.40–75.77 ms | 907.8–1086.2 MiB |
+
+当前 ONNX Runtime 仅有 `CPUExecutionProvider`，所以 BGE-M3 保持 CPU。RTX 5060 Laptop 的 CUDA Whisper 路径已在 compute capability 12.0 上验证；首段流式输出、长音频和打断仍须在阶段 2 验收。
 
 ## 目标目录
 
@@ -506,7 +540,7 @@ F:\you_ai\
 
 ### 阶段 0：风险 PoC
 
-验证透明窗口、4K 模型、Cubism 兼容性、参数绑定、Windows Capture、Whisper、BGE-M3、`sqlite-vec` 和 MiMo Provider。退出条件是所有高风险依赖都有实测结论或已验证替代方案。
+验证透明窗口、当前 Live2D 模型、Cubism 兼容性、参数绑定、Windows Capture、Whisper、BGE-M3、`sqlite-vec` 和 MiMo Provider。退出条件是所有高风险依赖都有实测结论或已验证替代方案。
 
 ### 阶段 1：桌宠骨架
 
@@ -552,9 +586,8 @@ F:\you_ai\
 
 1. 验证购买模型的 Cubism 兼容性，并在仓库外归档允许非商业使用和重新分发的授权凭证。
 2. 确认 MiMo 账户实际可用模型 ID、限流、流式能力和价格。
-3. 设定 API 月度预算、软告警和硬停止阈值。
+3. 当前项目不设置 API 月度预算、软告警或硬停止阈值；费用由用户自有渠道管理。若对外发布，再由发行策略决定是否提供可选预算保护。
 4. 明确克隆音色权属及 Provider 音频保存/删除政策。
-5. 基准测试后冻结 Whisper 和 BGE-M3 量化规格。
 
 ## 外部参考边界
 
