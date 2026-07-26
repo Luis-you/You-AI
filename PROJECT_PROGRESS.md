@@ -3,7 +3,7 @@
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
 > 最后更新：2026-07-26。
 > 当前阶段：阶段 0 - 风险 PoC。
-> 当前可运行状态：Tauri 2 桌面空壳可运行，Live2D 和业务功能尚未接入。
+> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，Live2D 和业务功能尚未接入。
 
 ## AI 开发前必读
 
@@ -29,10 +29,10 @@
 |---|---|
 | Git | 已初始化，分支 `main`，文档基线已提交并推送 |
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
-| 应用代码 | Tauri 2 + React + TypeScript 最小桌面空壳 |
+| 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | 前端生产构建、Tauri debug build、Rust test 已通过；当前 1 个 Rust 单元测试 |
-| 当前阶段 | 阶段 0 风险 PoC，P0-001 已完成 |
+| 测试 | 前端生产构建、Tauri debug build、Rust test、原生窗口和响应式回归已通过；当前 2 个 Rust 单元测试 |
+| 当前阶段 | 阶段 0 风险 PoC，P0-001/P0-002 已完成 |
 | 默认 Live2D | 玛丽偶像 4K |
 | AI Provider | MiMo 优先，接口尚未实测 |
 | 本地模型 | Whisper.cpp、BGE-M3，规格尚未基准冻结 |
@@ -60,6 +60,16 @@
 - [x] `cargo test --manifest-path src-tauri/Cargo.toml` 通过，包含 1 个核心状态合约测试。
 - [x] 960×640 和最小 720×480 视口无溢出、无浏览器控制台错误。
 
+### P0-002 透明置顶窗口 PoC
+
+- [x] 主窗口改为透明、无边框、始终置顶、无阴影，默认逻辑尺寸 420×640。
+- [x] 使用官方 `tauri-plugin-window-state` 保存并恢复位置和尺寸。
+- [x] 顶部拖动区域和显式 `startDragging()` 处理器已接入；窗口控制支持最小化和关闭。
+- [x] Rust IPC 控制 `set_ignore_cursor_events`，前端显示当前鼠标穿透状态。
+- [x] `Ctrl+Shift+Y` 全局快捷键可在鼠标穿透后恢复交互；穿透状态不跨重启持久化。
+- [x] 原生 WebView2 在当前机器 DPR 1.5 下验证透明边缘无黑边；浏览器 420×640/DPR 1.5 和 360×520/DPR 1 无溢出。
+- [x] 关闭并重启后窗口从 `(534,352)` 恢复到相同位置，启动状态为可点击。
+
 ### Live2D 资产
 
 - [x] 解压并校验玛丽偶像 4K 模型。
@@ -86,7 +96,6 @@
 
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
-| P0-002 | P0 | 透明置顶窗口 PoC | 可拖动、可点击、可切换鼠标穿透的透明窗口 | 多 DPI 下背景透明，无明显黑边，窗口状态可恢复 |
 | P0-003 | P0 | Live2D 4K 模型加载 PoC | 加载本地 4K 模型的最小渲染页 | 模型非空白、比例正确，30/60 FPS 可切换，资源错误可诊断 |
 | P0-004 | P0 | Live2D 参数绑定 PoC | 应用侧 Avatar Manifest | 眨眼、呼吸、视线、口型可独立驱动，不修改模型原文件 |
 | P0-005 | P0 | MiMo Provider 连通性验证 | 独立 smoke test 和能力记录 | 文本、视觉、TTS 分别记录模型 ID、流式、延迟、限流和费用 |
@@ -95,13 +104,13 @@
 | P0-008 | P1 | Windows Capture/UIA PoC | 单窗口捕获和结构摘要样例 | 多显示器/DPI 可用，密码控件可识别并过滤 |
 | P0-009 | P1 | 阶段 0 ADR 汇总 | `docs/adr/` 下的决策记录 | 每项高风险依赖都有实测结论或替代方案 |
 
-推荐下一步：`P0-002`。不要在透明窗口和 Live2D PoC 完成前实现记忆、情绪或代码代理。
+推荐下一步：`P0-003`。不要在 Live2D PoC 完成前实现记忆、情绪或代码代理。
 
 ## 阶段状态
 
 | 阶段 | 状态 | 说明 |
 |---|---|---|
-| 0 风险 PoC | 进行中 | P0-001 已完成，下一项 P0-002 |
+| 0 风险 PoC | 进行中 | P0-001/P0-002 已完成，下一项 P0-003 |
 | 1 桌宠骨架 | 未开始 | 依赖阶段 0 结论 |
 | 2 语音闭环 | 未开始 | 依赖音频和 TTS PoC |
 | 3 记忆 v1 | 未开始 | 依赖数据库 PoC |
@@ -115,6 +124,7 @@
 以下决策在出现实测证据前不应随意修改：
 
 - Tauri 2 + Rust 模块化单体。
+- 主窗口透明、无边框、始终置顶，位置/尺寸由官方窗口状态插件恢复；鼠标穿透默认关闭且不跨重启持久化，`Ctrl+Shift+Y` 作为恢复热键。
 - React + TypeScript 前端。
 - SQLite/SQLCipher 单一事实源。
 - 两个隔离 Worker：本地模型和工具执行。
@@ -165,6 +175,21 @@
 - 新增 `README.md` 和本进度文档。
 - 记录三个 Live2D 模型“允许非商业使用和重新分发、禁止商业使用”的授权结论。
 - 完成 P0-001：Tauri 2 + React + TypeScript 桌面空壳、Rust IPC、前端与原生构建及窗口验收。
+- 完成 P0-002：透明无边框置顶窗口、拖动和窗口控制、鼠标穿透与全局恢复热键、窗口状态恢复；完成 DPR 1/1.5 响应式和重启验收。
+
+### P0-002 任务交接
+
+```text
+任务 ID：P0-002
+状态：完成
+日期：2026-07-26
+目标：交付透明、置顶、可拖动、可点击、可切换鼠标穿透并可恢复的桌宠窗口 PoC。
+变更文件：src-tauri/src/lib.rs、src-tauri/tauri.conf.json、src-tauri/capabilities/default.json、src/App.tsx、src/App.css、package.json、pnpm-lock.yaml、src-tauri/Cargo.toml、src-tauri/Cargo.lock、README.md、YOU_AI_SOLUTION.md。
+关键决策：使用官方 window-state 插件保存位置/尺寸；穿透状态只保存在运行时；使用 Ctrl+Shift+Y 作为全局恢复热键；按钮使用 lucide-react 图标。
+验证命令与结果：pnpm build 通过；pnpm tauri build --debug --no-bundle 通过；cargo test --manifest-path src-tauri/Cargo.toml 通过（2 个测试）；pnpm audit --prod 无已知漏洞；原生 WebView2 透明/置顶/按钮/穿透恢复/重启位置恢复通过；浏览器 420×640 DPR 1.5 与 360×520 DPR 1 无溢出且无控制台错误。
+未解决问题：当前机器未切换到第二块不同 DPI 显示器；自动化拖动 API 未能独立报告坐标变化，但显式 startDragging() 已接入，系统窗口移动模式验证了位置持久化链路。
+建议下一任务：P0-003，加载本地玛丽偶像 4K Live2D 模型并建立资源错误诊断。
+```
 
 ## AI 任务交接模板
 

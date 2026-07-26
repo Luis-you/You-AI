@@ -1,5 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { EyeOff, GripHorizontal, Minus, MousePointer2, X } from "lucide-react";
+import { type MouseEvent, useEffect, useState } from "react";
 import "./App.css";
 
 type CoreState = "ready" | "preview" | "error";
@@ -25,9 +27,13 @@ const statusLabels: Record<CoreState | "loading", string> = {
 
 function App() {
   const [coreStatus, setCoreStatus] = useState<CoreStatus | null>(null);
+  const [clickThrough, setClickThrough] = useState(false);
+  const [windowError, setWindowError] = useState<string | null>(null);
+  const [isChangingClickThrough, setIsChangingClickThrough] = useState(false);
+  const nativeRuntime = isTauri();
 
   useEffect(() => {
-    if (!isTauri()) {
+    if (!nativeRuntime) {
       setCoreStatus(browserPreviewStatus);
       return;
     }
@@ -37,71 +43,184 @@ function App() {
       .catch(() =>
         setCoreStatus({ ...browserPreviewStatus, state: "error" }),
       );
-  }, []);
+  }, [nativeRuntime]);
+
+  useEffect(() => {
+    if (!nativeRuntime) {
+      return;
+    }
+
+    const appWindow = getCurrentWindow();
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+
+    invoke<boolean>("get_click_through").then(setClickThrough).catch(() => {
+      setWindowError("无法读取鼠标穿透状态");
+    });
+
+    appWindow
+      .listen<boolean>("click-through-changed", ({ payload }) => {
+        setClickThrough(payload);
+        setWindowError(null);
+      })
+      .then((stopListening) => {
+        if (disposed) {
+          stopListening();
+          return;
+        }
+        unlisten = stopListening;
+      })
+      .catch(() => setWindowError("无法监听窗口状态"));
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [nativeRuntime]);
+
+  const minimizeWindow = async () => {
+    try {
+      await getCurrentWindow().minimize();
+    } catch {
+      setWindowError("窗口最小化失败");
+    }
+  };
+
+  const startDragging = (event: MouseEvent<HTMLElement>) => {
+    if (
+      !nativeRuntime ||
+      event.button !== 0 ||
+      (event.target as HTMLElement).closest("button")
+    ) {
+      return;
+    }
+
+    getCurrentWindow()
+      .startDragging()
+      .catch(() => setWindowError("窗口拖动失败"));
+  };
+
+  const closeWindow = async () => {
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      setWindowError("窗口关闭失败");
+    }
+  };
+
+  const toggleClickThrough = async () => {
+    setIsChangingClickThrough(true);
+    try {
+      const enabled = await invoke<boolean>("set_click_through", {
+        enabled: !clickThrough,
+      });
+      setClickThrough(enabled);
+      setWindowError(null);
+    } catch {
+      setWindowError("鼠标穿透切换失败");
+    } finally {
+      setIsChangingClickThrough(false);
+    }
+  };
 
   const currentState = coreStatus?.state ?? "loading";
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="identity">
-          <span className="monogram" aria-hidden="true">
-            Y
-          </span>
-          <div>
-            <strong>You AI</strong>
-            <span>辉夜</span>
-          </div>
+      <header
+        className="window-bar"
+        data-tauri-drag-region
+        onMouseDown={startDragging}
+      >
+        <div className="drag-handle" data-tauri-drag-region>
+          <GripHorizontal size={17} aria-hidden="true" />
+          <span data-tauri-drag-region>You AI</span>
         </div>
 
-        <div className="runtime-state" aria-live="polite">
+        <div className="window-actions">
+          <button
+            className={`icon-button${clickThrough ? " icon-button--active" : ""}`}
+            type="button"
+            title={
+              clickThrough
+                ? "关闭鼠标穿透 (Ctrl+Shift+Y)"
+                : "开启鼠标穿透 (Ctrl+Shift+Y)"
+            }
+            aria-label={clickThrough ? "关闭鼠标穿透" : "开启鼠标穿透"}
+            aria-pressed={clickThrough}
+            disabled={!nativeRuntime || isChangingClickThrough}
+            onClick={toggleClickThrough}
+          >
+            {clickThrough ? (
+              <EyeOff size={16} aria-hidden="true" />
+            ) : (
+              <MousePointer2 size={16} aria-hidden="true" />
+            )}
+          </button>
+          <button
+            className="icon-button"
+            type="button"
+            title="最小化"
+            aria-label="最小化"
+            disabled={!nativeRuntime}
+            onClick={minimizeWindow}
+          >
+            <Minus size={16} aria-hidden="true" />
+          </button>
+          <button
+            className="icon-button icon-button--danger"
+            type="button"
+            title="关闭"
+            aria-label="关闭"
+            disabled={!nativeRuntime}
+            onClick={closeWindow}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      <main className="pet-stage" data-tauri-drag-region>
+        <div className="stage-badge" data-tauri-drag-region>
           <span
             className={`status-dot status-dot--${currentState}`}
             aria-hidden="true"
           />
-          {statusLabels[currentState]}
+          <span>{statusLabels[currentState]}</span>
         </div>
-      </header>
 
-      <main className="workspace">
-        <section className="avatar-stage" aria-label="Live2D 舞台">
-          <div className="stage-label">LIVE2D</div>
-          <div className="avatar-placeholder" aria-hidden="true">
-            <span>辉夜</span>
-          </div>
-          <div className="stage-status">
-            <span>模型待加载</span>
-            <span>阶段 0</span>
-          </div>
-        </section>
+        <div className="avatar-placeholder" aria-hidden="true">
+          <div className="avatar-mark">辉夜</div>
+          <span>Live2D 待加载</span>
+        </div>
 
-        <section className="conversation" aria-label="对话区域">
-          <header className="conversation-header">
+        <section className="companion-panel" aria-label="桌宠状态">
+          <div className="companion-heading">
             <div>
-              <span className="eyebrow">CONVERSATION</span>
-              <h1>对话</h1>
+              <span className="eyebrow">KAGUYA</span>
+              <h1>我在。</h1>
             </div>
-            <span className="mode-label">本地优先</span>
-          </header>
-
-          <div className="timeline">
-            <article className="message">
-              <span className="speaker">辉夜</span>
-              <p>我在。</p>
-            </article>
+            <span className="phase-label">P0-002</span>
           </div>
 
-          <div className="composer" aria-disabled="true">
-            <span>对话服务尚未连接</span>
-            <span className="composer-state">P0-001</span>
+          <p className="companion-message">
+            {clickThrough
+              ? "鼠标穿透已开启，按 Ctrl+Shift+Y 恢复交互。"
+              : "透明窗口已就绪，可以拖动到桌面任意位置。"}
+          </p>
+
+          <div className="runtime-details" aria-live="polite">
+            <span>{coreStatus?.appName ?? "You AI"}</span>
+            <span>v{coreStatus?.version ?? "0.1.0"}</span>
           </div>
         </section>
       </main>
 
-      <footer className="statusbar">
-        <span>{coreStatus?.appName ?? "You AI"}</span>
-        <span>v{coreStatus?.version ?? "0.1.0"}</span>
-      </footer>
+      {windowError && (
+        <div className="window-error" role="alert">
+          {windowError}
+        </div>
+      )}
     </div>
   );
 }
