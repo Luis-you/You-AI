@@ -1,7 +1,7 @@
 # You AI 技术方案
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v1.6，阶段 0 PoC 已完成，决策固化于 `docs/adr/`。
+> 当前状态：v1.8，阶段 0 PoC 已完成，阶段 1 桌宠骨架进行中。
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
@@ -37,7 +37,7 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 | 桌宠窗口 | 透明、无边框、始终置顶，默认 420×640 | 位置/尺寸由官方 `window-state` 插件恢复；鼠标穿透不跨重启持久化 |
 | 前端 | React + TypeScript + Vite | 负责桌宠、聊天、设置和管理界面 |
 | 数据 | SQLite/SQLCipher 单一事实源 | FTS5 和向量索引均可重建 |
-| LLM | MiMo 模型族优先 | 当前 `mimo-v2.5` 已完成文本连通性验证；代码能力仍须经 Provider Adapter 接入后验证 |
+| LLM | MiMo 模型族优先 | `mimo-v2.5` 的正式 `chat.stream` Adapter 已接入；代码能力仍须单独验证与接入 |
 | 视觉 | MiMo 模型族优先 | 当前 `mimo-v2.5` 已完成脱敏图片输入验证；真实屏幕链路仍须单独 PoC |
 | TTS | MiMo 模型族优先 | `mimo-v2.5-tts` 的 WAV、PCM16 SSE 和本地取消已验证；播放、音色政策和音频链路仍待接入 |
 | 本地 STT | Whisper.cpp `large-v3-turbo` Q5_0 | P0-006 已验证 CUDA 优先、CPU/8 线程回退；PTT 起步 |
@@ -146,13 +146,13 @@ flowchart TB
 | Audio | WASAPI/CPAL、本地 VAD | 原始音频默认不落盘 |
 | AI | Capability-based Provider Gateway | 领域层不引用厂商 SDK |
 
-Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。领域层按 `chat.stream`、`code.assist`、`vision.analyze`、`tts.stream`、`stt.transcribe`、`embed`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
+Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。当前 `chat.stream` 采用异步 SSE Adapter，支持有界重试和 `Retry-After`；领域层按 `chat.stream`、`code.assist`、`vision.analyze`、`tts.stream`、`stt.transcribe`、`embed`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
 
-设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音和嵌入。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 与 BGE-M3 的 CPU 模型规格已基准冻结但尚未接入 Worker，TTS 播放链路与代码链路也保持未接入状态。Provider Base URL、模型选择和能力状态由系统托盘打开的独立设置窗口管理；API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。
+设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音和嵌入。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 与 BGE-M3 尚未接入 Worker，TTS 播放链路与代码链路也保持未接入状态。Provider Base URL、聊天/代码/视觉/TTS 路由由独立设置窗口管理；API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。非敏感设置持久化在运行时数据目录的 schema v2 `settings.json`；schema v1 的单一 `selectedModel` 自动迁移为聊天和代码路由。保存必须先成功落盘再更新内存，成功保存清除旧损坏警告；API Key 更新若随后落盘失败，必须恢复原凭据。
 
 MiMo 文本适配器必须使用 `api-key` 请求头。`mimo-v2.5` 的响应和 SSE 事件可能同时包含 `reasoning_content` 与最终 `content`；UI、记忆、日志、诊断导出和工具输入只能使用 `content`，不得显示、持久化或转发 `reasoning_content`。流式调用需支持连接关闭式取消；输出预算必须覆盖模型的推理与最终文本，不能把“HTTP 200 但没有 content”误判为成功回复。
 
-MiMo 已验证的错误边界为：错误 Key 返回 HTTP 401；无效模型返回 HTTP 400，JSON 结构为 `error.code` 与 `error.message`。`GET /models` 和该 400 响应均未提供 `Retry-After`、限流或请求追踪头；正式 Adapter 必须按 HTTP 状态统一分类，并在未来收到 429 时尊重 `Retry-After`、不盲目重试。不得为测试而刻意制造高频压力。当前项目不设置月度费用硬上限，费用由用户自有渠道管理；这不改变每次调用必须记录模型、能力、延迟、token 和失败类别的要求。
+MiMo 已验证的错误边界为：错误 Key 返回 HTTP 401；无效模型返回 HTTP 400，JSON 结构为 `error.code` 与 `error.message`。`GET /models` 和该 400 响应均未提供 `Retry-After`、限流或请求追踪头；正式 Adapter 必须按 HTTP 状态统一分类，并在未来收到 429 时尊重 `Retry-After`、不盲目重试。不得为测试而刻意制造高频压力。当前项目不设置月度费用硬上限，费用由用户自有渠道管理；这不改变每次调用必须记录模型、能力、延迟、token 和失败类别的要求。调用记录只保存上述元数据和 HTTP 状态，绝不保存 API Key、请求正文、回复正文或 `reasoning_content`。
 
 MiMo 视觉请求沿用 `POST /v1/chat/completions` 与 `api-key` 请求头。用户消息使用 OpenAI 兼容的多段 `content`：`{ type: "image_url", image_url: { url: "data:image/png;base64,..." } }` 加文本指令。P0-005 已用仅存在于内存中的程序生成 PNG 验证 `mimo-v2.5` 能返回正确的图形语义；测试脚本只输出状态、耗时、usage、字段长度和语义校验，不输出图片、请求体或模型正文。该结论不授权读取屏幕，也不代表 Windows Capture、敏感内容过滤、截图压缩或真实屏幕交互已经完成；这些仍由阶段 4 的感知模块负责。
 

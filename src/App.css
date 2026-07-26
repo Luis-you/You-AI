@@ -963,7 +963,7 @@ h1 {
 
 .model-picker {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(160px, 0.55fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 0.55fr);
   align-items: center;
   gap: 15px;
   padding: 14px 4px;
@@ -971,6 +971,8 @@ h1 {
 }
 
 .model-picker strong { display: block; margin-bottom: 3px; font-size: 12px; }
+.model-picker span { color: var(--room-muted); font-size: 11px; }
+.model-route-editor { border-bottom: 1px solid var(--room-line); }
 
 .preference-card { max-width: 690px; justify-content: space-between; }
 .preference-card strong { font-size: 14px; }

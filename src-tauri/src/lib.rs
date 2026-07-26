@@ -2,7 +2,13 @@
 #[allow(dead_code)]
 mod storage_poc;
 
+mod settings;
+mod storage;
+#[allow(dead_code)]
+mod provider;
+
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
@@ -16,7 +22,7 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, ShortcutState};
 use tauri_plugin_window_state::StateFlags;
 
 const CLICK_THROUGH_SHORTCUT: &str = "ctrl+shift+y";
-const MIMO_DEFAULT_BASE_URL: &str = "https://api.xiaomimimo.com/v1";
+pub(crate) const MIMO_DEFAULT_BASE_URL: &str = "https://api.xiaomimimo.com/v1";
 const MIMO_CREDENTIAL_TARGET: &str = "you-ai.mimo.api-key";
 const MIMO_CREDENTIAL_SERVICE: &str = "You AI";
 const MIMO_CREDENTIAL_ACCOUNT: &str = "MiMo API Key";
@@ -25,17 +31,54 @@ const MIMO_API_KEY_ENV: &str = "YOU_AI_MIMO_API_KEY";
 #[derive(Default)]
 struct ClickThroughState(AtomicBool);
 
+/// 存储初始化结果：失败时应用继续运行，聊天等依赖存储的能力保持关闭并报告原因。
+struct StorageState(Result<storage::Storage, String>);
+
 struct ProviderState {
-    base_url: Mutex<String>,
-    selected_model: Mutex<Option<String>>,
+    /// 设置文件所在目录；无法定位时拒绝保存并保留启动警告。
+    data_dir: Option<PathBuf>,
+    /// 启动时读取设置文件产生的警告（文件损坏等），供设置窗口显示。
+    load_warning: Mutex<Option<String>>,
+    settings: Mutex<settings::PersistedSettings>,
 }
 
-impl Default for ProviderState {
-    fn default() -> Self {
-        Self {
-            base_url: Mutex::new(MIMO_DEFAULT_BASE_URL.to_string()),
-            selected_model: Mutex::new(None),
+impl ProviderState {
+    fn initialize() -> Self {
+        match storage::default_data_dir() {
+            Ok(data_dir) => {
+                let (persisted, load_warning) = settings::load(&data_dir);
+                Self {
+                    data_dir: Some(data_dir),
+                    load_warning: Mutex::new(load_warning),
+                    settings: Mutex::new(persisted),
+                }
+            }
+            Err(error) => Self {
+                data_dir: None,
+                load_warning: Mutex::new(Some(format!(
+                    "无法定位数据目录，设置无法持久化：{error}"
+                ))),
+                settings: Mutex::new(settings::PersistedSettings::default()),
+            },
         }
+    }
+
+    fn persist_settings(&self, updated: settings::PersistedSettings) -> Result<(), String> {
+        let data_dir = self.data_dir.as_ref().ok_or_else(|| {
+            self.load_warning
+                .lock()
+                .expect("provider warning lock")
+                .clone()
+                .unwrap_or_else(|| "无法定位设置数据目录。".to_string())
+        })?;
+        settings::save(data_dir, &updated)?;
+
+        *self.settings.lock().expect("provider settings lock") = updated;
+        *self
+            .load_warning
+            .lock()
+            .expect("provider warning lock") = None;
+        Ok(())
     }
 }
 
@@ -61,9 +104,13 @@ struct CoreStatus {
 #[serde(rename_all = "camelCase")]
 struct ProviderSettingsView {
     base_url: String,
-    selected_model: Option<String>,
+    chat_model: Option<String>,
+    code_model: Option<String>,
+    vision_model: Option<String>,
+    tts_model: Option<String>,
     has_api_key: bool,
     key_source: Option<&'static str>,
+    persistence_warning: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -71,7 +118,10 @@ struct ProviderSettingsView {
 struct ProviderSettingsInput {
     base_url: String,
     api_key: Option<String>,
-    selected_model: Option<String>,
+    chat_model: Option<String>,
+    code_model: Option<String>,
+    vision_model: Option<String>,
+    tts_model: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -106,6 +156,14 @@ fn get_core_status() -> CoreStatus {
     }
 }
 
+#[tauri::command]
+fn get_storage_status(state: State<'_, StorageState>) -> Result<storage::StorageStatus, String> {
+    match &state.0 {
+        Ok(storage) => storage.status(),
+        Err(error) => Err(error.clone()),
+    }
+}
+
 fn mimo_credential() -> Result<keyring::Entry, String> {
     keyring::Entry::new_with_target(
         MIMO_CREDENTIAL_TARGET,
@@ -130,6 +188,50 @@ fn mimo_api_key() -> Result<(String, ApiKeySource), String> {
     }
 }
 
+fn replace_mimo_api_key(api_key: &str) -> Result<Option<String>, String> {
+    let credential = mimo_credential()?;
+    let previous = match credential.get_password() {
+        Ok(password) => Some(password),
+        Err(keyring::Error::NoEntry) => None,
+        Err(error) => return Err(format!("无法读取原 MiMo API Key：{error}")),
+    };
+
+    credential
+        .set_password(api_key)
+        .map_err(|error| format!("无法保存 MiMo API Key：{error}"))?;
+    let verification_error = match credential.get_password() {
+        Ok(persisted) if persisted == api_key => return Ok(previous),
+        Ok(_) => "MiMo API Key 保存校验失败。".to_string(),
+        Err(error) => format!("MiMo API Key 保存后无法从 Windows 凭据管理器读取：{error}"),
+    };
+    if let Err(rollback_error) = restore_mimo_api_key(previous.as_deref()) {
+        return Err(format!(
+            "{verification_error} 同时无法恢复原凭据：{rollback_error}"
+        ));
+    }
+    Err(format!("{verification_error} 原凭据已恢复。"))
+}
+
+fn restore_mimo_api_key(previous: Option<&str>) -> Result<(), String> {
+    let credential = mimo_credential()?;
+    match previous {
+        Some(password) => credential
+            .set_password(password)
+            .map_err(|error| format!("恢复原 MiMo API Key 失败：{error}")),
+        None => match credential.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(format!("移除新 MiMo API Key 失败：{error}")),
+        },
+    }
+}
+
+fn normalize_model(model: Option<String>) -> Option<String> {
+    model.and_then(|model| {
+        let model = model.trim();
+        (!model.is_empty()).then(|| model.to_string())
+    })
+}
+
 fn normalize_base_url(base_url: &str) -> Result<String, String> {
     let normalized = base_url.trim().trim_end_matches('/');
     if !normalized.starts_with("https://") {
@@ -144,15 +246,20 @@ fn get_provider_settings(state: State<'_, ProviderState>) -> ProviderSettingsVie
         ApiKeySource::Credential => "credential",
         ApiKeySource::Environment => "environment",
     });
+    let persisted = state.settings.lock().expect("provider settings lock");
     ProviderSettingsView {
-        base_url: state.base_url.lock().expect("provider base URL lock").clone(),
-        selected_model: state
-            .selected_model
-            .lock()
-            .expect("provider model lock")
-            .clone(),
+        base_url: persisted.provider.base_url.clone(),
+        chat_model: persisted.provider.chat_model.clone(),
+        code_model: persisted.provider.code_model.clone(),
+        vision_model: persisted.provider.vision_model.clone(),
+        tts_model: persisted.provider.tts_model.clone(),
         has_api_key: key_source.is_some(),
         key_source,
+        persistence_warning: state
+            .load_warning
+            .lock()
+            .expect("provider warning lock")
+            .clone(),
     }
 }
 
@@ -162,28 +269,47 @@ fn save_provider_settings(
     settings: ProviderSettingsInput,
 ) -> Result<ProviderSettingsView, String> {
     let base_url = normalize_base_url(&settings.base_url)?;
-    if let Some(api_key) = settings.api_key.filter(|key| !key.trim().is_empty()) {
-        let api_key = api_key.trim();
-        let credential = mimo_credential()?;
-        credential
-            .set_password(api_key)
-            .map_err(|error| format!("无法保存 MiMo API Key：{error}"))?;
-        let persisted_key = credential
-            .get_password()
-            .map_err(|error| format!("MiMo API Key 保存后无法从 Windows 凭据管理器读取：{error}"))?;
-        if persisted_key != api_key {
-            return Err("MiMo API Key 保存校验失败，请重新输入。".to_string());
+
+    let updated = {
+        let persisted = state.settings.lock().expect("provider settings lock");
+        let mut persisted = persisted.clone();
+        persisted.provider.base_url = base_url;
+        persisted.provider.chat_model = normalize_model(settings.chat_model);
+        persisted.provider.code_model = normalize_model(settings.code_model);
+        persisted.provider.vision_model = normalize_model(settings.vision_model);
+        persisted.provider.tts_model = normalize_model(settings.tts_model);
+        persisted
+    };
+
+    let key_change = settings
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(replace_mimo_api_key)
+        .transpose()?;
+
+    if let Err(error) = state.persist_settings(updated) {
+        if let Some(previous) = key_change {
+            restore_mimo_api_key(previous.as_deref()).map_err(|rollback_error| {
+                format!("{error}；同时无法回滚 API Key：{rollback_error}")
+            })?;
         }
+        return Err(error);
     }
 
-    *state.base_url.lock().expect("provider base URL lock") = base_url;
-    *state.selected_model.lock().expect("provider model lock") = settings.selected_model;
     Ok(get_provider_settings(state))
 }
 
 #[tauri::command]
 fn list_mimo_models(state: State<'_, ProviderState>) -> Result<Vec<ProviderModel>, String> {
-    let base_url = state.base_url.lock().expect("provider base URL lock").clone();
+    let base_url = state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .provider
+        .base_url
+        .clone();
     let response = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(12))
         .build()
@@ -230,10 +356,13 @@ fn get_click_through(state: State<'_, ClickThroughState>) -> bool {
 
 #[tauri::command]
 fn set_click_through(
-    window: WebviewWindow,
+    app: tauri::AppHandle,
     state: State<'_, ClickThroughState>,
     enabled: bool,
 ) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "找不到桌宠主窗口。".to_string())?;
     apply_click_through(&window, &state, enabled)
 }
 
@@ -293,7 +422,10 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(ClickThroughState::default())
-        .manage(ProviderState::default())
+        .manage(ProviderState::initialize())
+        .manage(StorageState(
+            storage::default_data_dir().and_then(|dir| storage::Storage::open_in_dir(&dir)),
+        ))
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::POSITION | StateFlags::SIZE)
@@ -333,6 +465,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_core_status,
+            get_storage_status,
             get_click_through,
             set_click_through,
             open_settings_window,
@@ -364,5 +497,79 @@ mod tests {
         assert!(!state.is_enabled());
         state.set_enabled(true);
         assert!(state.is_enabled());
+    }
+
+    #[test]
+    fn provider_state_changes_only_after_disk_save_succeeds() {
+        let root = provider_test_dir("save-failure");
+        std::fs::create_dir_all(&root).expect("create test root");
+        let blocked_path = root.join("not-a-directory");
+        std::fs::write(&blocked_path, "file").expect("create blocking file");
+        let original = settings::PersistedSettings::default();
+        let state = ProviderState {
+            data_dir: Some(blocked_path),
+            load_warning: Mutex::new(Some("old warning".to_string())),
+            settings: Mutex::new(original.clone()),
+        };
+        let mut updated = original.clone();
+        updated.provider.chat_model = Some("mimo-v2.5".to_string());
+
+        assert!(state.persist_settings(updated).is_err());
+        assert_eq!(
+            *state.settings.lock().expect("provider settings lock"),
+            original
+        );
+        assert_eq!(
+            state
+                .load_warning
+                .lock()
+                .expect("provider warning lock")
+                .as_deref(),
+            Some("old warning")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn successful_provider_save_clears_load_warning() {
+        let data_dir = provider_test_dir("clear-warning");
+        let state = ProviderState {
+            data_dir: Some(data_dir.clone()),
+            load_warning: Mutex::new(Some("old warning".to_string())),
+            settings: Mutex::new(settings::PersistedSettings::default()),
+        };
+        let mut updated = settings::PersistedSettings::default();
+        updated.provider.chat_model = Some("mimo-v2.5".to_string());
+
+        state
+            .persist_settings(updated.clone())
+            .expect("persist provider settings");
+        assert_eq!(
+            *state.settings.lock().expect("provider settings lock"),
+            updated
+        );
+        assert!(state
+            .load_warning
+            .lock()
+            .expect("provider warning lock")
+            .is_none());
+
+        let (loaded, warning) = settings::load(&data_dir);
+        assert_eq!(loaded, updated);
+        assert!(warning.is_none());
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    fn provider_test_dir(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "you-ai-provider-test-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos()
+        ))
     }
 }

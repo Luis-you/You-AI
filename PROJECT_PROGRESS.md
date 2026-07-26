@@ -2,8 +2,8 @@
 
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
 > 最后更新：2026-07-26。
-> 当前阶段：阶段 0 - 风险 PoC 已完成（双显示器实测保留为后续验证项）；下一步规划阶段 1 桌宠骨架。
-> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。系统托盘可打开独立的“阿洛娜的房间”设置窗口，MiMo 模型列表、文本、脱敏视觉输入、TTS 协议和错误边界已验证。P0-008 已完成单窗口内存抓帧、物理 DPI 坐标和真实密码控件脱敏验证；双显示器实测列为后续待验证项，不阻塞 PoC 完成。正式对话、音频播放和记忆尚未接入。
+> 当前阶段：阶段 0 已完成；阶段 1 桌宠骨架进行中，P1-001/P1-003 已完成，下一任务 P1-004。
+> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。系统托盘可打开独立的“阿洛娜的房间”设置窗口，MiMo 模型列表、文本、脱敏视觉输入、TTS 协议和错误边界已验证。正式 `chat.stream` Adapter 已实现 SSE、取消、超时、有界重试和 HTTP 错误归一化；调用记录不保存任何正文或隐藏推理。P0-008 已完成单窗口内存抓帧、物理 DPI 坐标和真实密码控件脱敏验证；双显示器实测列为后续待验证项，不阻塞 PoC 完成。正式聊天 UI、音频播放和记忆尚未接入。
 
 ## AI 开发前必读
 
@@ -31,12 +31,12 @@
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | 前端生产构建、隔离 Tauri debug build、Rust test、原生窗口和响应式回归已通过；P0-008 新增 2 个诊断单元测试及真实密码控件验证 |
-| 当前阶段 | 阶段 0 已完成（P0-001 至 P0-009）；6 项高风险依赖决策已固化为 `docs/adr/` ADR；下一步规划阶段 1 |
+| 测试 | Rust 32/32、前端生产构建、Tauri debug build、原生窗口和响应式回归已通过；Provider 覆盖 SSE、取消、超时、重试、错误和隐私边界 |
+| 当前阶段 | 阶段 0 已完成（P0-001 至 P0-009）；阶段 1 进行中，P1-001/P1-003 已完成，下一任务 P1-004 |
+| 数据库 | 正式存储骨架已上线：SQLCipher + DPAPI 随机 key、迁移框架、`conversations`/`messages` schema v2 与 `provider_calls` schema v3；调用记录只含元数据，数据在 LocalAppData；记忆表未建（阶段 3） |
 | 默认 Live2D | 阿洛娜 4.6；P0-004 已完成 |
-| AI Provider | MiMo 优先；`/v1/models`、文本、脱敏视觉输入、TTS 协议及 400/401 错误边界已实测。设置窗口按聊天/代码、视觉、TTS、STT、嵌入分别呈现真实接入状态 |
+| AI Provider | MiMo 优先；正式 `chat.stream` Adapter 已完成，本机 mock 流覆盖取消与错误边界。Base URL 与聊天/代码/视觉/TTS 路由随 `settings.json` 持久化；API Key 仍只存 Windows 凭据管理器 |
 | 本地模型 | Whisper `large-v3-turbo` Q5_0：CUDA 优先、CPU 回退均已实测；BGE-M3 INT8 ONNX 固定 CPU |
-| 数据库 | P0-007 已验证 SQLCipher、WAL、FTS5、版本化迁移、`sqlite-vec` 与 Windows 打包链接；正式 schema 尚未创建 |
 
 ## 已完成
 
@@ -117,7 +117,7 @@
 
 ## 正在进行
 
-当前没有进行中的编码任务。阶段 0 已收尾；下一步为规划阶段 1 桌宠骨架的任务清单（P1-001 起）。
+当前没有进行中的编码任务。P1-001/P1-003 已完成；下一任务为 `P1-004`：聊天 UI 与流式回复。
 
 ## 下一任务
 
@@ -133,7 +133,23 @@
 | P0-008 | P1 | Windows Capture/UIA PoC | 单窗口捕获和结构摘要样例 | 已完成：单屏/DPI/密码过滤通过；双显示器实测列为后续待验证 |
 | P0-009 | P1 | 阶段 0 ADR 汇总 | `docs/adr/` 下的决策记录 | 已完成：6 项高风险依赖均有 ADR，含实测结论、替代方案与剩余风险 |
 
-推荐下一步：规划阶段 1 桌宠骨架的任务清单（P1-001 起：正式聊天 UI、流式回复、Provider 配置持久化、基础数据库）。双显示器实测继续保留为后续待验证项，连接第二显示器后重跑 `powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl`。
+推荐下一步：开始 `P1-004` 聊天 UI 与流式回复。双显示器实测继续保留为后续待验证项，连接第二显示器后重跑 `powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl`。
+
+### 阶段 1 任务清单（桌宠骨架）
+
+目标：把阶段 0 的 PoC 结论组装为第一个可日常使用的文本聊天桌宠。范围内不含语音（阶段 2）、长期记忆（阶段 3）、屏幕感知接入对话（阶段 4）、情绪引擎（阶段 5）和代码代理（阶段 6）；不接入 Whisper/BGE Worker。阶段退出条件：设置可持久化、Provider 故障不崩溃、Live2D 连续运行 8 小时。
+
+| ID | 优先级 | 任务 | 交付物 | 完成条件 |
+|---|---|---|---|---|
+| P1-001 | P0 | 正式存储骨架 | SQLCipher 数据库、DPAPI key 生命周期、迁移框架、`conversations`/`messages` schema | 已完成：随机 key 经 DPAPI 包装并跨重启解封；消息顺序稳定；消息写入与会话更新时间同事务；v1 到 v2 迁移保留原顺序；数据库文件无明文 |
+| P1-002 | P0 | Provider 配置持久化 | Base URL、默认模型、能力编队选择落盘 | 已完成：schema v2 分别保存聊天/代码/视觉/TTS 路由；旧 `selectedModel` 自动迁移；Key 只存凭据管理器且失败可回滚；落盘失败不修改内存；损坏警告在成功保存后清除 |
+| P1-003 | P0 | Chat Provider Adapter 正式化 | `chat.stream` 能力适配器与调用记录 | 已完成：异步 SSE、取消、超时、有界重试、400/401/429/5xx 归一化和 `Retry-After`；`reasoning_content` 不暴露、不持久化；schema v3 调用记录仅保存元数据；HTTP 200 无最终 `content` 判失败 |
+| P1-004 | P0 | 聊天 UI 与流式回复 | 桌宠窗口聊天界面 | 流式渲染、取消、错误提示可用；Provider 故障（断网/401/5xx）不崩溃、不丢已显示消息；私人对话回复不做跨会话缓存 |
+| P1-005 | P0 | Conversation Coordinator 雏形 | 回合编排、上下文预算、会话落盘 | 最近消息按 token 预算组装；会话跨重启恢复；取消/超时不留下孤儿回合状态；为记忆/情绪/感知预留接口但不建空壳模块 |
+| P1-006 | P1 | Live2D 对话状态联动 | `speaking`/`thinking`/`idle` Avatar Cue | 聊天状态切换驱动表情/动作可视验证通过；渲染循环不调用 LLM；Provider 超时回退 `idle`；不含情绪引擎 |
+| P1-007 | P1 | 阶段 1 验收 | 8 小时长稳与故障注入回归记录 | Live2D 连续 8 小时无崩溃、内存无持续增长；断网/无效 Key/服务端错误注入均不崩溃；设置与会话跨重启恢复全部通过 |
+
+任务默认按 ID 顺序执行，一次只做一个；每项完成后按交接模板更新本文。
 
 ### P0-005 执行准备
 
@@ -147,14 +163,14 @@
 - TTS smoke test 已通过，模型为 `mimo-v2.5-tts`、端点与鉴权方式同文本调用。固定无敏感文本以预置音色“冰糖”请求：非流式 `audio.format=wav` 返回 `choices[0].message.audio` 中的 Base64 WAV，一次样本 HTTP 200、1.70 s、176,684 字节、usage 137/25/162；流式 `audio.format=pcm16` 返回 SSE `delta.audio`，首音频约 0.70 s、正常完成 14 个音频事件。客户端在首个音频事件后关闭连接可立即停止本地接收；不能据此认定云端已物理取消。音频未播放、未写盘，音色克隆未使用。
 - Provider 边界 smoke test 已通过：错误 Key 为 HTTP 401；无效模型为 HTTP 400，JSON 仅含 `error.code` 与 `error.message`。`GET /models` 与 400 响应均未返回 `Retry-After`、限流或请求追踪头。正式 Adapter 必须通用处理未来的 HTTP 429 与可选 `Retry-After`；不通过高频请求人为验证 429。
 - 系统托盘和桌宠齿轮均打开独立、可缩放的“阿洛娜的房间”设置窗口。该窗口按形象、模型编队、桌面交互、屏幕感知、声音、隐私与数据导航；未接入模块只展示真实状态，不提供无效开关。
-- 设置入口提供自动模型列表和默认模型选择；API Key 保存于 Windows 凭据管理器。若通过环境变量临时注入 Key，界面明确提示其仅对本次运行有效，用户重新输入后才会安全持久化。Base URL 与默认模型当前只保留在运行时，持久化配置属于后续桌宠骨架阶段。TTS 能力编队仅表示协议已验证，不表示已接入播放；本项目不设置月度费用硬上限，费用由用户自有渠道管理。
+- 设置入口提供自动模型列表和按能力划分的模型路由；Base URL 与聊天/代码/视觉/TTS 路由持久化在 `settings.json`。API Key 保存于 Windows 凭据管理器；若通过环境变量临时注入 Key，界面明确提示其仅对本次运行有效。TTS 路由仅表示协议已验证，不表示已接入播放；本项目不设置月度费用硬上限，费用由用户自有渠道管理。
 
 ## 阶段状态
 
 | 阶段 | 状态 | 说明 |
 |---|---|---|
 | 0 风险 PoC | 已完成 | P0-001 至 P0-009 全部完成；决策固化于 `docs/adr/`；双显示器实测为后续验证项 |
-| 1 桌宠骨架 | 未开始 | 阶段 0 结论已就绪，待规划 P1 任务清单 |
+| 1 桌宠骨架 | 进行中 | P1-001/P1-003 已完成；下一项 P1-004 聊天 UI 与流式回复 |
 | 2 语音闭环 | 未开始 | 依赖音频和 TTS PoC |
 | 3 记忆 v1 | 未开始 | 依赖数据库 PoC |
 | 4 屏幕理解 | 未开始 | 依赖 Capture/UIA PoC |
@@ -237,6 +253,9 @@
 - 完成 P0-006：下载并校验 Whisper `large-v3-turbo` Q5_0 与 BGE-M3 INT8 ONNX；新增可复现的安装与基准脚本。Ryzen 7 H 260 CPU 上两次完整运行中，Whisper 对 11 秒公开样本的独立进程转写为 10.91–11.57 秒、峰值 808.3–808.8 MiB；BGE-M3 batch 1 中位推理为 14.12–15.01 ms、batch 8 为 75.40–75.77 ms，首次会话加载约 4.8 秒。Whisper CUDA 12.4 运行时在 RTX 5060 Laptop（compute capability 12.0）上完成同一转写为 1.49 秒，成为默认加速路径。
 - 完成 P0-007：固定 `rusqlite 0.40.1` SQLCipher vendored OpenSSL 与 `sqlite-vec 0.1.9`，新增可复现存储 PoC 脚本。错误 key 读取失败、WAL、FTS5、版本化迁移/回滚、vec0 最近邻与索引重建均通过；隔离 Cargo 目标目录生成 Tauri debug `you-ai.exe`。当前 FTS5 `unicode61` 仅证明英文关键词能力，中文分词留待阶段 3。
 - 完成 P0-009：新建 `docs/adr/`（索引 + ADR-0001 至 ADR-0006），将阶段 0 已验证的桌面外壳、Live2D、MiMo Provider、本地模型、存储和屏幕感知决策固化为 ADR，每份含实测证据、被拒替代方案和剩余风险；阶段 0 标记为已完成。
+- 规划阶段 1：在"下一任务"新增桌宠骨架任务清单 P1-001 至 P1-007（存储骨架、配置持久化、Chat Adapter、聊天 UI、Coordinator、Live2D 联动、8 小时长稳验收）。
+- 完成 P1-001：新增 `src-tauri/src/storage/` 正式存储骨架——SQLCipher 加密数据库、DPAPI 随机 key、版本化迁移与会话仓储；schema v2 增加会话内消息序号，仓储写入改为事务，修复同毫秒消息乱序和失败后半写入。
+- 完成 P1-002：新增 `src-tauri/src/settings.rs`，Base URL 与聊天/代码/视觉/TTS 路由持久化到 schema v2 `settings.json`；旧 `selectedModel` 自动迁移；保存采用落盘后更新内存，API Key 在 JSON 失败时回滚，损坏警告在成功保存后清除。
 
 ### P0-002 任务交接
 
@@ -378,6 +397,48 @@
 验证命令与结果：纯文档任务，未触碰代码；git status 确认仅新增 docs/adr/ 7 个文件并更新 3 份文档；人工核对 ADR 事实均来自本文已验证的 PoC 结论，无新增未验证断言。
 未解决问题：双显示器实测（V-001）仍为后续验证项，已记入 ADR-0006 剩余风险；B-002 音色授权、B-005 Cubism Core 发布授权继续挂起，不阻塞开发。
 建议下一任务：规划阶段 1 桌宠骨架任务清单（P1-001 起：正式聊天 UI、流式回复、Provider 配置持久化、基础数据库），经用户确认后开始实施。
+```
+
+### P1-001 任务交接
+
+```text
+任务 ID：P1-001
+状态：完成
+日期：2026-07-26
+目标：建立正式存储骨架：SQLCipher 加密数据库、DPAPI 包装的随机密钥生命周期、版本化迁移框架和 conversations/messages schema；数据写入 LocalAppData。
+变更文件：src-tauri/src/storage/mod.rs、src-tauri/src/storage/key.rs、src-tauri/src/storage/migrations.rs、src-tauri/src/storage/repository.rs、src-tauri/src/lib.rs、src-tauri/Cargo.toml、src-tauri/Cargo.lock、PROJECT_PROGRESS.md。
+关键决策：256 位随机 key 用 getrandom 生成，经 CryptProtectData（含应用侧固定额外熵、CRYPTPROTECT_UI_FORBIDDEN）包装为 LocalAppData\com.youai.desktop\data\you-ai.key.dpapi；SQLCipher 使用 raw key。schema v1 建 conversations/messages，v2 增加会话内 `sequence` 并按旧 rowid 回填；消息插入、会话更新时间和结果读取处于同一事务。存储初始化失败不阻止应用启动，StorageState 保留错误并由 get_storage_status IPC 汇报。
+验证命令与结果：Rust 全量测试通过；专项测试覆盖 DPAPI、加密、错误 key、迁移幂等、v1 数据升级、同毫秒消息稳定顺序和失败回滚；pnpm build 与 Tauri debug build 通过。实机数据目录已生成加密 db 和 DPAPI key，应用启动 smoke 已访问该目录并更新 WAL；迁移正确性由隔离的 v1→v2 专项测试验证。
+未解决问题：DPAPI blob 与数据库的备份/恢复策略属于阶段 7；密钥轮换（rekey）未实现，当前无需求。key 文件损坏或换 Windows 用户时数据库不可解密，属预期安全行为，届时需用户决策。构建时曾因残留 you-ai.exe 进程报"拒绝访问 os error 5"，终止进程后正常，非代码问题。
+建议下一任务：P1-002，Provider 配置持久化（Base URL、默认模型、能力编队落盘；Key 仍只存凭据管理器）。
+```
+
+### P1-002 任务交接
+
+```text
+任务 ID：P1-002
+状态：完成
+日期：2026-07-26
+目标：将 Provider 非敏感配置（Base URL、聊天/代码/视觉/TTS 路由）持久化到运行时数据目录，跨重启恢复；API Key 保持只存 Windows 凭据管理器。
+变更文件：src-tauri/src/settings.rs、src-tauri/src/lib.rs、src/components/SettingsWindow.tsx、src/App.css、src-tauri/Cargo.toml、src-tauri/Cargo.lock、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：配置文件为 LocalAppData\com.youai.desktop\data\settings.json；schema v2 将能力路由拆分保存，schema v1 的 `selectedModel` 自动迁移为聊天和代码路由。保存采用临时文件加重命名；文件损坏回退默认值并显示警告。非敏感配置落盘成功后才替换内存状态；成功保存清除旧警告。新 API Key 保存后若 JSON 落盘失败则恢复原凭据。API Key 字段不进入 PersistedSettings。设置页已有 Key 时自动读取模型列表，但不会生成未落盘的假默认路由；保存 IPC 保持 `settings` 参数契约；设置页切换鼠标穿透时明确作用于桌宠主窗口。
+验证命令与结果：Rust 全量测试、前端构建和 Tauri debug build 通过；配置测试覆盖缺失默认、往返、覆盖保存、损坏回退、旧版迁移、未知字段和无敏感字段；ProviderState 测试覆盖落盘失败不改内存和成功后清除警告。最终复审额外修复了保存 IPC 参数不匹配和设置窗口误对自身启用鼠标穿透的问题。
+未解决问题：设置窗口的人工重启恢复走查建议随 P1-004 聊天 UI 一起验收；STT 与嵌入是本地 Worker 路由，分别在阶段 2/3 接入，不写入 MiMo Provider 配置。
+建议下一任务：P1-003，Chat Provider Adapter 正式化（chat.stream、取消、超时、错误归一化、reasoning_content 隔离、调用记录）。
+```
+
+### P1-003 任务交接
+
+```text
+任务 ID：P1-003
+状态：完成
+日期：2026-07-26
+目标：将 MiMo 文本流式调用固化为可测试的 chat.stream Adapter，并持久化不含内容的调用元数据。
+变更文件：src-tauri/src/provider/mod.rs、src-tauri/src/provider/sse.rs、src-tauri/src/provider/chat.rs、src-tauri/src/storage/migrations.rs、src-tauri/src/storage/repository.rs、src-tauri/src/storage/mod.rs、src-tauri/src/lib.rs、src-tauri/Cargo.toml、src-tauri/Cargo.lock、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md、docs/adr/0003-mimo-capability-provider.md。
+关键决策：请求使用 api-key 请求头和异步 SSE；仅解析并输出最终 content，忽略 reasoning_content。取消使用可持续读取的 watch 状态；请求超时、网络、400/401/429/5xx、协议、无最终 content 和消费失败均归一化。仅在未产生最终内容时重试，最多三次；429 的 Retry-After 超过本地上限时直接返回，不提前重试。schema v3 的 provider_calls 仅记录 provider、capability、model、状态、延迟、token、尝试次数、HTTP 状态和失败类别；不保存 API Key、请求/回复正文或隐藏推理。
+验证命令与结果：cargo test --lib --offline（32/32）；cargo test --all-targets --offline；pnpm build；pnpm tauri build --debug --no-bundle。测试使用本机 TcpListener mock，不调用 MiMo 生产 API，覆盖 SSE 分块/多行/EOF、最终 content、usage、reasoning 隔离、200 无 content、400/401/429、503 有界重试、Retry-After、超时、取消和请求体不含 API Key。调试产物已短暂启动，主进程可运行且真实 LocalAppData 数据库存在。
+未解决问题：正式聊天 UI、会话回合写入和长稳验收尚未接入；真实 MiMo 请求继续留给用户从 UI 主动发起，不作为本任务验证手段。第三方 OpenSSL 静态库缺少 PDB 的链接告警为既有调试符号提示，不影响构建或测试。
+建议下一任务：P1-004，聊天 UI 与流式回复（将 Adapter 接入桌宠窗口，提供取消、错误呈现和不丢失已显示内容的状态机）。
 ```
 
 不要粘贴大段日志或代码 diff。只记录下一位 AI 能据此继续工作的事实。
