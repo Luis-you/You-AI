@@ -154,6 +154,60 @@ const MIGRATIONS: &[(i64, &str)] = &[
             ON memory_versions(memory_id, version);
         ",
     ),
+    (
+        5,
+        "
+        ALTER TABLE memory_items ADD COLUMN canonical_key TEXT
+            CHECK (canonical_key IS NULL OR length(canonical_key) BETWEEN 1 AND 32768);
+
+        -- 旧版允许重复记忆。保留全部原始记录，但只为每组有效重复项中最早的
+        -- 记录补写键；其他记录保持 NULL，避免升级因唯一索引失败。
+        UPDATE memory_items AS current
+        SET canonical_key = lower(trim(current.type)) || char(31) || lower(trim(current.subject)) || char(31) || lower(trim(current.content))
+        WHERE current.status <> 'active'
+           OR NOT EXISTS (
+                SELECT 1
+                FROM memory_items AS earlier
+                WHERE earlier.status = 'active'
+                  AND lower(trim(earlier.type)) = lower(trim(current.type))
+                  AND lower(trim(earlier.subject)) = lower(trim(current.subject))
+                  AND lower(trim(earlier.content)) = lower(trim(current.content))
+                  AND (
+                      earlier.created_at < current.created_at
+                      OR (earlier.created_at = current.created_at AND earlier.rowid < current.rowid)
+                  )
+           );
+
+        CREATE UNIQUE INDEX idx_memory_items_active_canonical
+            ON memory_items(canonical_key)
+            WHERE status = 'active' AND canonical_key IS NOT NULL;
+
+        CREATE TABLE memory_candidate_audits (
+            id TEXT PRIMARY KEY
+                CHECK (length(id) BETWEEN 1 AND 64),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE RESTRICT,
+            source_user_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE RESTRICT,
+            source_assistant_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE RESTRICT,
+            memory_id TEXT REFERENCES memory_items(id) ON DELETE RESTRICT,
+            decision TEXT NOT NULL CHECK (decision IN (
+                'accepted', 'rejected_sensitive', 'rejected_policy',
+                'rejected_duplicate', 'rejected_invalid', 'failed'
+            )),
+            reason_code TEXT NOT NULL
+                CHECK (length(reason_code) BETWEEN 1 AND 64),
+            extractor TEXT NOT NULL
+                CHECK (extractor IN ('local_rule', 'mimo')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            CHECK (
+                (decision = 'accepted' AND memory_id IS NOT NULL)
+                OR (decision <> 'accepted' AND memory_id IS NULL)
+            )
+        );
+
+        CREATE INDEX idx_memory_candidate_audits_source
+            ON memory_candidate_audits(conversation_id, created_at DESC);
+        ",
+    ),
 ];
 
 // 仅测试用于断言迁移全部应用。
@@ -290,18 +344,87 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("read memory_items columns");
 
-        assert_eq!(version, 4);
+        let candidate_columns = connection
+            .prepare("PRAGMA table_info(memory_candidate_audits)")
+            .expect("prepare memory_candidate_audits columns")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query memory_candidate_audits columns")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("read memory_candidate_audits columns");
+
+        assert_eq!(version, 5);
         assert!(columns.contains(&"model".to_string()));
         assert!(columns.contains(&"latency_ms".to_string()));
         assert!(columns.contains(&"failure_category".to_string()));
         assert!(memory_columns.contains(&"supersedes_id".to_string()));
         assert!(memory_columns.contains(&"deleted_at".to_string()));
+        assert!(memory_columns.contains(&"canonical_key".to_string()));
+        assert!(candidate_columns.contains(&"decision".to_string()));
+        assert!(candidate_columns.contains(&"source_user_message_id".to_string()));
         assert_eq!(
             connection
                 .query_row("SELECT COUNT(*) FROM memory_versions", [], |row| row
                     .get::<_, i64>(0))
                 .expect("query memory versions"),
             0
+        );
+    }
+
+    #[test]
+    fn version_five_upgrade_preserves_existing_duplicate_memories() {
+        let mut connection = Connection::open_in_memory().expect("open database");
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );",
+            )
+            .expect("create migration table");
+        for (version, sql) in MIGRATIONS.iter().take(4) {
+            connection
+                .execute_batch(sql)
+                .expect("apply pre-version-five schema");
+            connection
+                .execute(
+                    "INSERT INTO schema_migrations (version) VALUES (?1)",
+                    params![version],
+                )
+                .expect("mark pre-version-five migration");
+        }
+        for id in ["memory-one", "memory-two"] {
+            connection
+                .execute(
+                    "INSERT INTO memory_items (
+                        id, type, content, subject, confidence, importance, sensitivity
+                     ) VALUES (?1, 'semantic', '用户偏好简洁回复。', '回复风格', 0.9, 0.7, 'normal')",
+                    params![id],
+                )
+                .expect("insert legacy duplicate memory");
+        }
+
+        assert_eq!(apply(&mut connection).expect("upgrade to version five"), 5);
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM memory_items
+                     WHERE status = 'active' AND canonical_key IS NOT NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("count canonical legacy memory"),
+            1
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT COUNT(*) FROM memory_items
+                     WHERE status = 'active' AND canonical_key IS NULL",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("count preserved duplicate memory"),
+            1
         );
     }
 }

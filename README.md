@@ -4,7 +4,7 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 ## 当前状态
 
-项目处于 **阶段 3：记忆 v1 开发中**。阶段 0、阶段 1 和阶段 2 已完成；`P2-004` 的真实音频能量口型已由用户人工验收。`P3-001` 已新增 SQLCipher schema v4 的 `memory_items` 与 `memory_versions`，提供受长度、枚举、分数和时间约束的创建、读取、纠正、软删除及修订审计事务；纠正会创建替代事实并保留旧版本，审计写入失败不会留下半记录，记忆内容仍由 SQLCipher 加密。当前仅完成记忆存储基础，聊天不会自动抽取或召回记忆，BGE-M3、混合检索、上下文注入和记忆管理 UI 尚未接入。桌宠现已支持阿洛娜 4.6 Live2D、60 FPS、流式文字聊天、本地 Whisper PTT、MiMo WAV 播报、打断及真实 RMS 口型；API Key、`reasoning_content`、原始音频和 TTS WAV 均不写入项目或 Provider 调用记录。
+项目处于 **阶段 3：记忆 v1 开发中**。阶段 0、阶段 1 和阶段 2 已完成；`P2-004` 的真实音频能量口型已由用户人工验收。`P3-001` 已实现 SQLCipher 事实与修订存储；`P3-002` 已将受控候选接入成功且已落盘的聊天回合：仅向 MiMo `memory.extract` 发送该回合的用户原文，候选须有连续原文证据并通过置信度、重要度、类型、敏感和去重校验后，才会以“事实 + 修订 + 无正文审计”单一事务写入 schema v5。密码、密钥、验证码、支付数据、明确私密指令和过长原文在本地拒绝，不调用 Provider；候选失败不影响聊天回复。当前仍未接入 BGE-M3、FTS/向量检索、上下文注入或记忆管理 UI。桌宠现已支持阿洛娜 4.6 Live2D、60 FPS、流式文字聊天、本地 Whisper PTT、MiMo WAV 播报、打断及真实 RMS 口型；API Key、`reasoning_content`、原始音频和 TTS WAV 均不写入项目或 Provider 调用记录。
 
 准确进度、下一任务和阻塞项见 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。不要根据方案中的目标目录推断代码已经存在。
 

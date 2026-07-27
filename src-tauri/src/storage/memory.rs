@@ -6,9 +6,19 @@ const MAX_CONTENT_CHARS: usize = 8_000;
 const MAX_SUBJECT_CHARS: usize = 256;
 const MAX_SOURCE_EVENT_ID_CHARS: usize = 128;
 const MAX_CHANGE_REASON_CHARS: usize = 512;
+const MAX_AUDIT_REASON_CODE_CHARS: usize = 64;
 const MAX_LIST_LIMIT: usize = 200;
 const MEMORY_TYPES: &[&str] = &["episodic", "semantic", "procedural", "relationship"];
 const SENSITIVITIES: &[&str] = &["normal", "sensitive", "restricted"];
+const CANDIDATE_DECISIONS: &[&str] = &[
+    "accepted",
+    "rejected_sensitive",
+    "rejected_policy",
+    "rejected_duplicate",
+    "rejected_invalid",
+    "failed",
+];
+const CANDIDATE_EXTRACTORS: &[&str] = &["local_rule", "mimo"];
 
 #[derive(Debug, Clone)]
 pub(crate) struct NewMemory<'a> {
@@ -66,6 +76,16 @@ pub(crate) struct MemoryVersionRecord {
     pub(crate) recorded_at: String,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct MemoryCandidateAudit<'a> {
+    pub(crate) conversation_id: &'a str,
+    pub(crate) source_user_message_id: &'a str,
+    pub(crate) source_assistant_message_id: &'a str,
+    pub(crate) decision: &'a str,
+    pub(crate) reason_code: &'a str,
+    pub(crate) extractor: &'a str,
+}
+
 impl Storage {
     pub(crate) fn create_memory(&self, memory: NewMemory<'_>) -> Result<MemoryRecord, String> {
         validate_memory(&memory)?;
@@ -84,6 +104,64 @@ impl Storage {
         transaction
             .commit()
             .map_err(|error| format!("无法提交记忆事务：{error}"))?;
+        Ok(saved)
+    }
+
+    pub(crate) fn has_active_memory_duplicate(
+        &self,
+        memory: &NewMemory<'_>,
+    ) -> Result<bool, String> {
+        validate_memory(memory)?;
+        let canonical_key = canonical_memory_key(memory);
+        let connection = self.connection();
+        has_active_memory_duplicate(&connection, &canonical_key)
+    }
+
+    pub(crate) fn record_memory_candidate_audit(
+        &self,
+        audit: MemoryCandidateAudit<'_>,
+    ) -> Result<(), String> {
+        validate_candidate_audit(&audit, None)?;
+        let audit_id = new_record_id()?;
+        let mut connection = self.connection();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("无法开启记忆候选审计事务：{error}"))?;
+        insert_memory_candidate_audit(&transaction, &audit_id, &audit, None)?;
+        transaction
+            .commit()
+            .map_err(|error| format!("无法提交记忆候选审计事务：{error}"))
+    }
+
+    pub(crate) fn create_memory_with_candidate_audit(
+        &self,
+        memory: NewMemory<'_>,
+        audit: MemoryCandidateAudit<'_>,
+    ) -> Result<MemoryRecord, String> {
+        validate_memory(&memory)?;
+        validate_candidate_audit(&audit, Some("memory"))?;
+        let memory_id = new_record_id()?;
+        let version_id = new_record_id()?;
+        let audit_id = new_record_id()?;
+        let mut connection = self.connection();
+        validate_memory_times(&connection, &memory)?;
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("无法开启记忆候选写入事务：{error}"))?;
+
+        let canonical_key = canonical_memory_key(&memory);
+        if has_active_memory_duplicate(&transaction, &canonical_key)? {
+            return Err("候选记忆与当前有效记忆重复。".to_string());
+        }
+
+        insert_memory(&transaction, &memory_id, &memory, None)?;
+        append_memory_version(&transaction, &version_id, &memory_id, "created", None)?;
+        insert_memory_candidate_audit(&transaction, &audit_id, &audit, Some(&memory_id))?;
+        let saved = read_memory(&transaction, &memory_id)?
+            .ok_or_else(|| "候选记忆创建后立即读取失败。".to_string())?;
+        transaction
+            .commit()
+            .map_err(|error| format!("无法提交记忆候选写入事务：{error}"))?;
         Ok(saved)
     }
 
@@ -151,19 +229,13 @@ impl Storage {
             valid_to: replacement.valid_to,
         };
         validate_memory_times(&transaction, &replacement)?;
-
-        insert_memory(
-            &transaction,
-            &replacement_id,
-            &replacement,
-            Some(existing_id),
-        )?;
-        let replacement_record = read_memory(&transaction, &replacement_id)?
-            .ok_or_else(|| "替代记忆创建后立即读取失败。".to_string())?;
+        let replacement_valid_from = replacement
+            .valid_from
+            .expect("replacement valid_from is always resolved");
         let replacement_precedes_existing = transaction
             .query_row(
                 "SELECT julianday(?1) < julianday(?2)",
-                params![replacement_record.valid_from, existing.valid_from],
+                params![replacement_valid_from, existing.valid_from],
                 |row| row.get::<_, bool>(0),
             )
             .map_err(|error| format!("无法校验替代记忆时间：{error}"))?;
@@ -181,7 +253,7 @@ impl Storage {
                      END,
                      updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                  WHERE id = ?1 AND status = 'active'",
-                params![existing_id, replacement_record.valid_from],
+                params![existing_id, replacement_valid_from],
             )
             .map_err(|error| format!("无法标记原记忆为已替代：{error}"))?;
         if updated != 1 {
@@ -195,6 +267,14 @@ impl Storage {
             "superseded",
             Some(reason),
         )?;
+        insert_memory(
+            &transaction,
+            &replacement_id,
+            &replacement,
+            Some(existing_id),
+        )?;
+        let replacement_record = read_memory(&transaction, &replacement_id)?
+            .ok_or_else(|| "替代记忆创建后立即读取失败。".to_string())?;
         append_memory_version(
             &transaction,
             &new_version_id,
@@ -292,14 +372,15 @@ fn insert_memory(
     memory: &NewMemory<'_>,
     supersedes_id: Option<&str>,
 ) -> Result<(), String> {
+    let canonical_key = canonical_memory_key(memory);
     transaction
         .execute(
             "INSERT INTO memory_items (
                 id, type, content, subject, source_event_id, confidence, importance,
-                sensitivity, valid_from, valid_to, supersedes_id
+                sensitivity, valid_from, valid_to, supersedes_id, canonical_key
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
-                COALESCE(?9, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), ?10, ?11
+                COALESCE(?9, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), ?10, ?11, ?12
              )",
             params![
                 id,
@@ -313,9 +394,37 @@ fn insert_memory(
                 memory.valid_from,
                 memory.valid_to,
                 supersedes_id,
+                canonical_key,
             ],
         )
         .map_err(|error| format!("无法写入记忆：{error}"))?;
+    Ok(())
+}
+
+fn insert_memory_candidate_audit(
+    transaction: &Transaction<'_>,
+    audit_id: &str,
+    audit: &MemoryCandidateAudit<'_>,
+    memory_id: Option<&str>,
+) -> Result<(), String> {
+    transaction
+        .execute(
+            "INSERT INTO memory_candidate_audits (
+                id, conversation_id, source_user_message_id, source_assistant_message_id,
+                memory_id, decision, reason_code, extractor
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                audit_id,
+                audit.conversation_id,
+                audit.source_user_message_id,
+                audit.source_assistant_message_id,
+                memory_id,
+                audit.decision,
+                audit.reason_code,
+                audit.extractor,
+            ],
+        )
+        .map_err(|error| format!("无法写入记忆候选审计：{error}"))?;
     Ok(())
 }
 
@@ -395,6 +504,36 @@ fn validate_memory(memory: &NewMemory<'_>) -> Result<(), String> {
     validate_enum("敏感度", memory.sensitivity, SENSITIVITIES)
 }
 
+fn validate_candidate_audit(
+    audit: &MemoryCandidateAudit<'_>,
+    expected_memory_id: Option<&str>,
+) -> Result<(), String> {
+    validate_required("会话 ID", audit.conversation_id, 64)?;
+    validate_required("用户消息 ID", audit.source_user_message_id, 64)?;
+    validate_required("助手消息 ID", audit.source_assistant_message_id, 64)?;
+    validate_enum("候选决策", audit.decision, CANDIDATE_DECISIONS)?;
+    validate_required(
+        "候选原因代码",
+        audit.reason_code,
+        MAX_AUDIT_REASON_CODE_CHARS,
+    )?;
+    if !audit
+        .reason_code
+        .chars()
+        .all(|character| character.is_ascii_lowercase() || character == '_')
+    {
+        return Err("候选原因代码只能使用小写英文和下划线。".to_string());
+    }
+    validate_enum("候选提取器", audit.extractor, CANDIDATE_EXTRACTORS)?;
+
+    match (audit.decision, expected_memory_id.is_some()) {
+        ("accepted", true) => Ok(()),
+        ("accepted", false) => Err("接受的候选必须关联记忆记录。".to_string()),
+        (_, false) => Ok(()),
+        _ => Err("被拒绝或失败的候选不能关联记忆记录。".to_string()),
+    }
+}
+
 fn validate_memory_times(connection: &Connection, memory: &NewMemory<'_>) -> Result<(), String> {
     if let Some(valid_from) = memory.valid_from {
         validate_timestamp(connection, "生效时间", valid_from)?;
@@ -465,4 +604,72 @@ fn validate_score(label: &str, value: f64) -> Result<(), String> {
     } else {
         Err(format!("{label}必须是 0 到 1 之间的有限数值。"))
     }
+}
+
+fn canonical_memory_key(memory: &NewMemory<'_>) -> String {
+    canonical_memory_key_from_parts(memory.memory_type, memory.subject, memory.content)
+}
+
+fn canonical_memory_key_from_parts(memory_type: &str, subject: &str, content: &str) -> String {
+    format!(
+        "{}\u{001f}{}\u{001f}{}",
+        normalize_memory_key_part(memory_type),
+        normalize_memory_key_part(subject),
+        normalize_memory_key_part(content),
+    )
+}
+
+fn has_active_memory_duplicate(
+    connection: &Connection,
+    canonical_key: &str,
+) -> Result<bool, String> {
+    let indexed_duplicate: bool = connection
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM memory_items
+                WHERE status = 'active' AND canonical_key = ?1
+             )",
+            params![canonical_key],
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("无法检查重复记忆：{error}"))?;
+    if indexed_duplicate {
+        return Ok(true);
+    }
+
+    let mut statement = connection
+        .prepare(
+            "SELECT type, subject, content
+             FROM memory_items
+             WHERE status = 'active' AND canonical_key IS NULL",
+        )
+        .map_err(|error| format!("无法检查重复记忆：{error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|error| format!("无法检查重复记忆：{error}"))?;
+    for row in rows {
+        let (memory_type, subject, content) =
+            row.map_err(|error| format!("无法读取重复记忆：{error}"))?;
+        let stored_key = canonical_memory_key_from_parts(&memory_type, &subject, &content);
+        if stored_key == canonical_key {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn normalize_memory_key_part(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect()
 }

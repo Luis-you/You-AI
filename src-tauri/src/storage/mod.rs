@@ -119,7 +119,7 @@ pub(crate) fn default_data_dir() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::memory::NewMemory;
+    use super::memory::{MemoryCandidateAudit, NewMemory};
     use super::*;
 
     fn temp_data_dir(label: &str) -> PathBuf {
@@ -478,6 +478,259 @@ mod tests {
             valid_from: Some("2026-07-27T10:00:00Z"),
             valid_to: None,
         }
+    }
+
+    #[test]
+    fn accepted_candidate_memory_and_audit_commit_in_one_transaction() {
+        let dir = temp_data_dir("candidate-accept");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let (conversation, user, assistant) = storage
+            .append_completed_turn(CompletedTurn {
+                conversation_id: None,
+                new_conversation_title: "候选记忆测试",
+                user_content: "我长期偏好简洁直接的中文回复。",
+                assistant_content: "我记住这个偏好了。",
+                model: "mimo-v2.5",
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+            .expect("save source turn");
+
+        let memory = storage
+            .create_memory_with_candidate_audit(
+                NewMemory {
+                    source_event_id: Some(&user.id),
+                    ..sample_memory("用户长期偏好简洁直接的中文回复。")
+                },
+                MemoryCandidateAudit {
+                    conversation_id: &conversation.id,
+                    source_user_message_id: &user.id,
+                    source_assistant_message_id: &assistant.id,
+                    decision: "accepted",
+                    reason_code: "accepted",
+                    extractor: "mimo",
+                },
+            )
+            .expect("write accepted candidate");
+
+        assert_eq!(
+            storage
+                .list_memory_versions(&memory.id)
+                .expect("list created version")
+                .len(),
+            1
+        );
+        let audit = storage
+            .connection()
+            .query_row(
+                "SELECT decision, reason_code, memory_id
+                 FROM memory_candidate_audits
+                 WHERE source_user_message_id = ?1",
+                rusqlite::params![user.id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .expect("read accepted audit");
+        assert_eq!(audit.0, "accepted");
+        assert_eq!(audit.1, "accepted");
+        assert_eq!(audit.2.as_deref(), Some(memory.id.as_str()));
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn candidate_memory_write_rolls_back_if_candidate_audit_cannot_be_saved() {
+        let dir = temp_data_dir("candidate-rollback");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let (conversation, user, assistant) = storage
+            .append_completed_turn(CompletedTurn {
+                conversation_id: None,
+                new_conversation_title: "候选事务测试",
+                user_content: "我长期偏好低打扰提醒。",
+                assistant_content: "好的。",
+                model: "mimo-v2.5",
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+            .expect("save source turn");
+        storage
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER fail_candidate_audit
+                 BEFORE INSERT ON memory_candidate_audits
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced candidate audit failure');
+                 END;",
+            )
+            .expect("install audit failure trigger");
+
+        assert!(storage
+            .create_memory_with_candidate_audit(
+                NewMemory {
+                    source_event_id: Some(&user.id),
+                    ..sample_memory("用户长期偏好低打扰提醒。")
+                },
+                MemoryCandidateAudit {
+                    conversation_id: &conversation.id,
+                    source_user_message_id: &user.id,
+                    source_assistant_message_id: &assistant.id,
+                    decision: "accepted",
+                    reason_code: "accepted",
+                    extractor: "mimo",
+                },
+            )
+            .is_err());
+        storage
+            .connection()
+            .execute_batch("DROP TRIGGER fail_candidate_audit")
+            .expect("remove audit failure trigger");
+
+        assert!(storage
+            .list_active_memories(10)
+            .expect("list active memories")
+            .is_empty());
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_versions", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count versions"),
+            0
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_candidate_audits", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .expect("count candidate audits"),
+            0
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_candidate_is_rejected_without_a_second_active_memory() {
+        let dir = temp_data_dir("candidate-duplicate");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let (conversation, user, assistant) = storage
+            .append_completed_turn(CompletedTurn {
+                conversation_id: None,
+                new_conversation_title: "候选去重测试",
+                user_content: "我长期偏好简洁的中文回复。",
+                assistant_content: "好的。",
+                model: "mimo-v2.5",
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+            .expect("save source turn");
+        let original = NewMemory {
+            source_event_id: Some(&user.id),
+            ..sample_memory("用户长期偏好 简洁的中文回复。")
+        };
+        storage
+            .create_memory_with_candidate_audit(
+                original.clone(),
+                MemoryCandidateAudit {
+                    conversation_id: &conversation.id,
+                    source_user_message_id: &user.id,
+                    source_assistant_message_id: &assistant.id,
+                    decision: "accepted",
+                    reason_code: "accepted",
+                    extractor: "mimo",
+                },
+            )
+            .expect("save original candidate");
+        let duplicate = NewMemory {
+            content: "用户长期偏好     简洁的中文回复。",
+            ..original
+        };
+
+        assert!(storage
+            .has_active_memory_duplicate(&duplicate)
+            .expect("check duplicate"));
+        storage
+            .record_memory_candidate_audit(MemoryCandidateAudit {
+                conversation_id: &conversation.id,
+                source_user_message_id: &user.id,
+                source_assistant_message_id: &assistant.id,
+                decision: "rejected_duplicate",
+                reason_code: "duplicate",
+                extractor: "mimo",
+            })
+            .expect("record duplicate rejection");
+
+        assert_eq!(
+            storage
+                .list_active_memories(10)
+                .expect("list active memories")
+                .len(),
+            1
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM memory_candidate_audits
+                     WHERE decision = 'rejected_duplicate'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("count duplicate audits"),
+            1
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sensitive_candidate_rejection_audit_has_no_candidate_body_column() {
+        let dir = temp_data_dir("candidate-sensitive-audit");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let (conversation, user, assistant) = storage
+            .append_completed_turn(CompletedTurn {
+                conversation_id: None,
+                new_conversation_title: "敏感候选测试",
+                user_content: "这条消息包含敏感信息。",
+                assistant_content: "好的。",
+                model: "mimo-v2.5",
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+            .expect("save source turn");
+        storage
+            .record_memory_candidate_audit(MemoryCandidateAudit {
+                conversation_id: &conversation.id,
+                source_user_message_id: &user.id,
+                source_assistant_message_id: &assistant.id,
+                decision: "rejected_sensitive",
+                reason_code: "sensitive_source",
+                extractor: "local_rule",
+            })
+            .expect("record sensitive rejection");
+
+        let audit_columns = storage
+            .connection()
+            .prepare("PRAGMA table_info(memory_candidate_audits)")
+            .expect("prepare audit columns")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("read audit columns")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect audit columns");
+        assert!(!audit_columns.contains(&"content".to_string()));
+        assert!(!audit_columns.contains(&"evidence".to_string()));
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

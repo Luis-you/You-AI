@@ -1,7 +1,7 @@
 # You AI 技术方案
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v2.4，阶段 0、阶段 1 和阶段 2 已完成；阶段 3 的 P3-001 记忆存储基础已完成。
+> 当前状态：v2.5，阶段 0、阶段 1 和阶段 2 已完成；阶段 3 的 P3-001 存储基础与 P3-002 受控候选写入已完成。
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
@@ -146,7 +146,7 @@ flowchart TB
 | Audio | WASAPI/CPAL、本地 VAD | 原始音频默认不落盘 |
 | AI | Capability-based Provider Gateway | 领域层不引用厂商 SDK |
 
-Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。当前 `chat.stream` 采用异步 SSE Adapter，支持有界重试和 `Retry-After`；领域层按 `chat.stream`、`code.assist`、`vision.analyze`、`tts.stream`、`stt.transcribe`、`embed`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
+Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。当前 `chat.stream` 采用异步 SSE Adapter，支持有界重试和 `Retry-After`；`memory.extract` 采用独立的非流式 JSON Adapter，只接收通过本地预过滤的单条用户原文。领域层按 `chat.stream`、`memory.extract`、`code.assist`、`vision.analyze`、`tts.stream`、`stt.transcribe`、`embed`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
 
 设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音和嵌入。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 的 PTT Worker 与首版 TTS WAV 播放链路已接入，BGE-M3 与代码链路仍保持未接入状态。Provider Base URL、聊天/代码/视觉/TTS 路由由独立设置窗口管理；API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。非敏感设置持久化在运行时数据目录的 schema v4 `settings.json`；schema v1 的单一 `selectedModel` 自动迁移为聊天和代码路由，旧文件缺少的声音设置采用安全默认值。保存必须先成功落盘再更新内存，成功保存清除旧损坏警告；API Key 更新若随后落盘失败，必须恢复原凭据。
 
@@ -300,21 +300,24 @@ flowchart LR
 
 禁止每句话都永久保存。密码、密钥、验证码、支付数据和明确标记为私密的内容不得生成记忆候选。
 
+P3-002 的当前写入边界如下：仅在 `append_completed_turn` 成功提交后异步处理；本地先拒绝敏感/私密/过长用户原文，命中后绝不调用 Provider。`memory.extract` 最多返回 2 条 `semantic`、`procedural` 或 `relationship` 候选，每项必须含用户原文的连续证据，并通过置信度、重要度、长度和二次敏感校验。候选接受时才写入事实；Provider 调用记录不保存请求或回复正文，候选审计不保存候选正文、证据、API Key 或助手回复。候选失败绝不影响已显示且已持久化的聊天回合。
+
 ### 数据模型
 
 - `events`：追加式事实事件和来源。
 - `conversations`、`messages`：会话记录。
 - `memory_items`：当前记忆内容、类型、置信度、重要度和敏感度。
 - `memory_versions`：修订历史和证据。
+- `memory_candidate_audits`：候选决策、原因代码和来源消息引用；不保存候选正文或证据。
 - `memory_links`：人物、项目、承诺、因果等关系边。
 - `memory_embeddings`：向量和模型版本。
 - `emotion_snapshots`：低频情绪快照。
 - `tasks`、`tool_runs`、`approvals`：任务与审计。
 - `outbox`：可靠后台投递。
 
-`memory_items` 至少包含 `id`、`type`、`content`、`subject`、`source_event_id`、`confidence`、`importance`、`sensitivity`、`valid_from`、`valid_to`、`supersedes_id`、`last_recalled_at`、`status`。
+`memory_items` 至少包含 `id`、`type`、`content`、`subject`、`source_event_id`、`confidence`、`importance`、`sensitivity`、`valid_from`、`valid_to`、`supersedes_id`、`last_recalled_at`、`status` 和用于候选去重的 `canonical_key`。
 
-P3-001 已通过 SQLCipher schema v4 实现 `memory_items` 和追加式 `memory_versions`。存储 API 只接受受限长度、合法枚举、0 到 1 的有限分数及有效时间区间；纠正会创建带 `supersedes_id` 的新事实，并在同一事务内把旧事实标记为 `superseded`，不会覆写历史。当前软删除会将事实标记为 `deleted`、从活跃查询排除并追加审计版本；它不等同于面向用户的彻底隐私删除。后续彻底删除必须清除事实正文、修订内容和全部派生索引，同时只保留不含正文的删除审计元数据。
+P3-001 通过 SQLCipher schema v4 实现了 `memory_items` 和追加式 `memory_versions`。P3-002 将正式 schema 升至 v5，增加 `canonical_key` 与 `memory_candidate_audits`；接受候选时事实、首个修订和审计在同一事务中提交。规范化键按空白归一和 Unicode 小写生成，活跃新记录受唯一索引保护；旧版已存在的重复事实保留原文，迁移不会因它们失败，运行时仍以同一归一化规则去重。存储 API 只接受受限长度、合法枚举、0 到 1 的有限分数及有效时间区间；纠正会创建带 `supersedes_id` 的新事实，并在同一事务内把旧事实标记为 `superseded`，不会覆写历史。当前软删除会将事实标记为 `deleted`、从活跃查询排除并追加审计版本；它不等同于面向用户的彻底隐私删除。后续彻底删除必须清除事实正文、修订内容和全部派生索引，同时只保留不含正文的删除审计元数据。
 
 ### 检索与冲突
 
@@ -576,7 +579,7 @@ F:\you_ai\
 
 ### 阶段 3：记忆 v1
 
-实现候选抽取、混合检索、冲突版本、敏感过滤、管理 UI、导出删除和索引重建。P3-001 已完成 SQLCipher 事实/修订 schema 和事务仓储；自动抽取、BGE-M3、中文检索、对话注入、彻底删除和管理 UI 尚未接入。退出条件是跨重启召回、纠错、删除和重建测试通过。
+实现候选抽取、混合检索、冲突版本、敏感过滤、管理 UI、导出删除和索引重建。P3-001 已完成 SQLCipher 事实/修订 schema 和事务仓储；P3-002 已完成成功回合后的受控候选抽取、敏感过滤、严格原文证据和去重写入。BGE-M3、中文检索、Context Pack、对话注入、彻底删除和管理 UI 尚未接入。退出条件是跨重启召回、纠错、删除和重建测试通过。
 
 ### 阶段 4：屏幕理解
 

@@ -5,6 +5,7 @@ mod storage_poc;
 mod conversation;
 mod local_model;
 mod local_model_protocol;
+mod memory_candidates;
 mod provider;
 mod settings;
 mod storage;
@@ -624,8 +625,8 @@ async fn start_chat_stream(
     };
     let api_key = mimo_api_key()?.0;
     let recorder: Arc<dyn CallRecorder> = storage.clone();
-    let adapter =
-        MimoChatAdapter::new(&base_url, api_key, recorder).map_err(|error| error.message)?;
+    let adapter = MimoChatAdapter::new(&base_url, api_key.clone(), recorder)
+        .map_err(|error| error.message)?;
     let cancellation = chat_stream_state.begin(request_id)?;
     let event_request_id = request_id.to_string();
     let result = adapter
@@ -668,13 +669,36 @@ async fn start_chat_stream(
             let _ = result.finish_reason;
 
             match persistence {
-                Ok((conversation, _, _)) => ChatStreamCompletion {
-                    request_id: request_id.to_string(),
-                    attempts: result.attempts,
-                    latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
-                    conversation_id: Some(conversation.id),
-                    persistence_warning: None,
-                },
+                Ok((conversation, user, assistant)) => {
+                    let memory_source = memory_candidates::CompletedTurnMemorySource {
+                        conversation_id: conversation.id.clone(),
+                        user_message_id: user.id,
+                        assistant_message_id: assistant.id,
+                        user_content: message.to_string(),
+                    };
+                    let memory_config = memory_candidates::MemoryExtractionConfig {
+                        base_url: base_url.clone(),
+                        model: model.clone(),
+                        api_key: api_key.clone(),
+                    };
+                    let memory_storage = storage.clone();
+                    tauri::async_runtime::spawn(async move {
+                        memory_candidates::process_completed_turn(
+                            memory_storage,
+                            memory_config,
+                            memory_source,
+                        )
+                        .await;
+                    });
+
+                    ChatStreamCompletion {
+                        request_id: request_id.to_string(),
+                        attempts: result.attempts,
+                        latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
+                        conversation_id: Some(conversation.id),
+                        persistence_warning: None,
+                    }
+                }
                 Err(error) => ChatStreamCompletion {
                     request_id: request_id.to_string(),
                     attempts: result.attempts,
