@@ -50,6 +50,7 @@ type ChatPanelProps = {
   live2dMessage: string;
   live2dStatusLabel: string;
   onAvatarCueChange: (cue: AvatarCue) => void;
+  onSpeechLevelChange: (level: number | null) => void;
 };
 
 const createRequestId = () =>
@@ -68,6 +69,7 @@ export function ChatPanel({
   live2dMessage,
   live2dStatusLabel,
   onAvatarCueChange,
+  onSpeechLevelChange,
 }: ChatPanelProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -147,6 +149,7 @@ export function ChatPanel({
           onAvatarCueChange("idle");
         }
       },
+      onSpeechLevelChange,
       onError: setTtsError,
     });
     ttsPlayerRef.current = player;
@@ -157,7 +160,7 @@ export function ChatPanel({
         ttsPlayerRef.current = null;
       }
     };
-  }, [nativeRuntime, onAvatarCueChange]);
+  }, [nativeRuntime, onAvatarCueChange, onSpeechLevelChange]);
 
   useEffect(() => {
     if (!nativeRuntime) {

@@ -1,7 +1,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
-use super::Storage;
+use super::{new_record_id, Storage};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -370,10 +370,4 @@ fn map_provider_call(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProviderCallRe
         attempt_count: row.get(4)?,
         failure_category: row.get(5)?,
     })
-}
-
-fn new_record_id() -> Result<String, String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| format!("无法生成记录 ID：{error}"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }

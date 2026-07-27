@@ -1,4 +1,7 @@
 mod key;
+// P3-001 先交付存储契约，P3-002 才会从会话管线调用这些 API。
+#[allow(dead_code)]
+pub(crate) mod memory;
 mod migrations;
 mod repository;
 
@@ -88,6 +91,12 @@ impl Storage {
     }
 }
 
+fn new_record_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| format!("无法生成记录 ID：{error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 fn configure_cipher(connection: &Connection, key_hex: &str) -> Result<(), String> {
     // raw key 形式绕过 SQLCipher 的 KDF，密钥本身已是 256 位随机值。
     connection
@@ -110,6 +119,7 @@ pub(crate) fn default_data_dir() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::memory::NewMemory;
     use super::*;
 
     fn temp_data_dir(label: &str) -> PathBuf {
@@ -199,6 +209,19 @@ mod tests {
                     completion_tokens: None,
                 })
                 .expect("append message");
+            storage
+                .create_memory(NewMemory {
+                    memory_type: "semantic",
+                    content: secret,
+                    subject: "测试用户",
+                    source_event_id: None,
+                    confidence: 0.9,
+                    importance: 0.8,
+                    sensitivity: "sensitive",
+                    valid_from: None,
+                    valid_to: None,
+                })
+                .expect("create memory");
             storage
                 .connection()
                 .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -438,6 +461,338 @@ mod tests {
         assert_eq!(saved.completion_tokens, Some(8));
         assert_eq!(saved.attempt_count, 2);
         assert!(saved.failure_category.is_none());
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn sample_memory<'a>(content: &'a str) -> NewMemory<'a> {
+        NewMemory {
+            memory_type: "semantic",
+            content,
+            subject: "用户偏好",
+            source_event_id: Some("message-001"),
+            confidence: 0.92,
+            importance: 0.75,
+            sensitivity: "normal",
+            valid_from: Some("2026-07-27T10:00:00Z"),
+            valid_to: None,
+        }
+    }
+
+    #[test]
+    fn memories_persist_across_reopen_with_initial_version() {
+        let dir = temp_data_dir("memory-roundtrip");
+        let memory_id;
+
+        {
+            let storage = Storage::open_in_dir(&dir).expect("open storage");
+            let memory = storage
+                .create_memory(sample_memory("用户偏好简洁直接的中文回复。"))
+                .expect("create memory");
+            memory_id = memory.id.clone();
+            assert_eq!(memory.status, "active");
+            assert_eq!(memory.memory_type, "semantic");
+            assert_eq!(memory.source_event_id.as_deref(), Some("message-001"));
+            assert_eq!(
+                storage
+                    .list_memory_versions(&memory.id)
+                    .expect("list initial version")
+                    .len(),
+                1
+            );
+        }
+
+        let reopened = Storage::open_in_dir(&dir).expect("reopen storage");
+        let memory = reopened
+            .get_memory(&memory_id)
+            .expect("read memory")
+            .expect("memory persisted");
+        assert_eq!(memory.content, "用户偏好简洁直接的中文回复。");
+        assert_eq!(memory.confidence, 0.92);
+        assert_eq!(memory.importance, 0.75);
+        assert_eq!(memory.sensitivity, "normal");
+        assert!(memory.valid_to.is_none());
+        assert!(memory.deleted_at.is_none());
+        assert!(!memory.created_at.is_empty());
+        assert!(!memory.updated_at.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn correcting_memory_preserves_old_fact_and_marks_new_fact_active() {
+        let dir = temp_data_dir("memory-correction");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let original = storage
+            .create_memory(sample_memory("用户喜欢深色主题。"))
+            .expect("create original memory");
+        let corrected = storage
+            .supersede_memory(
+                &original.id,
+                NewMemory {
+                    content: "用户目前使用浅色主题。",
+                    valid_from: None,
+                    ..sample_memory("unused")
+                },
+                "用户主动纠正",
+            )
+            .expect("correct memory");
+
+        let old = storage
+            .get_memory(&original.id)
+            .expect("read original")
+            .expect("original exists");
+        assert_eq!(old.content, "用户喜欢深色主题。");
+        assert_eq!(old.status, "superseded");
+        assert!(old.valid_to.is_some());
+        assert_eq!(corrected.status, "active");
+        assert_eq!(corrected.valid_from, original.valid_from);
+        assert_eq!(
+            corrected.supersedes_id.as_deref(),
+            Some(original.id.as_str())
+        );
+        assert_eq!(corrected.content, "用户目前使用浅色主题。");
+
+        let active = storage
+            .list_active_memories(10)
+            .expect("list active memories");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, corrected.id);
+
+        let old_versions = storage
+            .list_memory_versions(&original.id)
+            .expect("list original versions");
+        assert_eq!(old_versions.len(), 2);
+        assert_eq!(old_versions[0].operation, "created");
+        assert_eq!(old_versions[1].operation, "superseded");
+        assert_eq!(old_versions[1].memory_type, "semantic");
+        assert_eq!(old_versions[1].subject, "用户偏好");
+        assert_eq!(old_versions[1].content, "用户喜欢深色主题。");
+        assert_eq!(
+            old_versions[1].change_reason.as_deref(),
+            Some("用户主动纠正")
+        );
+
+        let corrected_versions = storage
+            .list_memory_versions(&corrected.id)
+            .expect("list corrected versions");
+        assert_eq!(corrected_versions.len(), 1);
+        assert_eq!(corrected_versions[0].operation, "created");
+        assert_eq!(
+            corrected_versions[0].change_reason.as_deref(),
+            Some("用户主动纠正")
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn soft_deleted_memory_is_hidden_from_active_queries_with_audit_version() {
+        let dir = temp_data_dir("memory-delete");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let memory = storage
+            .create_memory(sample_memory("用户不希望在深夜收到提醒。"))
+            .expect("create memory");
+
+        storage
+            .soft_delete_memory(&memory.id, "用户要求删除")
+            .expect("soft delete memory");
+
+        assert!(storage
+            .list_active_memories(10)
+            .expect("list active memories")
+            .is_empty());
+        let deleted = storage
+            .get_memory(&memory.id)
+            .expect("read deleted memory")
+            .expect("deleted memory retained for audit");
+        assert_eq!(deleted.status, "deleted");
+        assert!(deleted.deleted_at.is_some());
+
+        let versions = storage
+            .list_memory_versions(&memory.id)
+            .expect("list delete audit");
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[1].version, 2);
+        assert_eq!(versions[1].operation, "deleted");
+        assert_eq!(versions[1].status, "deleted");
+        assert_eq!(versions[1].change_reason.as_deref(), Some("用户要求删除"));
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_write_rolls_back_if_audit_version_cannot_be_saved() {
+        let dir = temp_data_dir("memory-rollback");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        storage
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER fail_memory_version_insert
+                 BEFORE INSERT ON memory_versions
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced memory version failure');
+                 END;",
+            )
+            .expect("install memory failure trigger");
+
+        assert!(storage
+            .create_memory(sample_memory("这条记忆不应残留。"))
+            .is_err());
+        storage
+            .connection()
+            .execute_batch("DROP TRIGGER fail_memory_version_insert")
+            .expect("remove memory failure trigger");
+        assert!(storage
+            .list_active_memories(10)
+            .expect("list active memories")
+            .is_empty());
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_versions", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count memory versions"),
+            0
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_correction_and_delete_roll_back_if_final_audit_fails() {
+        let dir = temp_data_dir("memory-mutation-rollback");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let original = storage
+            .create_memory(sample_memory("用户喜欢安静的工作环境。"))
+            .expect("create original memory");
+
+        storage
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER fail_replacement_version
+                 BEFORE INSERT ON memory_versions
+                 WHEN NEW.operation = 'created'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced replacement audit failure');
+                 END;",
+            )
+            .expect("install replacement failure trigger");
+        assert!(storage
+            .supersede_memory(
+                &original.id,
+                NewMemory {
+                    content: "用户现在可以接受轻音乐。",
+                    valid_from: None,
+                    ..sample_memory("unused")
+                },
+                "用户纠正",
+            )
+            .is_err());
+        storage
+            .connection()
+            .execute_batch("DROP TRIGGER fail_replacement_version")
+            .expect("remove replacement failure trigger");
+
+        let after_failed_correction = storage
+            .get_memory(&original.id)
+            .expect("read original after correction failure")
+            .expect("original remains");
+        assert_eq!(after_failed_correction.status, "active");
+        assert!(after_failed_correction.valid_to.is_none());
+        assert_eq!(
+            storage
+                .list_memory_versions(&original.id)
+                .expect("list versions after correction failure")
+                .len(),
+            1
+        );
+        let active = storage
+            .list_active_memories(10)
+            .expect("list active after correction failure");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, original.id);
+
+        storage
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER fail_delete_version
+                 BEFORE INSERT ON memory_versions
+                 WHEN NEW.operation = 'deleted'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'forced delete audit failure');
+                 END;",
+            )
+            .expect("install delete failure trigger");
+        assert!(storage
+            .soft_delete_memory(&original.id, "用户要求删除")
+            .is_err());
+        storage
+            .connection()
+            .execute_batch("DROP TRIGGER fail_delete_version")
+            .expect("remove delete failure trigger");
+
+        let after_failed_delete = storage
+            .get_memory(&original.id)
+            .expect("read original after delete failure")
+            .expect("original remains after delete failure");
+        assert_eq!(after_failed_delete.status, "active");
+        assert!(after_failed_delete.deleted_at.is_none());
+        assert_eq!(
+            storage
+                .list_memory_versions(&original.id)
+                .expect("list versions after delete failure")
+                .len(),
+            1
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_memory_input_is_rejected_before_write() {
+        let dir = temp_data_dir("memory-validation");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+
+        assert!(storage
+            .create_memory(NewMemory {
+                memory_type: "unknown",
+                content: "有效内容",
+                subject: "主题",
+                source_event_id: None,
+                confidence: 1.1,
+                importance: 0.5,
+                sensitivity: "normal",
+                valid_from: None,
+                valid_to: None,
+            })
+            .is_err());
+        assert!(storage
+            .create_memory(NewMemory {
+                memory_type: "semantic",
+                content: "   ",
+                subject: "主题",
+                source_event_id: None,
+                confidence: 0.5,
+                importance: 0.5,
+                sensitivity: "normal",
+                valid_from: None,
+                valid_to: None,
+            })
+            .is_err());
+        assert!(storage
+            .list_active_memories(0)
+            .expect_err("zero limit rejected")
+            .contains("数量"));
+        assert!(storage
+            .list_active_memories(10)
+            .expect("list active memories")
+            .is_empty());
 
         drop(storage);
         let _ = fs::remove_dir_all(&dir);

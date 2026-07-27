@@ -1,7 +1,6 @@
 use rusqlite::{params, Connection};
 
-/// 阶段 1 骨架 schema：只建会话记录所需的表。
-/// 长期记忆相关表（memory_items 等）属于阶段 3，禁止在此提前创建。
+/// 正式 schema 迁移。每个版本必须保持可重复跳过，并在单独事务中提交。
 const MIGRATIONS: &[(i64, &str)] = &[
     (
         1,
@@ -72,6 +71,87 @@ const MIGRATIONS: &[(i64, &str)] = &[
         );
 
         CREATE INDEX idx_provider_calls_started_at ON provider_calls(started_at);
+        ",
+    ),
+    (
+        4,
+        "
+        CREATE TABLE memory_items (
+            id TEXT PRIMARY KEY
+                CHECK (length(id) BETWEEN 1 AND 64),
+            type TEXT NOT NULL
+                CHECK (type IN ('episodic', 'semantic', 'procedural', 'relationship')),
+            content TEXT NOT NULL
+                CHECK (length(trim(content)) > 0 AND length(content) <= 8000),
+            subject TEXT NOT NULL
+                CHECK (length(trim(subject)) > 0 AND length(subject) <= 256),
+            source_event_id TEXT
+                CHECK (source_event_id IS NULL OR length(source_event_id) BETWEEN 1 AND 128),
+            confidence REAL NOT NULL
+                CHECK (typeof(confidence) IN ('real', 'integer') AND confidence BETWEEN 0.0 AND 1.0),
+            importance REAL NOT NULL
+                CHECK (typeof(importance) IN ('real', 'integer') AND importance BETWEEN 0.0 AND 1.0),
+            sensitivity TEXT NOT NULL
+                CHECK (sensitivity IN ('normal', 'sensitive', 'restricted')),
+            valid_from TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                CHECK (julianday(valid_from) IS NOT NULL),
+            valid_to TEXT
+                CHECK (valid_to IS NULL OR julianday(valid_to) IS NOT NULL),
+            supersedes_id TEXT REFERENCES memory_items(id) ON DELETE RESTRICT,
+            last_recalled_at TEXT
+                CHECK (last_recalled_at IS NULL OR julianday(last_recalled_at) IS NOT NULL),
+            status TEXT NOT NULL DEFAULT 'active'
+                CHECK (status IN ('active', 'superseded', 'deleted')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            deleted_at TEXT
+                CHECK (deleted_at IS NULL OR julianday(deleted_at) IS NOT NULL),
+            CHECK (valid_to IS NULL OR julianday(valid_to) >= julianday(valid_from)),
+            CHECK (supersedes_id IS NULL OR supersedes_id <> id),
+            CHECK (
+                (status = 'deleted' AND deleted_at IS NOT NULL)
+                OR (status <> 'deleted' AND deleted_at IS NULL)
+            )
+        );
+
+        CREATE INDEX idx_memory_items_active
+            ON memory_items(status, type, subject, valid_from DESC);
+        CREATE INDEX idx_memory_items_supersedes
+            ON memory_items(supersedes_id);
+
+        CREATE TABLE memory_versions (
+            id TEXT PRIMARY KEY
+                CHECK (length(id) BETWEEN 1 AND 64),
+            memory_id TEXT NOT NULL REFERENCES memory_items(id) ON DELETE RESTRICT,
+            version INTEGER NOT NULL CHECK (version > 0),
+            operation TEXT NOT NULL
+                CHECK (operation IN ('created', 'superseded', 'deleted')),
+            type TEXT NOT NULL
+                CHECK (type IN ('episodic', 'semantic', 'procedural', 'relationship')),
+            content TEXT NOT NULL
+                CHECK (length(trim(content)) > 0 AND length(content) <= 8000),
+            subject TEXT NOT NULL
+                CHECK (length(trim(subject)) > 0 AND length(subject) <= 256),
+            source_event_id TEXT
+                CHECK (source_event_id IS NULL OR length(source_event_id) BETWEEN 1 AND 128),
+            confidence REAL NOT NULL CHECK (confidence BETWEEN 0.0 AND 1.0),
+            importance REAL NOT NULL CHECK (importance BETWEEN 0.0 AND 1.0),
+            sensitivity TEXT NOT NULL
+                CHECK (sensitivity IN ('normal', 'sensitive', 'restricted')),
+            valid_from TEXT NOT NULL CHECK (julianday(valid_from) IS NOT NULL),
+            valid_to TEXT CHECK (valid_to IS NULL OR julianday(valid_to) IS NOT NULL),
+            supersedes_id TEXT,
+            status TEXT NOT NULL
+                CHECK (status IN ('active', 'superseded', 'deleted')),
+            change_reason TEXT
+                CHECK (change_reason IS NULL OR length(trim(change_reason)) BETWEEN 1 AND 512),
+            recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            UNIQUE (memory_id, version),
+            CHECK (valid_to IS NULL OR julianday(valid_to) >= julianday(valid_from))
+        );
+
+        CREATE INDEX idx_memory_versions_memory
+            ON memory_versions(memory_id, version);
         ",
     ),
 ];
@@ -190,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn latest_schema_contains_provider_call_records() {
+    fn latest_schema_contains_provider_and_memory_records() {
         let mut connection = Connection::open_in_memory().expect("open database");
 
         let version = apply(&mut connection).expect("apply migrations");
@@ -202,9 +282,26 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("read provider_calls columns");
 
-        assert_eq!(version, 3);
+        let memory_columns = connection
+            .prepare("PRAGMA table_info(memory_items)")
+            .expect("prepare memory_items columns")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query memory_items columns")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("read memory_items columns");
+
+        assert_eq!(version, 4);
         assert!(columns.contains(&"model".to_string()));
         assert!(columns.contains(&"latency_ms".to_string()));
         assert!(columns.contains(&"failure_category".to_string()));
+        assert!(memory_columns.contains(&"supersedes_id".to_string()));
+        assert!(memory_columns.contains(&"deleted_at".to_string()));
+        assert_eq!(
+            connection
+                .query_row("SELECT COUNT(*) FROM memory_versions", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("query memory versions"),
+            0
+        );
     }
 }

@@ -10,6 +10,7 @@ type TtsSynthesis = {
 
 type TtsPlayerOptions = {
   onStateChange: (state: TtsPlaybackState) => void;
+  onSpeechLevelChange: (level: number | null) => void;
   onError: (message: string) => void;
 };
 
@@ -37,6 +38,15 @@ export class TtsPlayer {
   private activeRequestId: string | null = null;
   private audio: HTMLAudioElement | null = null;
   private objectUrl: string | null = null;
+  private audioContext: AudioContext | null = null;
+  private audioSource: MediaElementAudioSourceNode | null = null;
+  private analyser: AnalyserNode | null = null;
+  private analyserSamples: Float32Array<ArrayBuffer> | null = null;
+  private analysisFrame: number | null = null;
+  private speechEnvelope = 0;
+  private lastSpeechLevel = 0;
+  private lastSpeechLevelAt = 0;
+  private speechLevelActive = false;
   private state: TtsPlaybackState = "idle";
 
   constructor(private readonly options: TtsPlayerOptions) {}
@@ -65,8 +75,12 @@ export class TtsPlayer {
       audio.preload = "auto";
       audio.onended = () => this.complete(generation);
       audio.onerror = () => this.fail(generation, "回复语音无法解码或播放。");
+      await this.connectAudioAnalysis(audio);
       this.setState("playing");
       await audio.play();
+      if (generation === this.generation) {
+        this.startAudioAnalysis(generation);
+      }
     } catch (error) {
       if (generation === this.generation) {
         this.fail(generation, describePlaybackError(error));
@@ -118,9 +132,91 @@ export class TtsPlayer {
       this.audio.load();
       this.audio = null;
     }
+    this.releaseAudioAnalysis();
     if (this.objectUrl) {
       URL.revokeObjectURL(this.objectUrl);
       this.objectUrl = null;
+    }
+  }
+
+  private async connectAudioAnalysis(audio: HTMLAudioElement): Promise<void> {
+    if (typeof AudioContext === "undefined") {
+      return;
+    }
+
+    const context = new AudioContext();
+    const source = context.createMediaElementSource(audio);
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.35;
+    source.connect(analyser);
+    analyser.connect(context.destination);
+    this.audioContext = context;
+    this.audioSource = source;
+    this.analyser = analyser;
+    this.analyserSamples = new Float32Array(analyser.fftSize);
+    this.speechEnvelope = 0;
+    this.lastSpeechLevel = 0;
+    this.lastSpeechLevelAt = 0;
+    this.speechLevelActive = true;
+    this.options.onSpeechLevelChange(0);
+    if (context.state === "suspended") {
+      await context.resume();
+    }
+  }
+
+  private startAudioAnalysis(generation: number): void {
+    const sample = (timestamp: number) => {
+      if (
+        generation !== this.generation ||
+        !this.analyser ||
+        !this.analyserSamples
+      ) {
+        return;
+      }
+
+      this.analyser.getFloatTimeDomainData(this.analyserSamples);
+      let energy = 0;
+      for (const value of this.analyserSamples) {
+        energy += value * value;
+      }
+      const rms = Math.sqrt(energy / this.analyserSamples.length);
+      const target = Math.min(1, Math.max(0, rms - 0.018) * 6.5);
+      const smoothing = target > this.speechEnvelope ? 0.55 : 0.2;
+      this.speechEnvelope += (target - this.speechEnvelope) * smoothing;
+      const level = Math.min(1, Math.pow(this.speechEnvelope, 0.72));
+      if (
+        timestamp - this.lastSpeechLevelAt >= 33 &&
+        (Math.abs(level - this.lastSpeechLevel) >= 0.015 ||
+          timestamp - this.lastSpeechLevelAt >= 100)
+      ) {
+        this.lastSpeechLevel = level;
+        this.lastSpeechLevelAt = timestamp;
+        this.options.onSpeechLevelChange(level);
+      }
+      this.analysisFrame = window.requestAnimationFrame(sample);
+    };
+    this.analysisFrame = window.requestAnimationFrame(sample);
+  }
+
+  private releaseAudioAnalysis(): void {
+    if (this.analysisFrame !== null) {
+      window.cancelAnimationFrame(this.analysisFrame);
+      this.analysisFrame = null;
+    }
+    this.audioSource?.disconnect();
+    this.analyser?.disconnect();
+    if (this.audioContext) {
+      void this.audioContext.close().catch(() => undefined);
+    }
+    this.audioContext = null;
+    this.audioSource = null;
+    this.analyser = null;
+    this.analyserSamples = null;
+    this.speechEnvelope = 0;
+    if (this.speechLevelActive) {
+      this.speechLevelActive = false;
+      this.options.onSpeechLevelChange(null);
     }
   }
 

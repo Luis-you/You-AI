@@ -18,7 +18,7 @@ type Live2DCanvasProps = {
   onStatusChange: (status: Live2DStatus, message?: string) => void;
   cue?: AvatarCue;
   expression?: AronaExpression;
-  speechLevel?: number;
+  speechLevel?: number | null;
 };
 
 type CoreModel = {
@@ -75,17 +75,19 @@ export function Live2DCanvas({
   onStatusChange,
   cue = "idle",
   expression,
-  speechLevel = 0,
+  speechLevel = null,
 }: Live2DCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const appRef = useRef<PIXI.Application | null>(null);
   const modelRef = useRef<AronaModel | null>(null);
-  const speechLevelRef = useRef(clamp(speechLevel));
+  const speechLevelRef = useRef<number | null>(
+    speechLevel === null ? null : clamp(speechLevel),
+  );
   const cueRef = useRef<AvatarCue>(cue);
   const expressionRef = useRef<AronaExpression | undefined>(expression);
 
   useEffect(() => {
-    speechLevelRef.current = clamp(speechLevel);
+    speechLevelRef.current = speechLevel === null ? null : clamp(speechLevel);
   }, [speechLevel]);
 
   useEffect(() => {
@@ -195,6 +197,7 @@ export function Live2DCanvas({
       let nextIdleShiftAt = performance.now() + 2_000;
       let blinkStartedAt = 0;
       let nextBlinkAt = performance.now() + 1_500;
+      let displayedMouthLevel = 0;
       const activateAttention = (x: number, y: number) => {
         gazeTargetX = Math.max(-0.65, Math.min(0.65, x * 0.65));
         gazeTargetY = Math.max(-0.45, Math.min(0.45, y * 0.55));
@@ -318,12 +321,17 @@ export function Live2DCanvas({
         coreModel.addParameterValueById(aronaAvatar.parameters.angleZ, thinkingTilt);
         coreModel.addParameterValueById(aronaAvatar.parameters.bodyAngleX, thinkingBodyTurn);
         coreModel.addParameterValueById(aronaAvatar.parameters.angleY, speakingNod);
+        const mouthTarget =
+          speechLevelRef.current ??
+          (cue === "speaking" ? 0.14 + speakingMotion * 0.42 : 0);
+        const mouthSmoothing = mouthTarget > displayedMouthLevel ? 0.52 : 0.24;
+        displayedMouthLevel += (mouthTarget - displayedMouthLevel) * mouthSmoothing;
+        if (mouthTarget === 0 && displayedMouthLevel < 0.005) {
+          displayedMouthLevel = 0;
+        }
         coreModel.setParameterValueById(
           aronaAvatar.parameters.mouthOpen,
-          Math.max(
-            speechLevelRef.current,
-            cue === "speaking" ? 0.14 + speakingMotion * 0.42 : 0,
-          ),
+          displayedMouthLevel,
         );
       };
       loadedModel.internalModel.on("beforeModelUpdate", applyParameters);

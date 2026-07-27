@@ -41,6 +41,7 @@ function PetWindow() {
   const [live2dStatus, setLive2dStatus] = useState<Live2DStatus>("loading");
   const [live2dMessage, setLive2dMessage] = useState("正在连接 Live2D 渲染器…");
   const [avatarCue, setAvatarCue] = useState<AvatarCue>("idle");
+  const [speechLevel, setSpeechLevel] = useState<number | null>(null);
   const [clickThrough, setClickThrough] = useState(false);
   const [windowError, setWindowError] = useState<string | null>(null);
   const [isChangingClickThrough, setIsChangingClickThrough] = useState(false);
@@ -233,7 +234,11 @@ function PetWindow() {
         </div>
 
         <div className="avatar-canvas-wrap">
-          <Live2DCanvas onStatusChange={handleLive2dStatus} cue={avatarCue} />
+          <Live2DCanvas
+            onStatusChange={handleLive2dStatus}
+            cue={avatarCue}
+            speechLevel={speechLevel}
+          />
         </div>
 
         <ChatPanel
@@ -242,6 +247,7 @@ function PetWindow() {
           live2dMessage={live2dMessage}
           live2dStatusLabel={currentStatusLabel}
           onAvatarCueChange={setAvatarCue}
+          onSpeechLevelChange={setSpeechLevel}
         />
       </main>
 
