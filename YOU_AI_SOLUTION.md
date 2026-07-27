@@ -1,7 +1,7 @@
 # You AI 技术方案
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v1.9，阶段 0 PoC 已完成，阶段 1 桌宠骨架进行中；基础会话编排已落地。
+> 当前状态：v2.0，阶段 0 PoC、阶段 1 桌宠骨架与 P2-001 已完成；阶段 2 下一任务为 P2-002 音频设备与识别设置。
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
@@ -40,7 +40,7 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 | LLM | MiMo 模型族优先 | `mimo-v2.5` 的正式 `chat.stream` Adapter 已接入；代码能力仍须单独验证与接入 |
 | 视觉 | MiMo 模型族优先 | 当前 `mimo-v2.5` 已完成脱敏图片输入验证；真实屏幕链路仍须单独 PoC |
 | TTS | MiMo 模型族优先 | `mimo-v2.5-tts` 的 WAV、PCM16 SSE 和本地取消已验证；播放、音色政策和音频链路仍待接入 |
-| 本地 STT | Whisper.cpp `large-v3-turbo` Q5_0 | P0-006 已验证 CUDA 优先、CPU/8 线程回退；PTT 起步 |
+| 本地 STT | Whisper.cpp `large-v3-turbo` Q5_0 | P2-001 的 CUDA 优先、CPU/8 线程回退和真实麦克风 PTT 已验证 |
 | 本地 Embedding | BGE-M3 INT8 ONNX | P0-006 已完成 CPU/8 intra-op 线程基准；Worker 懒加载 |
 | 屏幕感知 | 首次启动引导选择 | 未选择时保持关闭，推荐按需模式 |
 | 音色克隆 | 首版关闭 | 权属和 Provider 保存/删除政策明确后再评估 |
@@ -148,7 +148,7 @@ flowchart TB
 
 Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。当前 `chat.stream` 采用异步 SSE Adapter，支持有界重试和 `Retry-After`；领域层按 `chat.stream`、`code.assist`、`vision.analyze`、`tts.stream`、`stt.transcribe`、`embed`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
 
-设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音和嵌入。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 与 BGE-M3 尚未接入 Worker，TTS 播放链路与代码链路也保持未接入状态。Provider Base URL、聊天/代码/视觉/TTS 路由由独立设置窗口管理；API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。非敏感设置持久化在运行时数据目录的 schema v2 `settings.json`；schema v1 的单一 `selectedModel` 自动迁移为聊天和代码路由。保存必须先成功落盘再更新内存，成功保存清除旧损坏警告；API Key 更新若随后落盘失败，必须恢复原凭据。
+设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音和嵌入。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 的 PTT Worker 已接入，BGE-M3、TTS 播放链路与代码链路仍保持未接入状态。Provider Base URL、聊天/代码/视觉/TTS 路由由独立设置窗口管理；API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。非敏感设置持久化在运行时数据目录的 schema v2 `settings.json`；schema v1 的单一 `selectedModel` 自动迁移为聊天和代码路由。保存必须先成功落盘再更新内存，成功保存清除旧损坏警告；API Key 更新若随后落盘失败，必须恢复原凭据。
 
 MiMo 文本适配器必须使用 `api-key` 请求头。`mimo-v2.5` 的响应和 SSE 事件可能同时包含 `reasoning_content` 与最终 `content`；UI、记忆、日志、诊断导出和工具输入只能使用 `content`，不得显示、持久化或转发 `reasoning_content`。流式调用需支持连接关闭式取消；输出预算必须覆盖模型的推理与最终文本，不能把“HTTP 200 但没有 content”误判为成功回复。
 
@@ -418,7 +418,7 @@ P1-006 的基础 Cue 只描述会话生命周期，不代表情绪：发出请�
 回复文本 -> 流式 TTS -> 音频缓冲 -> viseme/RMS -> Live2D 口型
 ```
 
-第一版先实现 PTT，再增加常驻唤醒。用户开始说话时立即停止播报。TTS 期间启用回声抑制或暂停唤醒判定。
+第一版先实现 PTT，再增加常驻唤醒。P2-001 的录音仅由聊天面板“按住说”主动触发，WebView 采集单声道 PCM 后立即停止音轨并把缓冲区交给独立 `local-model-worker.exe`；Worker 通过 stdin 二进制协议接收样本，直接调用 Whisper DLL，不创建 WAV 或其他原始音频临时文件。Worker 先检测 CUDA 和至少 1.5 GiB 空闲显存，实际加载 `ggml-cuda.dll` 后标记 CUDA；不可用时使用 CPU/8 线程。真实麦克风中文转写与输入框回填已验收。P2-002 再提供麦克风设备、识别语言和麦克风启用开关。用户开始说话时立即停止播报。TTS 期间启用回声抑制或暂停唤醒判定。
 
 MiMo TTS 的实际模型 ID、非流式 WAV、PCM16 流式协议与本地取消已验证；预置音色的发布授权以及参考音频的保留和删除方式仍需确认。音色克隆保持关闭，不上传任何克隆参考音频。
 
@@ -493,7 +493,7 @@ MiMo TTS 的实际模型 ID、非流式 WAV、PCM16 流式协议与本地取消�
 | 空闲 CPU | 常态低于单核 5% |
 | Live2D | 60 FPS，低功耗模式 30 FPS |
 | 记忆检索 P95 | 10 万事件下 < 250 ms |
-| PTT 到 STT 首段 | 常驻 Worker < 1.5 s 目标；当前 CUDA 独立进程对 11 秒音频完整转写为 1.49 s，尚未验证首段流式输出 |
+| PTT 到 STT 首段 | 常驻 Worker < 1.5 s 目标；P2-001 的按次 Worker 对公开 11 秒样本完整转写为 CUDA 1.11 s、CPU 7.91 s，真实麦克风中文转写已通过；尚未验证首段流式输出或常驻热启动 |
 | 对话首个文本 token | 网络正常时 < 2.5 s 目标 |
 | 原始截图持久化 | 默认 0 |
 | Worker 故障 | 不退出主 UI，不损坏数据库 |
@@ -503,7 +503,7 @@ MiMo TTS 的实际模型 ID、非流式 WAV、PCM16 流式协议与本地取消�
 
 - Whisper 固定为 `large-v3-turbo` Q5_0，默认使用已验证的 CUDA 12.4 运行时；Worker 在启动时探测 CUDA，且可用显存至少为 1.5 GiB 时才加载，否则回退 CPU/8 线程。
 - BGE-M3 固定为 INT8 ONNX，默认 CPU/8 intra-op 线程按需加载。
-- PTT 转写与向量推理由 Local Model Worker 串行调度，避免 CPU 争用；常驻策略与长会话内存仍待真实 Worker 实现后复测。
+- P2-001 的 PTT 以单次独立 Local Model Worker 执行，主 UI 只等待受限 IPC 结果；Worker 异常、协议错误或超时只返回可见错误，不退出 UI。常驻策略、向量并发调度与长会话内存仍待后续 Worker 演进后复测。
 - 本地 STT 或嵌入模型不可用时，不自动上传语音、记忆或截图到云端；分别降级为文本输入和 FTS 关键词检索。
 - 8 GB 显存不运行 MiMo-V2-Flash 本地版本；Whisper 之外不新增首版 GPU 大模型。
 
@@ -566,11 +566,11 @@ F:\you_ai\
 
 ### 阶段 1：桌宠骨架
 
-实现 Tauri Shell、Live2D、文本聊天、Provider 配置、密钥存储、基础数据库和流式回复。退出条件是设置可持久化、Provider 故障不崩溃、Live2D 连续运行 8 小时。
+实现 Tauri Shell、Live2D、文本聊天、Provider 配置、密钥存储、基础数据库和流式回复。退出条件是设置可持久化、Provider 故障不崩溃、Live2D 连续运行 8 小时。已完成：P1-007 在当前调试构建完成 8 小时、97 样本的资源采样，进程未退出且工作集/私有内存无持续增长；Provider 故障回归与配置、会话跨重启证据记录于 `PROJECT_PROGRESS.md`。
 
 ### 阶段 2：语音闭环
 
-实现 PTT、Whisper、TTS、打断、口型和音频设备设置。退出条件是不会录入自身 TTS，静音立即生效，断网时本地 STT 可用。
+实现 PTT、Whisper、TTS、打断、口型和音频设备设置。P2-001 的 PTT 与本地 Whisper 已完成；P2-002 先完成麦克风设备、识别语言和麦克风开关，再进入播放链路。退出条件是不会录入自身 TTS，静音立即生效，断网时本地 STT 可用。
 
 ### 阶段 3：记忆 v1
 

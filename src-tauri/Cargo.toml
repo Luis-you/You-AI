@@ -5,10 +5,15 @@ description = "A local-first AI desktop companion"
 authors = ["You AI contributors"]
 edition = "2021"
 autobins = false
+default-run = "you-ai"
 
 [[bin]]
 name = "you-ai"
 path = "src/main.rs"
+
+[[bin]]
+name = "local-model-worker"
+path = "src/bin/local_model_worker.rs"
 
 [[example]]
 name = "p0_008_perception_poc"

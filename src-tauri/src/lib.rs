@@ -3,6 +3,8 @@
 mod storage_poc;
 
 mod conversation;
+mod local_model;
+mod local_model_protocol;
 mod provider;
 mod settings;
 mod storage;
@@ -553,6 +555,18 @@ async fn start_chat_stream(
 }
 
 #[tauri::command]
+async fn transcribe_ptt(
+    state: State<'_, local_model::LocalModelState>,
+    input: local_model::PttTranscriptionInput,
+) -> Result<local_model::PttTranscription, String> {
+    local_model::validate_ptt_input(&input)?;
+    let _lease = state.begin_transcription()?;
+    tauri::async_runtime::spawn_blocking(move || local_model::transcribe_ptt(input))
+        .await
+        .map_err(|error| format!("本地语音 Worker 任务异常退出：{error}"))?
+}
+
+#[tauri::command]
 fn cancel_chat_stream(
     state: State<'_, ChatStreamState>,
     request_id: String,
@@ -660,6 +674,7 @@ pub fn run() {
                 .map(Arc::new),
         ))
         .manage(ChatStreamState::default())
+        .manage(local_model::LocalModelState::default())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::POSITION | StateFlags::SIZE)
@@ -708,7 +723,8 @@ pub fn run() {
             save_provider_settings,
             list_mimo_models,
             start_chat_stream,
-            cancel_chat_stream
+            cancel_chat_stream,
+            transcribe_ptt
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

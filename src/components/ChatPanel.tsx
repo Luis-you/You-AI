@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { MessageCircle, SendHorizontal, Square, X } from "lucide-react";
+import { MessageCircle, Mic, SendHorizontal, Square, X } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import type { AvatarCue } from "./Live2DCanvas";
+import { MAX_PTT_DURATION_MS, PttRecorder } from "../audio/pttRecorder";
 
 type ChatStreamDelta = {
   requestId: string;
@@ -18,6 +19,10 @@ type ChatStreamDelta = {
 
 type ChatStreamCompletion = {
   persistenceWarning?: string;
+};
+
+type PttTranscription = {
+  content: string;
 };
 
 type StoredChatMessage = {
@@ -68,8 +73,13 @@ export function ChatPanel({
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const [isHistoryLoading, setIsHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const activeRequestIdRef = useRef<string | null>(null);
+  const recorderRef = useRef<PttRecorder | null>(null);
+  const pttHeldRef = useRef(false);
+  const pttTimeoutRef = useRef<number | null>(null);
   const nativeRuntime = isTauri();
   const isStreaming = activeRequestId !== null;
   const isChatUnavailable = clickThrough || isHistoryLoading || historyError !== null;
@@ -148,6 +158,23 @@ export function ChatPanel({
       unlisten?.();
     };
   }, [nativeRuntime, onAvatarCueChange]);
+
+  useEffect(() => {
+    const stopOnBlur = () => {
+      if (pttHeldRef.current) {
+        pttHeldRef.current = false;
+        void stopPtt();
+      }
+    };
+    window.addEventListener("blur", stopOnBlur);
+    return () => {
+      window.removeEventListener("blur", stopOnBlur);
+      if (pttTimeoutRef.current !== null) {
+        window.clearTimeout(pttTimeoutRef.current);
+      }
+      recorderRef.current?.dispose();
+    };
+  }, []);
 
   useLayoutEffect(() => {
     const feed = feedRef.current;
@@ -241,6 +268,72 @@ export function ChatPanel({
     }
   };
 
+  const startPtt = async () => {
+    if (!nativeRuntime || isStreaming || voiceState !== "idle") {
+      return;
+    }
+    setVoiceError(null);
+    const recorder = recorderRef.current ?? new PttRecorder();
+    recorderRef.current = recorder;
+    try {
+      await recorder.start();
+      if (!pttHeldRef.current) {
+        await stopPtt();
+        return;
+      }
+      setVoiceState("recording");
+      pttTimeoutRef.current = window.setTimeout(() => {
+        pttHeldRef.current = false;
+        void stopPtt();
+      }, MAX_PTT_DURATION_MS);
+    } catch (error) {
+      setVoiceState("idle");
+      setVoiceError(describeFailure(error));
+    }
+  };
+
+  const stopPtt = async () => {
+    if (pttTimeoutRef.current !== null) {
+      window.clearTimeout(pttTimeoutRef.current);
+      pttTimeoutRef.current = null;
+    }
+    const recording = await recorderRef.current?.stop();
+    if (!recording) {
+      return;
+    }
+    setVoiceState("transcribing");
+    try {
+      const requestId = createRequestId();
+      const transcription = await invoke<PttTranscription>("transcribe_ptt", {
+        input: { requestId, pcm: Array.from(recording.pcm) },
+      });
+      setDraft((current) => (current ? `${current}\n${transcription.content}` : transcription.content));
+    } catch (error) {
+      setVoiceError(describeFailure(error));
+    } finally {
+      setVoiceState("idle");
+    }
+  };
+
+  const beginPtt = (button: HTMLButtonElement | null, pointerId: number) => {
+    if (voiceState !== "idle") {
+      return;
+    }
+    pttHeldRef.current = true;
+    if (button && pointerId >= 0) {
+      button.setPointerCapture(pointerId);
+    }
+    void startPtt();
+  };
+
+  const endPtt = () => {
+    if (!pttHeldRef.current) {
+      return;
+    }
+    pttHeldRef.current = false;
+    void stopPtt();
+  };
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     void send();
@@ -327,7 +420,7 @@ export function ChatPanel({
                       ? "正在恢复对话…"
                       : "和阿洛娜说点什么…"
               }
-              disabled={isChatUnavailable || isStreaming}
+              disabled={isChatUnavailable || isStreaming || voiceState === "transcribing"}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={handleKeyDown}
             />
@@ -337,13 +430,45 @@ export function ChatPanel({
                 <span>停止</span>
               </button>
             ) : (
-              <button className="chat-send" type="submit" disabled={isChatUnavailable || !draft.trim()}>
-                <SendHorizontal size={15} aria-hidden="true" />
-                <span>发送</span>
-              </button>
+              <div className="chat-actions">
+                <button
+                  className={`chat-ptt${voiceState === "recording" ? " chat-ptt--recording" : ""}`}
+                  type="button"
+                  disabled={isChatUnavailable || voiceState === "transcribing"}
+                  aria-pressed={voiceState === "recording"}
+                  onPointerDown={(event) => beginPtt(event.currentTarget, event.pointerId)}
+                  onPointerUp={endPtt}
+                  onPointerCancel={endPtt}
+                  onLostPointerCapture={endPtt}
+                  onKeyDown={(event) => {
+                    if (!event.repeat && (event.key === " " || event.key === "Enter")) {
+                      event.preventDefault();
+                      beginPtt(null, -1);
+                    }
+                  }}
+                  onKeyUp={(event) => {
+                    if (event.key === " " || event.key === "Enter") {
+                      event.preventDefault();
+                      endPtt();
+                    }
+                  }}
+                >
+                  {voiceState === "recording" ? <Square size={12} fill="currentColor" aria-hidden="true" /> : <Mic size={14} aria-hidden="true" />}
+                  <span>{voiceState === "recording" ? "松开" : voiceState === "transcribing" ? "转写中" : "按住说"}</span>
+                </button>
+                <button
+                  className="chat-send"
+                  type="submit"
+                  disabled={isChatUnavailable || voiceState !== "idle" || !draft.trim()}
+                >
+                  <SendHorizontal size={15} aria-hidden="true" />
+                  <span>发送</span>
+                </button>
+              </div>
             )}
           </form>
-          <p className="chat-hint">Enter 发送 · Shift + Enter 换行 · 完整对话会加密保存在本机</p>
+          <p className="chat-hint">按住说话仅本机转写，松开后回填 · Enter 发送 · 完整对话会加密保存在本机</p>
+          {voiceError && <p className="chat-voice-error" role="alert">{voiceError}</p>}
         </div>
       )}
     </section>

@@ -390,10 +390,60 @@ h1 {
   opacity: 0.44;
 }
 
+.chat-actions {
+  display: flex;
+  align-items: end;
+  gap: 6px;
+}
+
+.chat-ptt {
+  display: inline-flex;
+  min-width: 64px;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid #cbd7e7;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 76%);
+  color: #526986;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.chat-ptt:hover:not(:disabled),
+.chat-ptt:focus-visible {
+  border-color: #7d9dcc;
+  background: #f4f8fd;
+  outline: 2px solid rgb(125 157 204 / 18%);
+  outline-offset: 2px;
+}
+
+.chat-ptt--recording {
+  border-color: #c87572;
+  background: #fff1ef;
+  color: #a94d4a;
+  box-shadow: 0 0 0 3px rgb(196 105 100 / 14%);
+}
+
+.chat-ptt:disabled {
+  cursor: not-allowed;
+  opacity: 0.44;
+}
+
 .chat-hint {
   margin: 0 1px;
   color: #8090aa;
   font-size: 9px;
+}
+
+.chat-voice-error {
+  margin: -3px 1px 0;
+  color: #9a4d45;
+  font-size: 9px;
+  line-height: 1.45;
 }
 
 .window-error {
