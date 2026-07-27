@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { MessageCircle, Mic, SendHorizontal, Square, X } from "lucide-react";
+import { MessageCircle, Mic, SendHorizontal, Square, VolumeX, X } from "lucide-react";
 import {
   type FormEvent,
   type KeyboardEvent,
@@ -12,6 +12,7 @@ import {
 import type { AvatarCue } from "./Live2DCanvas";
 import { MAX_PTT_DURATION_MS, PttRecorder } from "../audio/pttRecorder";
 import { type AudioSettings, describeMicrophoneError } from "../audio/audioSettings";
+import { TtsPlayer, type TtsPlaybackState } from "../audio/ttsPlayer";
 
 type ChatStreamDelta = {
   requestId: string;
@@ -76,9 +77,14 @@ export function ChatPanel({
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [ttsState, setTtsState] = useState<TtsPlaybackState>("idle");
+  const [ttsError, setTtsError] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const activeRequestIdRef = useRef<string | null>(null);
+  const activeReplyTextRef = useRef("");
   const recorderRef = useRef<PttRecorder | null>(null);
+  const ttsPlayerRef = useRef<TtsPlayer | null>(null);
+  const speechGenerationRef = useRef(0);
   const pttHeldRef = useRef(false);
   const pttTimeoutRef = useRef<number | null>(null);
   const nativeRuntime = isTauri();
@@ -132,12 +138,39 @@ export function ChatPanel({
       return;
     }
 
+    const player = new TtsPlayer({
+      onStateChange: (state) => {
+        setTtsState(state);
+        if (state === "playing") {
+          onAvatarCueChange("speaking");
+        } else if (state === "idle" && activeRequestIdRef.current === null) {
+          onAvatarCueChange("idle");
+        }
+      },
+      onError: setTtsError,
+    });
+    ttsPlayerRef.current = player;
+    return () => {
+      speechGenerationRef.current += 1;
+      player.dispose();
+      if (ttsPlayerRef.current === player) {
+        ttsPlayerRef.current = null;
+      }
+    };
+  }, [nativeRuntime, onAvatarCueChange]);
+
+  useEffect(() => {
+    if (!nativeRuntime) {
+      return;
+    }
+
     let unlisten: (() => void) | undefined;
     let disposed = false;
     listen<ChatStreamDelta>("chat-stream-delta", ({ payload }) => {
       if (payload.requestId !== activeRequestIdRef.current) {
         return;
       }
+      activeReplyTextRef.current += payload.content;
       onAvatarCueChange("speaking");
       setMessages((current) =>
         current.map((message) =>
@@ -184,6 +217,27 @@ export function ChatPanel({
     }
   }, [messages, isOpen]);
 
+  const stopSpeech = () => {
+    speechGenerationRef.current += 1;
+    ttsPlayerRef.current?.stop();
+  };
+
+  const speakReply = async (text: string) => {
+    const generation = speechGenerationRef.current + 1;
+    speechGenerationRef.current = generation;
+    try {
+      const settings = await invoke<AudioSettings>("get_audio_settings");
+      if (generation !== speechGenerationRef.current || !settings.ttsEnabled) {
+        return;
+      }
+      await ttsPlayerRef.current?.speak(text);
+    } catch (error) {
+      if (generation === speechGenerationRef.current) {
+        setTtsError(describeFailure(error));
+      }
+    }
+  };
+
   const send = async () => {
     const message = draft.trim();
     if (!message || isStreaming || isChatUnavailable) {
@@ -201,8 +255,11 @@ export function ChatPanel({
       return;
     }
 
+    stopSpeech();
+    setTtsError(null);
     const requestId = createRequestId();
     setDraft("");
+    activeReplyTextRef.current = "";
     activeRequestIdRef.current = requestId;
     setActiveRequestId(requestId);
     onAvatarCueChange("thinking");
@@ -233,6 +290,10 @@ export function ChatPanel({
             content: persistenceWarning,
           },
         ]);
+      }
+      const reply = activeReplyTextRef.current.trim();
+      if (reply) {
+        void speakReply(reply);
       }
     } catch (error) {
       setMessages((current) =>
@@ -273,6 +334,8 @@ export function ChatPanel({
     if (!nativeRuntime || isStreaming || voiceState !== "idle") {
       return;
     }
+    stopSpeech();
+    setTtsError(null);
     setVoiceError(null);
     const recorder = recorderRef.current ?? new PttRecorder();
     recorderRef.current = recorder;
@@ -362,18 +425,34 @@ export function ChatPanel({
       <div className="companion-heading">
         <div>
           <span className="eyebrow">ARONA 4.6</span>
-          <h1>{isStreaming ? "我在想…" : "我在。"}</h1>
+          <h1>{ttsState === "playing" ? "我在说。" : isStreaming ? "我在想…" : "我在。"}</h1>
         </div>
-        <button
-          className="chat-toggle"
-          type="button"
-          aria-expanded={isOpen}
-          aria-label={isOpen ? "收起聊天" : "打开聊天"}
-          onClick={() => setIsOpen((current) => !current)}
-        >
-          {isOpen ? <X size={15} aria-hidden="true" /> : <MessageCircle size={15} aria-hidden="true" />}
-          <span>{isOpen ? "收起" : "聊天"}</span>
-        </button>
+        <div className="companion-heading__actions">
+          {ttsState !== "idle" && (
+            <button
+              className="chat-tts-stop"
+              type="button"
+              title="停止朗读"
+              onClick={() => {
+                stopSpeech();
+                setTtsError(null);
+              }}
+            >
+              <VolumeX size={14} aria-hidden="true" />
+              <span>停止朗读</span>
+            </button>
+          )}
+          <button
+            className="chat-toggle"
+            type="button"
+            aria-expanded={isOpen}
+            aria-label={isOpen ? "收起聊天" : "打开聊天"}
+            onClick={() => setIsOpen((current) => !current)}
+          >
+            {isOpen ? <X size={15} aria-hidden="true" /> : <MessageCircle size={15} aria-hidden="true" />}
+            <span>{isOpen ? "收起" : "聊天"}</span>
+          </button>
+        </div>
       </div>
 
       {!isOpen && (
@@ -477,6 +556,7 @@ export function ChatPanel({
           </form>
           <p className="chat-hint">按住说话仅本机转写，松开后回填 · Enter 发送 · 完整对话会加密保存在本机</p>
           {voiceError && <p className="chat-voice-error" role="alert">{voiceError}</p>}
+          {ttsError && <p className="chat-voice-error" role="alert">回复播报失败：{ttsError}</p>}
         </div>
       )}
     </section>

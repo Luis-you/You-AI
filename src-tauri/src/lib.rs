@@ -12,6 +12,7 @@ mod storage;
 use provider::chat::{
     CallRecorder, ChatRequest, ChatStreamEvent, MimoChatAdapter, StreamCancellation,
 };
+use provider::tts::{MimoTtsAdapter, TtsRequest};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{
@@ -48,6 +49,14 @@ struct ActiveChat {
     cancellation: StreamCancellation,
 }
 
+#[derive(Default)]
+struct TtsSynthesisState(Mutex<Option<ActiveTtsSynthesis>>);
+
+struct ActiveTtsSynthesis {
+    request_id: String,
+    cancellation: StreamCancellation,
+}
+
 impl ChatStreamState {
     fn begin(&self, request_id: &str) -> Result<StreamCancellation, String> {
         let mut active = self.0.lock().expect("chat stream lock");
@@ -77,6 +86,44 @@ impl ChatStreamState {
 
     fn finish(&self, request_id: &str) {
         let mut active = self.0.lock().expect("chat stream lock");
+        if active
+            .as_ref()
+            .is_some_and(|active| active.request_id == request_id)
+        {
+            *active = None;
+        }
+    }
+}
+
+impl TtsSynthesisState {
+    fn begin(&self, request_id: &str) -> Result<StreamCancellation, String> {
+        let mut active = self.0.lock().expect("TTS synthesis lock");
+        if active.is_some() {
+            return Err("阿洛娜正在准备语音，请先停止当前播报。".to_string());
+        }
+
+        let cancellation = StreamCancellation::default();
+        *active = Some(ActiveTtsSynthesis {
+            request_id: request_id.to_string(),
+            cancellation: cancellation.clone(),
+        });
+        Ok(cancellation)
+    }
+
+    fn cancel(&self, request_id: &str) -> bool {
+        let active = self.0.lock().expect("TTS synthesis lock");
+        let Some(active) = active
+            .as_ref()
+            .filter(|active| active.request_id == request_id)
+        else {
+            return false;
+        };
+        active.cancellation.cancel();
+        true
+    }
+
+    fn finish(&self, request_id: &str) {
+        let mut active = self.0.lock().expect("TTS synthesis lock");
         if active
             .as_ref()
             .is_some_and(|active| active.request_id == request_id)
@@ -179,6 +226,8 @@ struct AudioSettingsView {
     microphone_enabled: bool,
     input_device_id: Option<String>,
     recognition_language: String,
+    tts_enabled: bool,
+    tts_voice: String,
     persistence_warning: Option<String>,
 }
 
@@ -188,6 +237,23 @@ struct AudioSettingsInput {
     microphone_enabled: bool,
     input_device_id: Option<String>,
     recognition_language: String,
+    tts_enabled: bool,
+    tts_voice: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TtsSynthesisInput {
+    request_id: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TtsSynthesisOutput {
+    request_id: String,
+    audio_base64: String,
+    latency_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -441,6 +507,8 @@ fn get_audio_settings(state: State<'_, ProviderState>) -> AudioSettingsView {
         microphone_enabled: persisted.audio.microphone_enabled,
         input_device_id: persisted.audio.input_device_id.clone(),
         recognition_language: persisted.audio.recognition_language.clone(),
+        tts_enabled: persisted.audio.tts_enabled,
+        tts_voice: persisted.audio.tts_voice.clone(),
         persistence_warning: state
             .load_warning
             .lock()
@@ -457,12 +525,15 @@ fn save_audio_settings(
     let input_device_id = normalize_device_id(input.input_device_id)?;
     let recognition_language =
         settings::normalize_recognition_language(&input.recognition_language)?;
+    let tts_voice = settings::normalize_tts_voice(&input.tts_voice)?;
     let updated = {
         let persisted = state.settings.lock().expect("audio settings lock");
         let mut persisted = persisted.clone();
         persisted.audio.microphone_enabled = input.microphone_enabled;
         persisted.audio.input_device_id = input_device_id;
         persisted.audio.recognition_language = recognition_language;
+        persisted.audio.tts_enabled = input.tts_enabled;
+        persisted.audio.tts_voice = tts_voice;
         persisted
     };
     state.persist_settings(updated)?;
@@ -642,6 +713,68 @@ async fn transcribe_ptt(
 }
 
 #[tauri::command]
+async fn synthesize_tts(
+    provider_state: State<'_, ProviderState>,
+    storage_state: State<'_, StorageState>,
+    tts_state: State<'_, TtsSynthesisState>,
+    input: TtsSynthesisInput,
+) -> Result<TtsSynthesisOutput, String> {
+    let request_id = input.request_id.trim();
+    if request_id.is_empty() || request_id.len() > 128 {
+        return Err("TTS 请求标识无效，请重试。".to_string());
+    }
+
+    let (base_url, model, voice) = {
+        let persisted = provider_state.settings.lock().expect("audio settings lock");
+        if !persisted.audio.tts_enabled {
+            return Err("播放回复已关闭，请先在阿洛娜的房间中启用。".to_string());
+        }
+        let model = persisted
+            .provider
+            .tts_model
+            .clone()
+            .ok_or_else(|| "尚未选择 TTS 模型，请在设置的模型编队中保存。".to_string())?;
+        (
+            persisted.provider.base_url.clone(),
+            model,
+            persisted.audio.tts_voice.clone(),
+        )
+    };
+    let storage = match &storage_state.0 {
+        Ok(storage) => Arc::clone(storage),
+        Err(error) => return Err(format!("Provider 调用记录服务不可用：{error}")),
+    };
+    let recorder: Arc<dyn CallRecorder> = storage;
+    let adapter = MimoTtsAdapter::new(&base_url, mimo_api_key()?.0, recorder)
+        .map_err(|error| error.message)?;
+    let cancellation = tts_state.begin(request_id)?;
+    let result = adapter
+        .synthesize(TtsRequest::new(model, input.text, voice), cancellation)
+        .await;
+    tts_state.finish(request_id);
+
+    result
+        .map(|result| TtsSynthesisOutput {
+            request_id: request_id.to_string(),
+            audio_base64: result.audio_base64,
+            latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
+        })
+        .map_err(|error| error.message)
+}
+
+#[tauri::command]
+fn cancel_tts_synthesis(
+    state: State<'_, TtsSynthesisState>,
+    request_id: String,
+) -> Result<bool, String> {
+    let request_id = request_id.trim();
+    if request_id.is_empty() {
+        return Err("TTS 请求标识无效。".to_string());
+    }
+    Ok(state.cancel(request_id))
+}
+
+#[tauri::command]
 fn cancel_chat_stream(
     state: State<'_, ChatStreamState>,
     request_id: String,
@@ -749,6 +882,7 @@ pub fn run() {
                 .map(Arc::new),
         ))
         .manage(ChatStreamState::default())
+        .manage(TtsSynthesisState::default())
         .manage(local_model::LocalModelState::default())
         .plugin(
             tauri_plugin_window_state::Builder::default()
@@ -801,7 +935,9 @@ pub fn run() {
             list_mimo_models,
             start_chat_stream,
             cancel_chat_stream,
-            transcribe_ptt
+            transcribe_ptt,
+            synthesize_tts,
+            cancel_tts_synthesis
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -823,6 +959,21 @@ mod tests {
     #[test]
     fn chat_stream_state_allows_only_one_active_request_and_cancels_by_id() {
         let state = ChatStreamState::default();
+        let cancellation = state.begin("first").expect("begin first request");
+
+        assert!(state.begin("second").is_err());
+        assert!(!state.cancel("second"));
+        assert!(!cancellation.is_cancelled());
+        assert!(state.cancel("first"));
+        assert!(cancellation.is_cancelled());
+
+        state.finish("first");
+        assert!(state.begin("second").is_ok());
+    }
+
+    #[test]
+    fn tts_state_allows_only_one_active_request_and_cancels_by_id() {
+        let state = TtsSynthesisState::default();
         let cancellation = state.begin("first").expect("begin first request");
 
         assert!(state.begin("second").is_err());

@@ -3,9 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "settings.json";
-const CURRENT_SCHEMA_VERSION: u32 = 3;
+const CURRENT_SCHEMA_VERSION: u32 = 4;
 const DEFAULT_VISION_MODEL: &str = "mimo-v2.5";
 const DEFAULT_TTS_MODEL: &str = "mimo-v2.5-tts";
+pub(crate) const DEFAULT_TTS_VOICE: &str = "冰糖";
 pub(crate) const DEFAULT_RECOGNITION_LANGUAGE: &str = "zh";
 
 /// 持久化的非敏感设置。API Key 绝不进入此文件——它只存 Windows 凭据管理器。
@@ -35,6 +36,8 @@ pub(crate) struct AudioSettings {
     pub(crate) microphone_enabled: bool,
     pub(crate) input_device_id: Option<String>,
     pub(crate) recognition_language: String,
+    pub(crate) tts_enabled: bool,
+    pub(crate) tts_voice: String,
 }
 
 impl Default for PersistedSettings {
@@ -65,6 +68,8 @@ impl Default for AudioSettings {
             microphone_enabled: true,
             input_device_id: None,
             recognition_language: DEFAULT_RECOGNITION_LANGUAGE.to_string(),
+            tts_enabled: false,
+            tts_voice: DEFAULT_TTS_VOICE.to_string(),
         }
     }
 }
@@ -74,6 +79,13 @@ pub(crate) fn normalize_recognition_language(language: &str) -> Result<String, S
         "zh" => Ok("zh".to_string()),
         "auto" => Ok("auto".to_string()),
         _ => Err("识别语言只能是中文或自动识别。".to_string()),
+    }
+}
+
+pub(crate) fn normalize_tts_voice(voice: &str) -> Result<String, String> {
+    match voice.trim() {
+        DEFAULT_TTS_VOICE => Ok(DEFAULT_TTS_VOICE.to_string()),
+        _ => Err("当前只支持已验证的预置音色“冰糖”。".to_string()),
     }
 }
 
@@ -117,17 +129,25 @@ fn upgrade(mut settings: PersistedSettings) -> (PersistedSettings, Option<String
     if settings.schema_version < 2 && settings.provider.code_model.is_none() {
         settings.provider.code_model = settings.provider.chat_model.clone();
     }
-    let warning = match normalize_recognition_language(&settings.audio.recognition_language) {
+    let mut warnings = Vec::new();
+    match normalize_recognition_language(&settings.audio.recognition_language) {
         Ok(language) => {
             settings.audio.recognition_language = language;
-            None
         }
         Err(_) => {
             settings.audio.recognition_language = DEFAULT_RECOGNITION_LANGUAGE.to_string();
-            Some("识别语言设置无效，已恢复为中文。".to_string())
+            warnings.push("识别语言设置无效，已恢复为中文。");
         }
-    };
+    }
+    match normalize_tts_voice(&settings.audio.tts_voice) {
+        Ok(voice) => settings.audio.tts_voice = voice,
+        Err(_) => {
+            settings.audio.tts_voice = DEFAULT_TTS_VOICE.to_string();
+            warnings.push("播报音色设置无效，已恢复为冰糖。");
+        }
+    }
     settings.schema_version = CURRENT_SCHEMA_VERSION;
+    let warning = (!warnings.is_empty()).then(|| warnings.join(" "));
     (settings, warning)
 }
 
@@ -192,6 +212,7 @@ mod tests {
         settings.provider.code_model = Some("mimo-v2.5-pro".to_string());
         settings.audio.input_device_id = Some("microphone-1".to_string());
         settings.audio.recognition_language = "auto".to_string();
+        settings.audio.tts_enabled = true;
 
         save(&dir, &settings).expect("save settings");
         let (loaded, warning) = load(&dir);
@@ -323,5 +344,35 @@ mod tests {
         assert!(warning.is_some());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_three_audio_settings_migrate_to_safe_tts_defaults() {
+        let dir = temp_dir("schema-three-audio");
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"schemaVersion":3,"audio":{"microphoneEnabled":false,"inputDeviceId":"mic","recognitionLanguage":"auto"}}"#,
+        )
+        .expect("write schema three settings");
+
+        let (settings, warning) = load(&dir);
+        assert!(warning.is_none());
+        assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(!settings.audio.microphone_enabled);
+        assert_eq!(settings.audio.input_device_id.as_deref(), Some("mic"));
+        assert_eq!(settings.audio.recognition_language, "auto");
+        assert!(!settings.audio.tts_enabled);
+        assert_eq!(settings.audio.tts_voice, DEFAULT_TTS_VOICE);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tts_voice_accepts_only_the_verified_preset() {
+        assert_eq!(
+            normalize_tts_voice(" 冰糖 ").expect("verified preset"),
+            DEFAULT_TTS_VOICE
+        );
+        assert!(normalize_tts_voice("voice-clone").is_err());
     }
 }

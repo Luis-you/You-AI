@@ -196,10 +196,12 @@ export function SettingsWindow() {
           microphoneEnabled: audioSettings.microphoneEnabled,
           inputDeviceId: audioSettings.inputDeviceId,
           recognitionLanguage: audioSettings.recognitionLanguage,
+          ttsEnabled: audioSettings.ttsEnabled,
+          ttsVoice: audioSettings.ttsVoice,
         },
       });
       setAudioSettings(saved);
-      setAudioMessage("声音设置已保存；下一次按住说话会立即使用。");
+      setAudioMessage("声音设置已保存；下一次按住说话或收到回复时立即生效。");
     } catch (error) {
       setAudioMessage(error instanceof Error ? error.message : String(error));
     } finally {
@@ -216,7 +218,12 @@ export function SettingsWindow() {
     { name: "文本对话", model: provider.chatModel ?? "尚未选择", ...routeState(provider.chatModel) },
     { name: "代码辅助", model: provider.codeModel ?? "尚未选择", ...routeState(provider.codeModel) },
     { name: "视觉理解", model: provider.visionModel ?? "尚未选择", state: "图片输入已验证", tone: "ready" },
-    { name: "语音合成", model: provider.ttsModel ?? "尚未选择", state: "音频协议已验证", tone: "ready" },
+    {
+      name: "语音合成",
+      model: provider.ttsModel ?? "尚未选择",
+      state: audioSettings.ttsEnabled ? "回复播报已开启" : "可用，当前关闭",
+      tone: "ready",
+    },
     { name: "语音识别", model: "Whisper.cpp（本地）", state: "PTT 已验证", tone: "ready" },
     { name: "长期记忆", model: "BGE-M3 + SQLite", state: "未接入", tone: "idle" },
   ];
@@ -393,8 +400,8 @@ export function SettingsWindow() {
           <>
             <header className="room-heading room-heading--compact">
               <span className="room-heading__eyebrow">声音</span>
-              <h1>只在你按住说话时聆听。</h1>
-              <p>语音会留在本机内存并交给 Whisper 转写；不会常驻监听，也不会上传录音。</p>
+              <h1>听懂你，也让回复拥有声音。</h1>
+              <p>录音只在按住说话时留在本机内存；回复播报由你主动开启，合成音频不会写入文件。</p>
             </header>
             <section className="preference-card">
               <div>
@@ -410,6 +417,26 @@ export function SettingsWindow() {
                   setAudioSettings((current) => ({
                     ...current,
                     microphoneEnabled: !current.microphoneEnabled,
+                  }))
+                }
+              >
+                <span />
+              </button>
+            </section>
+            <section className="preference-card preference-card--spaced">
+              <div>
+                <strong>播放回复</strong>
+                <p>开启后使用 MiMo 预置音色“冰糖”朗读完整回复；发送新消息或按住说话会立即停止。</p>
+              </div>
+              <button
+                className={`room-switch${audioSettings.ttsEnabled ? " room-switch--on" : ""}`}
+                type="button"
+                role="switch"
+                aria-checked={audioSettings.ttsEnabled}
+                onClick={() =>
+                  setAudioSettings((current) => ({
+                    ...current,
+                    ttsEnabled: !current.ttsEnabled,
                   }))
                 }
               >
@@ -475,7 +502,7 @@ export function SettingsWindow() {
                 </button>
               </div>
               <p className="voice-settings-note" aria-live="polite">{audioMessage}</p>
-              <p className="voice-settings-footnote">首次授权前，系统可能不会显示设备名称；可先完成一次按住说话，再回来刷新设备。</p>
+              <p className="voice-settings-footnote">首次授权前，系统可能不会显示设备名称；可先完成一次按住说话，再回来刷新设备。当前回复播报固定使用已验证的预置音色“冰糖”。</p>
             </section>
           </>
         )}

@@ -211,6 +211,13 @@ button {
   align-items: center;
 }
 
+.companion-heading__actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
 .eyebrow {
   color: #9c3f38;
   font-size: 9px;
@@ -224,7 +231,8 @@ h1 {
 }
 
 .chat-toggle,
-.chat-send {
+.chat-send,
+.chat-tts-stop {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -234,6 +242,23 @@ h1 {
   font: inherit;
   font-size: 10px;
   font-weight: 700;
+}
+
+.chat-tts-stop {
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid #dcb8b2;
+  border-radius: 6px;
+  background: rgb(255 247 245 / 88%);
+  color: #92534d;
+}
+
+.chat-tts-stop:hover,
+.chat-tts-stop:focus-visible {
+  border-color: #c88980;
+  background: #fff0ed;
+  outline: 2px solid rgb(173 97 88 / 20%);
+  outline-offset: 2px;
 }
 
 .chat-toggle {
@@ -1296,6 +1321,7 @@ h1 {
 .preference-card { max-width: 690px; justify-content: space-between; }
 .preference-card strong { font-size: 14px; }
 .preference-card p { max-width: 480px; margin: 5px 0 0; color: var(--room-muted); font-size: 12px; line-height: 1.7; }
+.preference-card--spaced { margin-top: 12px; }
 
 .room-switch {
   position: relative;

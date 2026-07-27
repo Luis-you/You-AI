@@ -2,6 +2,8 @@ export type AudioSettings = {
   microphoneEnabled: boolean;
   inputDeviceId: string | null;
   recognitionLanguage: "zh" | "auto";
+  ttsEnabled: boolean;
+  ttsVoice: "冰糖";
   persistenceWarning: string | null;
 };
 
@@ -14,6 +16,8 @@ export const defaultAudioSettings: AudioSettings = {
   microphoneEnabled: true,
   inputDeviceId: null,
   recognitionLanguage: "zh",
+  ttsEnabled: false,
+  ttsVoice: "冰糖",
   persistenceWarning: null,
 };
 
