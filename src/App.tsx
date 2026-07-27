@@ -19,6 +19,7 @@ import {
   type Live2DStatus,
 } from "./components/Live2DCanvas";
 import { SettingsWindow } from "./components/SettingsWindow";
+import type { AronaExpression } from "./live2d/aronaManifest";
 import {
   loadPerceptionSettings,
   loadPerceptionRuntime,
@@ -64,6 +65,7 @@ function DetailedChatWindow() {
 function PetWindow() {
   const [live2dStatus, setLive2dStatus] = useState<Live2DStatus>("loading");
   const [avatarCue, setAvatarCue] = useState<AvatarCue>("idle");
+  const [emotionExpression, setEmotionExpression] = useState<AronaExpression>("neutral");
   const [speechLevel, setSpeechLevel] = useState<number | null>(null);
   const [clickThrough, setClickThrough] = useState(false);
   const [windowError, setWindowError] = useState<string | null>(null);
@@ -88,6 +90,14 @@ function PetWindow() {
   const perceptionStatusLabel = (() => {
     if (perceptionRuntime.status === "disabled") return "当前关闭";
     if (perceptionRuntime.status === "idle") return "按需 · 未观察";
+    if (perceptionRuntime.status === "assist_observation") return "辅助 · 本地检查中";
+    if (perceptionRuntime.status === "assist_understanding") return "辅助 · 正在理解变化";
+    if (perceptionRuntime.status === "assist_idle") {
+      if (perceptionRuntime.understanding) {
+        return `辅助 · 上次理解 ${(perceptionRuntime.understanding.latencyMs / 1000).toFixed(1)} 秒`;
+      }
+      return perceptionRuntime.snapshot ? "辅助 · 等待明显变化" : "辅助 · 等待首次检查";
+    }
     if (perceptionRuntime.status === "visual_understanding") return "视觉模型正在理解";
     if (!perceptionRuntime.snapshot) return "正在本地捕获";
     if (perceptionRuntime.understanding) {
@@ -140,6 +150,27 @@ function PetWindow() {
     return () => {
       disposed = true;
       unlisten?.();
+    };
+  }, [nativeRuntime]);
+
+  useEffect(() => {
+    if (!nativeRuntime) return;
+
+    let disposed = false;
+    const refreshEmotionPresentation = () => {
+      void invoke<{ expression: AronaExpression }>("get_emotion_presentation")
+        .then((presentation) => {
+          if (!disposed) setEmotionExpression(presentation.expression);
+        })
+        .catch(() => {
+          // 情绪呈现不可用时保持 neutral，不能影响聊天或 Live2D 主渲染。
+        });
+    };
+    refreshEmotionPresentation();
+    const timer = window.setInterval(refreshEmotionPresentation, 1_000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
     };
   }, [nativeRuntime]);
 
@@ -301,6 +332,8 @@ function PetWindow() {
 
   const perceptionActive = perceptionRuntime.status === "local_observation"
     || perceptionRuntime.status === "visual_understanding";
+  const perceptionAssistBusy = perceptionRuntime.status === "assist_observation"
+    || perceptionRuntime.status === "assist_understanding";
 
   return (
     <div className="app-shell">
@@ -378,7 +411,7 @@ function PetWindow() {
         <button
           className={`perception-trigger perception-trigger--${perceptionRuntime.status}`}
           type="button"
-          disabled={!nativeRuntime || isChangingPerception}
+          disabled={!nativeRuntime || isChangingPerception || perceptionAssistBusy}
           aria-pressed={perceptionActive}
           title={perceptionRuntime.understanding?.content ?? perceptionRuntime.visionError ?? undefined}
           onClick={() => void togglePerceptionSession()}
@@ -394,6 +427,7 @@ function PetWindow() {
           <Live2DCanvas
             onStatusChange={setLive2dStatus}
             cue={avatarCue}
+            expression={emotionExpression}
             speechLevel={speechLevel}
           />
         </div>
@@ -416,11 +450,15 @@ function PetWindow() {
           <section className="perception-onboarding" role="dialog" aria-modal="true" aria-labelledby="perception-onboarding-title">
             <span className="perception-onboarding__eyebrow">初次见面 · 隐私选择</span>
             <h2 id="perception-onboarding-title">要让阿洛娜看见你的屏幕吗？</h2>
-            <p>按需观察只在你主动点击后捕获一个窗口；原图不落盘，通过本地安全检查后才会发送给已配置的视觉模型。</p>
+            <p>你可以只在需要时主动观察，也可以开启低频辅助；原图不落盘，通过本地安全检查后才会发送给视觉模型。</p>
             <div className="perception-onboarding__choices">
               <button type="button" disabled={isSavingPerceptionChoice} onClick={() => void completePerceptionOnboarding("on_demand")}>
                 <Eye size={17} aria-hidden="true" />
                 <span><strong>需要时再看</strong><small>以后由你主动发起观察</small></span>
+              </button>
+              <button type="button" disabled={isSavingPerceptionChoice} onClick={() => void completePerceptionOnboarding("assist")}>
+                <Eye size={17} aria-hidden="true" />
+                <span><strong>开启低频辅助</strong><small>本地检测明显变化后，限频发送离散单帧</small></span>
               </button>
               <button type="button" disabled={isSavingPerceptionChoice} onClick={() => void completePerceptionOnboarding("off")}>
                 <ShieldCheck size={17} aria-hidden="true" />

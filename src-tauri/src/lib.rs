@@ -5,6 +5,8 @@ mod storage_poc;
 mod conversation;
 #[allow(dead_code)]
 mod embeddings;
+#[allow(dead_code)]
+mod emotion;
 mod local_model;
 mod local_model_protocol;
 mod memory_candidates;
@@ -25,9 +27,10 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::{
+    collections::VecDeque,
     fs,
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{
     menu::{Menu, MenuItem},
@@ -44,6 +47,11 @@ const MIMO_CREDENTIAL_SERVICE: &str = "You AI";
 const MIMO_CREDENTIAL_ACCOUNT: &str = "MiMo API Key";
 const MIMO_API_KEY_ENV: &str = "YOU_AI_MIMO_API_KEY";
 const MAX_CHAT_MESSAGE_CHARS: usize = 16_000;
+const ASSIST_CAPTURE_INTERVAL: Duration = Duration::from_secs(30);
+const ASSIST_PROVIDER_MIN_INTERVAL_MS: u64 = 60_000;
+const ASSIST_PROVIDER_WINDOW_MS: u64 = 60 * 60 * 1_000;
+const ASSIST_PROVIDER_MAX_CALLS_PER_HOUR: usize = 10;
+const ASSIST_FINGERPRINT_CHANGE_THRESHOLD: u32 = 8;
 
 fn unix_time_ms() -> u64 {
     SystemTime::now()
@@ -63,6 +71,7 @@ struct PerceptionRuntimeState(Mutex<PerceptionRuntimeData>);
 struct PerceptionRuntimeData {
     session_id: u64,
     phase: PerceptionRuntimePhase,
+    source: Option<PerceptionSessionSource>,
     snapshot: Option<perception::ObservationSnapshot>,
     understanding: Option<VisionUnderstandingView>,
     vision_error: Option<String>,
@@ -75,6 +84,25 @@ enum PerceptionRuntimePhase {
     Idle,
     LocalObservation,
     VisualUnderstanding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PerceptionSessionSource {
+    Manual,
+    Assist,
+}
+
+#[derive(Default)]
+struct PerceptionAssistState(Mutex<PerceptionAssistData>);
+
+#[derive(Default)]
+struct PerceptionAssistData {
+    generation: u64,
+    in_progress: bool,
+    baseline: Option<perception::ObservationSignature>,
+    pending_change: bool,
+    provider_call_times_ms: VecDeque<u64>,
+    last_provider_call_ms: Option<u64>,
 }
 
 #[derive(Default)]
@@ -286,14 +314,92 @@ impl ClickThroughState {
     }
 }
 
+impl PerceptionAssistState {
+    fn reset(&self) {
+        let mut assist = self.0.lock().expect("perception assist lock");
+        assist.generation = assist.generation.wrapping_add(1);
+        assist.in_progress = false;
+        assist.baseline = None;
+        assist.pending_change = false;
+    }
+
+    fn begin_sample(&self) -> Option<u64> {
+        let mut assist = self.0.lock().expect("perception assist lock");
+        if assist.in_progress {
+            return None;
+        }
+        assist.in_progress = true;
+        Some(assist.generation)
+    }
+
+    fn is_active(&self, generation: u64) -> bool {
+        let assist = self.0.lock().expect("perception assist lock");
+        assist.in_progress && assist.generation == generation
+    }
+
+    fn record_sample(
+        &self,
+        generation: u64,
+        signature: perception::ObservationSignature,
+    ) -> Option<bool> {
+        let mut assist = self.0.lock().expect("perception assist lock");
+        if !assist.in_progress || assist.generation != generation {
+            return None;
+        }
+        let changed = assist.baseline.is_some_and(|baseline| {
+            baseline.window_id != signature.window_id
+                || baseline.fingerprint.hamming_distance(signature.fingerprint)
+                    >= ASSIST_FINGERPRINT_CHANGE_THRESHOLD
+        });
+        assist.baseline = Some(signature);
+        assist.pending_change |= changed;
+        Some(assist.pending_change)
+    }
+
+    fn reserve_provider_call(&self, generation: u64, now_ms: u64) -> bool {
+        let mut assist = self.0.lock().expect("perception assist lock");
+        if !assist.in_progress || assist.generation != generation || !assist.pending_change {
+            return false;
+        }
+        while assist
+            .provider_call_times_ms
+            .front()
+            .is_some_and(|time| now_ms.saturating_sub(*time) >= ASSIST_PROVIDER_WINDOW_MS)
+        {
+            assist.provider_call_times_ms.pop_front();
+        }
+        let interval_elapsed = assist
+            .last_provider_call_ms
+            .is_none_or(|last| now_ms.saturating_sub(last) >= ASSIST_PROVIDER_MIN_INTERVAL_MS);
+        if !interval_elapsed
+            || assist.provider_call_times_ms.len() >= ASSIST_PROVIDER_MAX_CALLS_PER_HOUR
+        {
+            return false;
+        }
+
+        assist.pending_change = false;
+        assist.last_provider_call_ms = Some(now_ms);
+        assist.provider_call_times_ms.push_back(now_ms);
+        true
+    }
+
+    fn finish_sample(&self, generation: u64) {
+        let mut assist = self.0.lock().expect("perception assist lock");
+        if assist.generation == generation {
+            assist.in_progress = false;
+        }
+    }
+}
+
 impl PerceptionRuntimeState {
-    fn begin(&self) -> Result<u64, String> {
+    fn begin(&self, source: PerceptionSessionSource) -> Result<u64, String> {
         let mut runtime = self.0.lock().expect("perception runtime lock");
         if runtime.phase != PerceptionRuntimePhase::Idle {
             return Err("本地观察会话已经开始。".to_string());
         }
         runtime.session_id = runtime.session_id.wrapping_add(1).max(1);
         runtime.phase = PerceptionRuntimePhase::LocalObservation;
+        runtime.source = Some(source);
         runtime.snapshot = None;
         runtime.understanding = None;
         runtime.vision_error = None;
@@ -351,12 +457,42 @@ impl PerceptionRuntimeState {
         true
     }
 
+    fn finish_assist(&self, session_id: u64) -> bool {
+        let mut runtime = self.0.lock().expect("perception runtime lock");
+        if runtime.session_id != session_id
+            || runtime.source != Some(PerceptionSessionSource::Assist)
+        {
+            return false;
+        }
+        runtime.phase = PerceptionRuntimePhase::Idle;
+        runtime.source = None;
+        runtime.cancellation = None;
+        true
+    }
+
+    fn stop_session(&self, session_id: u64) {
+        let mut runtime = self.0.lock().expect("perception runtime lock");
+        if runtime.session_id != session_id {
+            return;
+        }
+        if let Some(cancellation) = runtime.cancellation.take() {
+            cancellation.cancel();
+        }
+        runtime.phase = PerceptionRuntimePhase::Idle;
+        runtime.source = None;
+        runtime.snapshot = None;
+        runtime.understanding = None;
+        runtime.vision_error = None;
+    }
+
     fn stop(&self) {
         let mut runtime = self.0.lock().expect("perception runtime lock");
         if let Some(cancellation) = runtime.cancellation.take() {
             cancellation.cancel();
         }
+        runtime.session_id = runtime.session_id.wrapping_add(1);
         runtime.phase = PerceptionRuntimePhase::Idle;
+        runtime.source = None;
         runtime.snapshot = None;
         runtime.understanding = None;
         runtime.vision_error = None;
@@ -380,6 +516,7 @@ impl PerceptionRuntimeState {
         &self,
     ) -> (
         PerceptionRuntimePhase,
+        Option<PerceptionSessionSource>,
         Option<perception::ObservationSnapshot>,
         Option<VisionUnderstandingView>,
         Option<String>,
@@ -387,6 +524,7 @@ impl PerceptionRuntimeState {
         let runtime = self.0.lock().expect("perception runtime lock");
         (
             runtime.phase,
+            runtime.source,
             runtime.snapshot.clone(),
             runtime.understanding.clone(),
             runtime.vision_error.clone(),
@@ -481,8 +619,11 @@ struct PerceptionSettingsInput {
 enum PerceptionRuntimeStatus {
     Disabled,
     Idle,
+    AssistIdle,
     LocalObservation,
     VisualUnderstanding,
+    AssistObservation,
+    AssistUnderstanding,
 }
 
 #[derive(Clone, Serialize)]
@@ -724,6 +865,13 @@ fn get_core_status() -> CoreStatus {
         version: env!("CARGO_PKG_VERSION"),
         state: "ready",
     }
+}
+
+#[tauri::command]
+fn get_emotion_presentation(
+    state: State<'_, emotion::EmotionRuntime>,
+) -> emotion::EmotionPresentation {
+    state.presentation(Duration::from_millis(unix_time_ms()))
 }
 
 #[tauri::command]
@@ -1301,6 +1449,7 @@ fn save_perception_settings(
     app: tauri::AppHandle,
     state: State<'_, ProviderState>,
     runtime: State<'_, PerceptionRuntimeState>,
+    assist: State<'_, PerceptionAssistState>,
     input: PerceptionSettingsInput,
 ) -> Result<PerceptionSettingsView, String> {
     let updated = {
@@ -1311,8 +1460,12 @@ fn save_perception_settings(
         persisted
     };
     state.persist_settings(updated)?;
-    if input.mode == settings::PerceptionMode::Off {
+    assist.reset();
+    if input.mode != settings::PerceptionMode::Assist {
         runtime.stop();
+    } else {
+        runtime.stop();
+        spawn_assist_sample(app.clone());
     }
     let view = get_perception_settings(state);
     let _ = app.emit("perception-settings-changed", view.mode);
@@ -1326,6 +1479,7 @@ fn save_perception_settings(
 fn perception_runtime_view(
     mode: settings::PerceptionMode,
     phase: PerceptionRuntimePhase,
+    source: Option<PerceptionSessionSource>,
     snapshot: Option<perception::ObservationSnapshot>,
     understanding: Option<VisionUnderstandingView>,
     vision_error: Option<String>,
@@ -1335,16 +1489,31 @@ fn perception_runtime_view(
         (settings::PerceptionMode::OnDemand, PerceptionRuntimePhase::Idle) => {
             PerceptionRuntimeStatus::Idle
         }
-        (settings::PerceptionMode::OnDemand, PerceptionRuntimePhase::LocalObservation) => {
-            PerceptionRuntimeStatus::LocalObservation
+        (settings::PerceptionMode::Assist, PerceptionRuntimePhase::Idle) => {
+            PerceptionRuntimeStatus::AssistIdle
         }
-        (settings::PerceptionMode::OnDemand, PerceptionRuntimePhase::VisualUnderstanding) => {
+        (_, PerceptionRuntimePhase::LocalObservation)
+            if source == Some(PerceptionSessionSource::Assist) =>
+        {
+            PerceptionRuntimeStatus::AssistObservation
+        }
+        (_, PerceptionRuntimePhase::VisualUnderstanding)
+            if source == Some(PerceptionSessionSource::Assist) =>
+        {
+            PerceptionRuntimeStatus::AssistUnderstanding
+        }
+        (_, PerceptionRuntimePhase::LocalObservation) => PerceptionRuntimeStatus::LocalObservation,
+        (_, PerceptionRuntimePhase::VisualUnderstanding) => {
             PerceptionRuntimeStatus::VisualUnderstanding
         }
     };
     let session_visible = matches!(
         status,
-        PerceptionRuntimeStatus::LocalObservation | PerceptionRuntimeStatus::VisualUnderstanding
+        PerceptionRuntimeStatus::AssistIdle
+            | PerceptionRuntimeStatus::LocalObservation
+            | PerceptionRuntimeStatus::VisualUnderstanding
+            | PerceptionRuntimeStatus::AssistObservation
+            | PerceptionRuntimeStatus::AssistUnderstanding
     );
     PerceptionRuntimeView {
         snapshot: session_visible.then_some(snapshot).flatten(),
@@ -1358,14 +1527,13 @@ fn current_perception_view(
     mode: settings::PerceptionMode,
     runtime: &PerceptionRuntimeState,
 ) -> PerceptionRuntimeView {
-    let (phase, snapshot, understanding, vision_error) = runtime.view_data();
-    perception_runtime_view(mode, phase, snapshot, understanding, vision_error)
+    let (phase, source, snapshot, understanding, vision_error) = runtime.view_data();
+    perception_runtime_view(mode, phase, source, snapshot, understanding, vision_error)
 }
 
-#[tauri::command]
-fn get_perception_runtime(
-    settings_state: State<'_, ProviderState>,
-    runtime: State<'_, PerceptionRuntimeState>,
+fn current_perception_view_for_state(
+    settings_state: &ProviderState,
+    runtime: &PerceptionRuntimeState,
 ) -> PerceptionRuntimeView {
     let mode = settings_state
         .settings
@@ -1373,7 +1541,40 @@ fn get_perception_runtime(
         .expect("perception settings lock")
         .perception
         .mode;
-    current_perception_view(mode, &runtime)
+    current_perception_view(mode, runtime)
+}
+
+fn emit_perception_runtime(
+    app: &tauri::AppHandle,
+    settings_state: &ProviderState,
+    runtime: &PerceptionRuntimeState,
+) -> PerceptionRuntimeView {
+    let view = current_perception_view_for_state(settings_state, runtime);
+    let _ = app.emit("perception-runtime-changed", view.clone());
+    view
+}
+
+#[tauri::command]
+fn get_perception_runtime(
+    settings_state: State<'_, ProviderState>,
+    runtime: State<'_, PerceptionRuntimeState>,
+) -> PerceptionRuntimeView {
+    current_perception_view_for_state(&settings_state, &runtime)
+}
+
+#[derive(Clone, Copy)]
+enum PerceptionInvocation {
+    Manual,
+    Assist(u64),
+}
+
+impl PerceptionInvocation {
+    fn source(self) -> PerceptionSessionSource {
+        match self {
+            Self::Manual => PerceptionSessionSource::Manual,
+            Self::Assist(_) => PerceptionSessionSource::Assist,
+        }
+    }
 }
 
 #[tauri::command]
@@ -1382,6 +1583,26 @@ async fn start_perception_session(
     settings_state: State<'_, ProviderState>,
     storage_state: State<'_, StorageState>,
     runtime: State<'_, PerceptionRuntimeState>,
+    assist: State<'_, PerceptionAssistState>,
+) -> Result<PerceptionRuntimeView, String> {
+    run_perception_session(
+        &app,
+        &settings_state,
+        &storage_state,
+        &runtime,
+        &assist,
+        PerceptionInvocation::Manual,
+    )
+    .await
+}
+
+async fn run_perception_session(
+    app: &tauri::AppHandle,
+    settings_state: &ProviderState,
+    storage_state: &StorageState,
+    runtime: &PerceptionRuntimeState,
+    assist: &PerceptionAssistState,
+    invocation: PerceptionInvocation,
 ) -> Result<PerceptionRuntimeView, String> {
     let (mode, vision_route) = {
         let settings = settings_state
@@ -1393,8 +1614,16 @@ async fn start_perception_session(
             settings.model_routes.vision.clone(),
         )
     };
-    if mode == settings::PerceptionMode::Off {
-        return Err("屏幕感知已关闭，请先在设置中选择“按需”。".to_string());
+    match invocation {
+        PerceptionInvocation::Manual if mode == settings::PerceptionMode::Off => {
+            return Err("屏幕感知已关闭，请先在设置中选择“按需”或“低频辅助”。".to_string());
+        }
+        PerceptionInvocation::Assist(generation)
+            if mode != settings::PerceptionMode::Assist || !assist.is_active(generation) =>
+        {
+            return Ok(current_perception_view_for_state(settings_state, runtime));
+        }
+        _ => {}
     }
 
     let vision_config = (|| -> Result<VisionExecutionConfig, String> {
@@ -1417,7 +1646,7 @@ async fn start_perception_session(
     })()
     .ok();
 
-    let session_id = runtime.begin()?;
+    let session_id = runtime.begin(invocation.source())?;
     let pending = current_perception_view(mode, &runtime);
     let _ = app.emit("perception-runtime-changed", pending);
 
@@ -1429,38 +1658,64 @@ async fn start_perception_session(
     {
         Ok(capture) => capture,
         Err(error) => {
-            runtime.stop();
-            let view = current_perception_view(mode, &runtime);
-            let _ = app.emit("perception-runtime-changed", view);
+            runtime.stop_session(session_id);
+            emit_perception_runtime(app, settings_state, runtime);
             return Err(format!("窗口观察任务异常退出：{error}"));
         }
     };
     let capture = match capture {
         Ok(capture) => capture,
         Err(error) => {
-            runtime.stop();
-            let view = current_perception_view(mode, &runtime);
-            let _ = app.emit("perception-runtime-changed", view);
+            runtime.stop_session(session_id);
+            emit_perception_runtime(app, settings_state, runtime);
             return Err(error);
         }
     };
-    if !runtime.set_snapshot(session_id, capture.snapshot) {
-        return Ok(current_perception_view(mode, &runtime));
+    if let PerceptionInvocation::Assist(generation) = invocation {
+        if !assist.is_active(generation) {
+            runtime.stop_session(session_id);
+            return Ok(emit_perception_runtime(app, settings_state, runtime));
+        }
     }
-    let view = current_perception_view(mode, &runtime);
+    let signature = capture.signature;
+    if !runtime.set_snapshot(session_id, capture.snapshot) {
+        return Ok(current_perception_view_for_state(settings_state, runtime));
+    }
+    let view = current_perception_view_for_state(settings_state, runtime);
     let _ = app.emit("perception-runtime-changed", view.clone());
 
+    if let PerceptionInvocation::Assist(generation) = invocation {
+        match assist.record_sample(generation, signature) {
+            None => {
+                runtime.stop_session(session_id);
+                return Ok(emit_perception_runtime(app, settings_state, runtime));
+            }
+            Some(false) => {
+                runtime.finish_assist(session_id);
+                return Ok(emit_perception_runtime(app, settings_state, runtime));
+            }
+            Some(true) => {}
+        }
+    }
+
     let (Some(config), Some(jpeg)) = (vision_config, capture.sanitized_jpeg) else {
+        if matches!(invocation, PerceptionInvocation::Assist(_)) {
+            runtime.finish_assist(session_id);
+            return Ok(emit_perception_runtime(app, settings_state, runtime));
+        }
         return Ok(view);
     };
+    if let PerceptionInvocation::Assist(generation) = invocation {
+        if !assist.reserve_provider_call(generation, unix_time_ms()) {
+            runtime.finish_assist(session_id);
+            return Ok(emit_perception_runtime(app, settings_state, runtime));
+        }
+    }
     let cancellation = StreamCancellation::default();
     if !runtime.begin_visual(session_id, cancellation.clone()) {
-        return Ok(current_perception_view(mode, &runtime));
+        return Ok(current_perception_view_for_state(settings_state, runtime));
     }
-    let _ = app.emit(
-        "perception-runtime-changed",
-        current_perception_view(mode, &runtime),
-    );
+    emit_perception_runtime(app, settings_state, runtime);
     let adapter = match OpenAiVisionAdapter::new(
         &config.base_url,
         config.auth_mode,
@@ -1470,9 +1725,10 @@ async fn start_perception_session(
         Ok(adapter) => adapter,
         Err(error) => {
             runtime.fail_visual(session_id, error.message);
-            let view = current_perception_view(mode, &runtime);
-            let _ = app.emit("perception-runtime-changed", view.clone());
-            return Ok(view);
+            if matches!(invocation, PerceptionInvocation::Assist(_)) {
+                runtime.finish_assist(session_id);
+            }
+            return Ok(emit_perception_runtime(app, settings_state, runtime));
         }
     };
     let model = config.model;
@@ -1501,9 +1757,54 @@ async fn start_perception_session(
             runtime.fail_visual(session_id, error.message);
         }
     }
-    let view = current_perception_view(mode, &runtime);
-    let _ = app.emit("perception-runtime-changed", view.clone());
-    Ok(view)
+    if matches!(invocation, PerceptionInvocation::Assist(_)) {
+        runtime.finish_assist(session_id);
+    }
+    Ok(emit_perception_runtime(app, settings_state, runtime))
+}
+
+async fn run_assist_sample(app: tauri::AppHandle) {
+    let generation = {
+        let assist = app.state::<PerceptionAssistState>();
+        assist.begin_sample()
+    };
+    let Some(generation) = generation else {
+        return;
+    };
+
+    let result = {
+        let settings_state = app.state::<ProviderState>();
+        let storage_state = app.state::<StorageState>();
+        let runtime = app.state::<PerceptionRuntimeState>();
+        let assist = app.state::<PerceptionAssistState>();
+        run_perception_session(
+            &app,
+            &settings_state,
+            &storage_state,
+            &runtime,
+            &assist,
+            PerceptionInvocation::Assist(generation),
+        )
+        .await
+    };
+    app.state::<PerceptionAssistState>()
+        .finish_sample(generation);
+    if let Err(error) = result {
+        eprintln!("low-frequency perception sample failed: {error}");
+    }
+}
+
+fn spawn_assist_sample(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(run_assist_sample(app));
+}
+
+fn spawn_assist_scheduler(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            run_assist_sample(app.clone()).await;
+            tokio::time::sleep(ASSIST_CAPTURE_INTERVAL).await;
+        }
+    });
 }
 
 #[tauri::command]
@@ -1967,6 +2268,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(ClickThroughState::default())
         .manage(PerceptionRuntimeState::default())
+        .manage(PerceptionAssistState::default())
+        .manage(emotion::EmotionRuntime::default())
         .manage(ProviderState::initialize())
         .manage(StorageState(
             storage::default_data_dir()
@@ -2012,10 +2315,12 @@ pub fn run() {
                     _ => {}
                 })
                 .build(app)?;
+            spawn_assist_scheduler(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_core_status,
+            get_emotion_presentation,
             get_storage_status,
             load_recent_chat,
             load_selected_chat,
@@ -2115,9 +2420,9 @@ mod tests {
         let runtime = PerceptionRuntimeState::default();
 
         assert_eq!(runtime.phase(), PerceptionRuntimePhase::Idle);
-        assert!(runtime.begin().is_ok());
+        assert!(runtime.begin(PerceptionSessionSource::Manual).is_ok());
         assert_eq!(runtime.phase(), PerceptionRuntimePhase::LocalObservation);
-        assert!(runtime.begin().is_err());
+        assert!(runtime.begin(PerceptionSessionSource::Manual).is_err());
 
         runtime.stop();
         assert_eq!(runtime.phase(), PerceptionRuntimePhase::Idle);
@@ -2159,7 +2464,9 @@ mod tests {
         };
 
         assert!(!runtime.set_snapshot(1, snapshot.clone()));
-        let session_id = runtime.begin().expect("begin observation");
+        let session_id = runtime
+            .begin(PerceptionSessionSource::Manual)
+            .expect("begin observation");
         assert!(runtime.set_snapshot(session_id, snapshot.clone()));
         assert_eq!(runtime.snapshot(), Some(snapshot));
 
@@ -2179,10 +2486,122 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
 
         assert_eq!(view.status, PerceptionRuntimeStatus::Disabled);
         assert!(view.snapshot.is_none());
+    }
+
+    fn observation_signature(window_id: u64, fingerprint: u64) -> perception::ObservationSignature {
+        perception::ObservationSignature {
+            window_id,
+            fingerprint: perception::FrameFingerprint(fingerprint),
+        }
+    }
+
+    #[test]
+    fn assist_establishes_a_local_baseline_before_requesting_provider() {
+        let assist = PerceptionAssistState::default();
+        let generation = assist.begin_sample().expect("begin baseline sample");
+
+        assert_eq!(
+            assist.record_sample(generation, observation_signature(1, 0)),
+            Some(false)
+        );
+        assert!(!assist.reserve_provider_call(generation, 100_000));
+
+        assist.finish_sample(generation);
+        let generation = assist.begin_sample().expect("begin changed sample");
+        assert_eq!(
+            assist.record_sample(generation, observation_signature(1, 0xff)),
+            Some(true)
+        );
+        assert!(assist.reserve_provider_call(generation, 100_000));
+    }
+
+    #[test]
+    fn assist_keeps_rate_limited_changes_pending() {
+        let assist = PerceptionAssistState::default();
+        let generation = assist.begin_sample().expect("begin baseline sample");
+        assert_eq!(
+            assist.record_sample(generation, observation_signature(1, 0)),
+            Some(false)
+        );
+        assist.finish_sample(generation);
+
+        let generation = assist.begin_sample().expect("begin first changed sample");
+        assert_eq!(
+            assist.record_sample(generation, observation_signature(2, 0)),
+            Some(true)
+        );
+        assert!(assist.reserve_provider_call(generation, 100_000));
+        assist.finish_sample(generation);
+
+        let generation = assist.begin_sample().expect("begin second changed sample");
+        assert_eq!(
+            assist.record_sample(generation, observation_signature(3, 0)),
+            Some(true)
+        );
+        assert!(!assist.reserve_provider_call(generation, 159_999));
+        assert!(assist.reserve_provider_call(generation, 160_000));
+    }
+
+    #[test]
+    fn assist_enforces_the_hourly_provider_limit() {
+        let assist = PerceptionAssistState::default();
+        let generation = assist.begin_sample().expect("begin baseline sample");
+        assert_eq!(
+            assist.record_sample(generation, observation_signature(0, 0)),
+            Some(false)
+        );
+        assist.finish_sample(generation);
+
+        for call in 0..ASSIST_PROVIDER_MAX_CALLS_PER_HOUR {
+            let generation = assist.begin_sample().expect("begin limited sample");
+            assert_eq!(
+                assist.record_sample(generation, observation_signature(call as u64 + 1, 0)),
+                Some(true)
+            );
+            assert!(assist.reserve_provider_call(
+                generation,
+                100_000 + call as u64 * ASSIST_PROVIDER_MIN_INTERVAL_MS
+            ));
+            assist.finish_sample(generation);
+        }
+
+        let generation = assist.begin_sample().expect("begin overflow sample");
+        assert_eq!(
+            assist.record_sample(generation, observation_signature(99, 0)),
+            Some(true)
+        );
+        assert!(!assist.reserve_provider_call(
+            generation,
+            100_000 + ASSIST_PROVIDER_MAX_CALLS_PER_HOUR as u64 * ASSIST_PROVIDER_MIN_INTERVAL_MS
+        ));
+    }
+
+    #[test]
+    fn assist_runtime_has_distinct_idle_and_background_statuses() {
+        let idle = perception_runtime_view(
+            settings::PerceptionMode::Assist,
+            PerceptionRuntimePhase::Idle,
+            None,
+            None,
+            None,
+            None,
+        );
+        let observing = perception_runtime_view(
+            settings::PerceptionMode::Assist,
+            PerceptionRuntimePhase::LocalObservation,
+            Some(PerceptionSessionSource::Assist),
+            None,
+            None,
+            None,
+        );
+
+        assert_eq!(idle.status, PerceptionRuntimeStatus::AssistIdle);
+        assert_eq!(observing.status, PerceptionRuntimeStatus::AssistObservation);
     }
 
     #[test]

@@ -41,6 +41,22 @@ const VISION_JPEG_QUALITY: u8 = 82;
 pub struct ObservationCapture {
     pub snapshot: ObservationSnapshot,
     pub sanitized_jpeg: Option<Vec<u8>>,
+    pub signature: ObservationSignature,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ObservationSignature {
+    pub(crate) window_id: u64,
+    pub(crate) fingerprint: FrameFingerprint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FrameFingerprint(pub(crate) u64);
+
+impl FrameFingerprint {
+    pub(crate) fn hamming_distance(self, other: Self) -> u32 {
+        (self.0 ^ other.0).count_ones()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -116,6 +132,7 @@ pub struct UiaSummary {
     pub non_password_control_type_counts: BTreeMap<i32, u32>,
 }
 
+#[derive(Clone)]
 struct FrameSummary {
     width: u32,
     height: u32,
@@ -257,6 +274,7 @@ fn capture_window(
     );
 
     let provider_upload_allowed = !safety.blocked;
+    let fingerprint = fingerprint_frame(&frame)?;
     let sanitized_jpeg = provider_upload_allowed
         .then(|| encode_vision_jpeg(&frame))
         .transpose()?;
@@ -277,6 +295,10 @@ fn capture_window(
             uia: uia.summary,
         },
         sanitized_jpeg,
+        signature: ObservationSignature {
+            window_id: hwnd.0 as usize as u64,
+            fingerprint,
+        },
     })
 }
 
@@ -556,6 +578,28 @@ fn encode_vision_jpeg(frame: &FrameSummary) -> Result<Vec<u8>, String> {
     Ok(jpeg)
 }
 
+fn fingerprint_frame(frame: &FrameSummary) -> Result<FrameFingerprint, String> {
+    let image =
+        ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(frame.width, frame.height, frame.rgba.clone())
+            .ok_or_else(|| "无法构造本地差异检测图像。".to_string())?;
+    let sample = image::imageops::resize(&image, 9, 8, FilterType::Triangle);
+    let mut fingerprint = 0_u64;
+    for y in 0..8 {
+        for x in 0..8 {
+            let left = sample.get_pixel(x, y).0;
+            let right = sample.get_pixel(x + 1, y).0;
+            let left_luma =
+                u32::from(left[0]) * 299 + u32::from(left[1]) * 587 + u32::from(left[2]) * 114;
+            let right_luma =
+                u32::from(right[0]) * 299 + u32::from(right[1]) * 587 + u32::from(right[2]) * 114;
+            if left_luma > right_luma {
+                fingerprint |= 1 << (y * 8 + x);
+            }
+        }
+    }
+    Ok(FrameFingerprint(fingerprint))
+}
+
 fn map_password_bounds_to_frame(
     bounds: &[ScreenRect],
     window: WindowRect,
@@ -617,9 +661,10 @@ fn should_redact_password_control(is_password: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        assess_safety, classify_application, compact_bgra_as_rgba, is_uncapturable_window_error,
-        map_password_bounds_to_frame, mask_bgra_regions, should_redact_password_control, FrameRect,
-        ScreenRect, SensitiveScene, UploadBlockReason, WindowRect,
+        assess_safety, classify_application, compact_bgra_as_rgba, fingerprint_frame,
+        is_uncapturable_window_error, map_password_bounds_to_frame, mask_bgra_regions,
+        should_redact_password_control, FrameRect, FrameSummary, ScreenRect, SensitiveScene,
+        UploadBlockReason, WindowRect,
     };
 
     #[test]
@@ -695,6 +740,38 @@ mod tests {
         let rgba = compact_bgra_as_rgba(&pixels, 12, 2, 1).expect("compact frame");
 
         assert_eq!(rgba, vec![3, 2, 1, 255, 6, 5, 4, 128]);
+    }
+
+    #[test]
+    fn perceptual_fingerprint_is_stable_and_detects_large_layout_changes() {
+        let horizontal = FrameSummary {
+            width: 9,
+            height: 8,
+            rgba: (0..8)
+                .flat_map(|_| {
+                    (0..9).flat_map(|x| {
+                        let value = (x * 28) as u8;
+                        [value, value, value, 255]
+                    })
+                })
+                .collect(),
+            password_mask_regions: Vec::new(),
+        };
+        let reversed = FrameSummary {
+            rgba: horizontal
+                .rgba
+                .chunks_exact(9 * 4)
+                .flat_map(|row| row.chunks_exact(4).rev().flatten().copied())
+                .collect(),
+            ..horizontal.clone()
+        };
+
+        let first = fingerprint_frame(&horizontal).expect("fingerprint frame");
+        let same = fingerprint_frame(&horizontal).expect("fingerprint same frame");
+        let changed = fingerprint_frame(&reversed).expect("fingerprint changed frame");
+
+        assert_eq!(first.hamming_distance(same), 0);
+        assert!(first.hamming_distance(changed) >= 8);
     }
 
     #[test]

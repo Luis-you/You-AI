@@ -20,6 +20,7 @@ export const aronaAvatar = {
     snack: "Snack",
   },
   expressions: {
+    neutral: "neutral",
     blush: "blush",
     starEyes: "star-eyes",
     angry: "angry",

@@ -194,7 +194,9 @@ export function SettingsWindow() {
       setPerceptionMessage(
         saved.mode === "on_demand"
           ? "已保存为按需模式。通过本地安全检查的单帧可交给已配置的视觉模型理解。"
-          : "屏幕感知已关闭。",
+          : saved.mode === "assist"
+            ? "低频辅助已开启。仅在本地发现明显变化且通过限流后发送离散单帧。"
+            : "屏幕感知已关闭。",
       );
     } catch (error) {
       setPerceptionMessage(error instanceof Error ? error.message : String(error));
@@ -219,7 +221,7 @@ export function SettingsWindow() {
     { name: "文本对话", ...chatRoute },
     { name: "记忆提炼", ...memoryRoute },
     { name: "代码辅助", ...codeRoute },
-    { name: "视觉理解", model: visionRoute.model, state: "按需单帧", tone: visionRoute.model ? "ready" : "idle" },
+    { name: "视觉理解", model: visionRoute.model, state: "安全离散单帧", tone: visionRoute.model ? "ready" : "idle" },
     {
       name: "语音合成",
       model: ttsRoute.model,
@@ -329,7 +331,7 @@ export function SettingsWindow() {
             <header className="room-heading room-heading--compact">
               <span className="room-heading__eyebrow">屏幕感知</span>
               <h1>只有你主动允许，她才会观察。</h1>
-              <p>按需观察只在你点击后捕获单帧；原图不落盘，只有通过本地安全检查的画面才会发送给视觉路由。</p>
+              <p>原图不落盘，只有通过本地安全检查的画面才会发送给视觉路由；辅助模式也不会持续上传视频。</p>
             </header>
             <section className="perception-mode-grid" aria-label="屏幕感知模式">
               <PerceptionModeCard
@@ -344,6 +346,13 @@ export function SettingsWindow() {
                 selected={perceptionSettings.mode === "on_demand"}
                 title="按需"
                 detail="仅在你后续主动点击“观察”时工作；不会后台持续读取屏幕。"
+                onSelect={(mode) => setPerceptionSettings((current) => ({ ...current, mode }))}
+              />
+              <PerceptionModeCard
+                mode="assist"
+                selected={perceptionSettings.mode === "assist"}
+                title="低频辅助"
+                detail="每 30 秒在本地检查一次；无明显变化不请求模型，视觉请求至少间隔 60 秒且每小时不超过 10 次。"
                 onSelect={(mode) => setPerceptionSettings((current) => ({ ...current, mode }))}
               />
             </section>

@@ -1663,8 +1663,8 @@ h1 {
 
 .perception-mode-grid {
   display: grid;
-  max-width: 690px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 780px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -1693,7 +1693,7 @@ h1 {
 
 .perception-privacy-note {
   display: flex;
-  max-width: 646px;
+  max-width: 736px;
   align-items: flex-start;
   gap: 11px;
   margin-top: 14px;
@@ -1705,7 +1705,7 @@ h1 {
 }
 .perception-privacy-note strong { color: var(--room-ink); font-size: 13px; }
 .perception-privacy-note p { margin: 4px 0 0; color: var(--room-muted); font-size: 11px; line-height: 1.65; }
-.perception-settings-actions { display: flex; max-width: 690px; align-items: center; gap: 14px; margin-top: 16px; }
+.perception-settings-actions { display: flex; max-width: 780px; align-items: center; gap: 14px; margin-top: 16px; }
 .perception-settings-actions .voice-settings-note { margin: 0; }
 
 .perception-onboarding-backdrop {

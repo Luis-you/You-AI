@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type PerceptionMode = "off" | "on_demand";
+export type PerceptionMode = "off" | "on_demand" | "assist";
 
 export interface PerceptionSettings {
   mode: PerceptionMode;
@@ -11,8 +11,11 @@ export interface PerceptionSettings {
 export type PerceptionRuntimeStatus =
   | "disabled"
   | "idle"
+  | "assist_idle"
   | "local_observation"
-  | "visual_understanding";
+  | "visual_understanding"
+  | "assist_observation"
+  | "assist_understanding";
 
 export interface ObservationSnapshot {
   capturedAtMs: number;

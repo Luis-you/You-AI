@@ -84,6 +84,7 @@ pub(crate) enum PerceptionMode {
     #[default]
     Off,
     OnDemand,
+    Assist,
 }
 
 impl Default for PersistedSettings {
@@ -518,6 +519,10 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<PerceptionMode>(r#""off""#).expect("deserialize mode"),
             PerceptionMode::Off
+        );
+        assert_eq!(
+            serde_json::to_string(&PerceptionMode::Assist).expect("serialize assist mode"),
+            r#""assist""#
         );
         assert!(serde_json::from_str::<PerceptionMode>(r#""assistant""#).is_err());
     }

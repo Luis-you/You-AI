@@ -20,6 +20,7 @@ const cubismCorePath = path.join(
 
 function live2dAssets(): Plugin {
   const avatarFiles = new Map<string, Buffer>([
+    ["expressions/neutral.exp3.json", Buffer.from('{"Type":"Live2D Expression","Parameters":[]}')],
     ["model.moc3", readAvatarFile("阿洛娜4_backup2025_0815_2142_backup2025_1017_2227.moc3")],
     ["physics.physics3.json", readAvatarFile("阿洛娜4_backup2025_0815_2142_backup2025_1017_2227.physics3.json")],
     ["display.cdi3.json", readAvatarFile("阿洛娜4_backup2025_0815_2142_backup2025_1017_2227.cdi3.json")],
@@ -50,6 +51,7 @@ function live2dAssets(): Plugin {
       Physics: "physics.physics3.json",
       DisplayInfo: "display.cdi3.json",
       Expressions: [
+        { Name: "neutral", File: "expressions/neutral.exp3.json" },
         { Name: "blush", File: "expressions/blush.exp3.json" },
         { Name: "star-eyes", File: "expressions/star-eyes.exp3.json" },
         { Name: "angry", File: "expressions/angry.exp3.json" },
