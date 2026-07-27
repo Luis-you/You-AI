@@ -19,7 +19,7 @@ export class PttRecorder {
     return this.stream !== null;
   }
 
-  async start() {
+  async start(inputDeviceId: string | null) {
     if (this.isRecording) {
       return;
     }
@@ -27,15 +27,16 @@ export class PttRecorder {
       throw new Error("当前运行环境不支持麦克风采集。");
     }
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        autoGainControl: true,
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-      },
-      video: false,
-    });
+    const audio: MediaTrackConstraints = {
+      autoGainControl: true,
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+    };
+    if (inputDeviceId) {
+      audio.deviceId = { exact: inputDeviceId };
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio, video: false });
     const audioContext = new AudioContext();
     const input = audioContext.createMediaStreamSource(stream);
     const processor = audioContext.createScriptProcessor(4096, 1, 1);

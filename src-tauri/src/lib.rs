@@ -173,6 +173,23 @@ struct ProviderSettingsInput {
     tts_model: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioSettingsView {
+    microphone_enabled: bool,
+    input_device_id: Option<String>,
+    recognition_language: String,
+    persistence_warning: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioSettingsInput {
+    microphone_enabled: bool,
+    input_device_id: Option<String>,
+    recognition_language: String,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ChatStreamInput {
@@ -335,6 +352,19 @@ fn normalize_model(model: Option<String>) -> Option<String> {
     })
 }
 
+fn normalize_device_id(device_id: Option<String>) -> Result<Option<String>, String> {
+    device_id
+        .map(|device_id| {
+            let device_id = device_id.trim();
+            if device_id.len() > 512 {
+                return Err("麦克风设备标识无效，请重新选择设备。".to_string());
+            }
+            Ok((!device_id.is_empty()).then(|| device_id.to_string()))
+        })
+        .transpose()
+        .map(Option::flatten)
+}
+
 fn normalize_base_url(base_url: &str) -> Result<String, String> {
     let normalized = base_url.trim().trim_end_matches('/');
     if !normalized.starts_with("https://") {
@@ -402,6 +432,41 @@ fn save_provider_settings(
     }
 
     Ok(get_provider_settings(state))
+}
+
+#[tauri::command]
+fn get_audio_settings(state: State<'_, ProviderState>) -> AudioSettingsView {
+    let persisted = state.settings.lock().expect("audio settings lock");
+    AudioSettingsView {
+        microphone_enabled: persisted.audio.microphone_enabled,
+        input_device_id: persisted.audio.input_device_id.clone(),
+        recognition_language: persisted.audio.recognition_language.clone(),
+        persistence_warning: state
+            .load_warning
+            .lock()
+            .expect("provider warning lock")
+            .clone(),
+    }
+}
+
+#[tauri::command]
+fn save_audio_settings(
+    state: State<'_, ProviderState>,
+    input: AudioSettingsInput,
+) -> Result<AudioSettingsView, String> {
+    let input_device_id = normalize_device_id(input.input_device_id)?;
+    let recognition_language =
+        settings::normalize_recognition_language(&input.recognition_language)?;
+    let updated = {
+        let persisted = state.settings.lock().expect("audio settings lock");
+        let mut persisted = persisted.clone();
+        persisted.audio.microphone_enabled = input.microphone_enabled;
+        persisted.audio.input_device_id = input_device_id;
+        persisted.audio.recognition_language = recognition_language;
+        persisted
+    };
+    state.persist_settings(updated)?;
+    Ok(get_audio_settings(state))
 }
 
 #[tauri::command]
@@ -556,14 +621,24 @@ async fn start_chat_stream(
 
 #[tauri::command]
 async fn transcribe_ptt(
-    state: State<'_, local_model::LocalModelState>,
+    model_state: State<'_, local_model::LocalModelState>,
+    settings_state: State<'_, ProviderState>,
     input: local_model::PttTranscriptionInput,
 ) -> Result<local_model::PttTranscription, String> {
     local_model::validate_ptt_input(&input)?;
-    let _lease = state.begin_transcription()?;
-    tauri::async_runtime::spawn_blocking(move || local_model::transcribe_ptt(input))
-        .await
-        .map_err(|error| format!("本地语音 Worker 任务异常退出：{error}"))?
+    let recognition_language = settings_state
+        .settings
+        .lock()
+        .expect("audio settings lock")
+        .audio
+        .recognition_language
+        .clone();
+    let _lease = model_state.begin_transcription()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        local_model::transcribe_ptt(input, &recognition_language)
+    })
+    .await
+    .map_err(|error| format!("本地语音 Worker 任务异常退出：{error}"))?
 }
 
 #[tauri::command]
@@ -721,6 +796,8 @@ pub fn run() {
             open_settings_window,
             get_provider_settings,
             save_provider_settings,
+            get_audio_settings,
+            save_audio_settings,
             list_mimo_models,
             start_chat_stream,
             cancel_chat_stream,

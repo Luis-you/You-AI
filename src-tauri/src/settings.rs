@@ -3,9 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "settings.json";
-const CURRENT_SCHEMA_VERSION: u32 = 2;
+const CURRENT_SCHEMA_VERSION: u32 = 3;
 const DEFAULT_VISION_MODEL: &str = "mimo-v2.5";
 const DEFAULT_TTS_MODEL: &str = "mimo-v2.5-tts";
+pub(crate) const DEFAULT_RECOGNITION_LANGUAGE: &str = "zh";
 
 /// 持久化的非敏感设置。API Key 绝不进入此文件——它只存 Windows 凭据管理器。
 /// 新增字段必须保持向后兼容（`#[serde(default)]`），旧配置文件不能导致启动失败。
@@ -14,6 +15,7 @@ const DEFAULT_TTS_MODEL: &str = "mimo-v2.5-tts";
 pub(crate) struct PersistedSettings {
     pub(crate) schema_version: u32,
     pub(crate) provider: ProviderSettings,
+    pub(crate) audio: AudioSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -27,11 +29,20 @@ pub(crate) struct ProviderSettings {
     pub(crate) tts_model: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct AudioSettings {
+    pub(crate) microphone_enabled: bool,
+    pub(crate) input_device_id: Option<String>,
+    pub(crate) recognition_language: String,
+}
+
 impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             provider: ProviderSettings::default(),
+            audio: AudioSettings::default(),
         }
     }
 }
@@ -45,6 +56,24 @@ impl Default for ProviderSettings {
             vision_model: Some(DEFAULT_VISION_MODEL.to_string()),
             tts_model: Some(DEFAULT_TTS_MODEL.to_string()),
         }
+    }
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            microphone_enabled: true,
+            input_device_id: None,
+            recognition_language: DEFAULT_RECOGNITION_LANGUAGE.to_string(),
+        }
+    }
+}
+
+pub(crate) fn normalize_recognition_language(language: &str) -> Result<String, String> {
+    match language.trim().to_ascii_lowercase().as_str() {
+        "zh" => Ok("zh".to_string()),
+        "auto" => Ok("auto".to_string()),
+        _ => Err("识别语言只能是中文或自动识别。".to_string()),
     }
 }
 
@@ -88,8 +117,18 @@ fn upgrade(mut settings: PersistedSettings) -> (PersistedSettings, Option<String
     if settings.schema_version < 2 && settings.provider.code_model.is_none() {
         settings.provider.code_model = settings.provider.chat_model.clone();
     }
+    let warning = match normalize_recognition_language(&settings.audio.recognition_language) {
+        Ok(language) => {
+            settings.audio.recognition_language = language;
+            None
+        }
+        Err(_) => {
+            settings.audio.recognition_language = DEFAULT_RECOGNITION_LANGUAGE.to_string();
+            Some("识别语言设置无效，已恢复为中文。".to_string())
+        }
+    };
     settings.schema_version = CURRENT_SCHEMA_VERSION;
-    (settings, None)
+    (settings, warning)
 }
 
 /// 原子保存：先写临时文件再重命名，避免崩溃留下半个 JSON。
@@ -151,6 +190,8 @@ mod tests {
         settings.provider.base_url = "https://api.xiaomimimo.com/v1".to_string();
         settings.provider.chat_model = Some("mimo-v2.5".to_string());
         settings.provider.code_model = Some("mimo-v2.5-pro".to_string());
+        settings.audio.input_device_id = Some("microphone-1".to_string());
+        settings.audio.recognition_language = "auto".to_string();
 
         save(&dir, &settings).expect("save settings");
         let (loaded, warning) = load(&dir);
@@ -218,6 +259,7 @@ mod tests {
             settings.provider.tts_model.as_deref(),
             Some(DEFAULT_TTS_MODEL)
         );
+        assert_eq!(settings.audio, AudioSettings::default());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -247,6 +289,38 @@ mod tests {
         assert!(!lowered.contains("apikey"));
         assert!(!lowered.contains("api_key"));
         assert!(!lowered.contains("secret"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recognition_language_accepts_only_supported_values() {
+        assert_eq!(
+            normalize_recognition_language(" ZH ").expect("Chinese language"),
+            "zh"
+        );
+        assert_eq!(
+            normalize_recognition_language("AUTO").expect("automatic language"),
+            "auto"
+        );
+        assert!(normalize_recognition_language("en").is_err());
+    }
+
+    #[test]
+    fn invalid_persisted_language_falls_back_to_chinese() {
+        let dir = temp_dir("invalid-language");
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"schemaVersion":3,"audio":{"microphoneEnabled":true,"recognitionLanguage":"invalid"}}"#,
+        )
+        .expect("write invalid language settings");
+
+        let (settings, warning) = load(&dir);
+        assert_eq!(
+            settings.audio.recognition_language,
+            DEFAULT_RECOGNITION_LANGUAGE
+        );
+        assert!(warning.is_some());
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -13,6 +13,12 @@ import {
   Volume2,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type AudioInputDevice,
+  type AudioSettings,
+  defaultAudioSettings,
+  listAudioInputDevices,
+} from "../audio/audioSettings";
 
 type ProviderSettings = {
   baseUrl: string;
@@ -58,7 +64,12 @@ export function SettingsWindow() {
   const [message, setMessage] = useState("正在读取模型连接…");
   const [isLoading, setIsLoading] = useState(false);
   const [clickThrough, setClickThrough] = useState(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(defaultAudioSettings);
+  const [audioInputs, setAudioInputs] = useState<AudioInputDevice[]>([]);
+  const [audioMessage, setAudioMessage] = useState("正在读取声音设置…");
+  const [isAudioLoading, setIsAudioLoading] = useState(false);
   const didLoadProvider = useRef(false);
+  const didLoadAudio = useRef(false);
 
   const refreshModels = useCallback(async () => {
     if (!nativeRuntime) {
@@ -77,6 +88,23 @@ export function SettingsWindow() {
       setIsLoading(false);
     }
   }, [nativeRuntime]);
+
+  const refreshAudioInputs = useCallback(async () => {
+    setIsAudioLoading(true);
+    try {
+      const devices = await listAudioInputDevices();
+      setAudioInputs(devices);
+      setAudioMessage(
+        devices.length > 0
+          ? `已发现 ${devices.length} 个麦克风设备`
+          : "没有发现可用麦克风，请检查 Windows 声音设置。",
+      );
+    } catch (error) {
+      setAudioMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsAudioLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (didLoadProvider.current) return;
@@ -100,6 +128,26 @@ export function SettingsWindow() {
       .catch(() => setMessage("无法读取模型设置"));
     void invoke<boolean>("get_click_through").then(setClickThrough);
   }, [nativeRuntime, refreshModels]);
+
+  useEffect(() => {
+    if (didLoadAudio.current) return;
+    didLoadAudio.current = true;
+
+    if (!nativeRuntime) {
+      setAudioMessage("浏览器预览无法保存声音设置");
+      return;
+    }
+
+    void invoke<AudioSettings>("get_audio_settings")
+      .then((settings) => {
+        setAudioSettings(settings);
+        if (settings.persistenceWarning) {
+          setAudioMessage(settings.persistenceWarning);
+        }
+      })
+      .catch(() => setAudioMessage("无法读取声音设置"));
+    void refreshAudioInputs();
+  }, [nativeRuntime, refreshAudioInputs]);
 
   const saveProvider = async () => {
     if (!nativeRuntime) return;
@@ -138,6 +186,27 @@ export function SettingsWindow() {
     }
   };
 
+  const saveAudioSettings = async () => {
+    if (!nativeRuntime) return;
+
+    setIsAudioLoading(true);
+    try {
+      const saved = await invoke<AudioSettings>("save_audio_settings", {
+        input: {
+          microphoneEnabled: audioSettings.microphoneEnabled,
+          inputDeviceId: audioSettings.inputDeviceId,
+          recognitionLanguage: audioSettings.recognitionLanguage,
+        },
+      });
+      setAudioSettings(saved);
+      setAudioMessage("声音设置已保存；下一次按住说话会立即使用。");
+    } catch (error) {
+      setAudioMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsAudioLoading(false);
+    }
+  };
+
   const routeState = (model: string | null) =>
     provider.hasApiKey && model
       ? { state: "路由已选择", tone: "pending" }
@@ -148,9 +217,20 @@ export function SettingsWindow() {
     { name: "代码辅助", model: provider.codeModel ?? "尚未选择", ...routeState(provider.codeModel) },
     { name: "视觉理解", model: provider.visionModel ?? "尚未选择", state: "图片输入已验证", tone: "ready" },
     { name: "语音合成", model: provider.ttsModel ?? "尚未选择", state: "音频协议已验证", tone: "ready" },
-    { name: "语音识别", model: "Whisper.cpp（本地）", state: "未安装", tone: "idle" },
+    { name: "语音识别", model: "Whisper.cpp（本地）", state: "PTT 已验证", tone: "ready" },
     { name: "长期记忆", model: "BGE-M3 + SQLite", state: "未接入", tone: "idle" },
   ];
+  const audioInputOptions =
+    audioSettings.inputDeviceId &&
+    !audioInputs.some((device) => device.deviceId === audioSettings.inputDeviceId)
+      ? [
+          {
+            deviceId: audioSettings.inputDeviceId,
+            label: "已保存的设备（当前不可用）",
+          },
+          ...audioInputs,
+        ]
+      : audioInputs;
 
   return (
     <main className="settings-room">
@@ -309,7 +389,96 @@ export function SettingsWindow() {
         )}
 
         {page === "perception" && <ComingSoon icon={<Eye size={22} />} title="屏幕感知等待正式接入" detail="单窗口捕获、DPI 坐标和密码控件过滤已验证；按需观察与隐私提示将在阶段 4 接入，默认保持关闭。" />}
-        {page === "voice" && <ComingSoon icon={<Mic2 size={22} />} title="声音会是独立的能力链路" detail="Whisper GPU 转写和 MiMo TTS 协议已验证；录音、播放、打断与口型联动将在阶段 2 接入。" />}
+        {page === "voice" && (
+          <>
+            <header className="room-heading room-heading--compact">
+              <span className="room-heading__eyebrow">声音</span>
+              <h1>只在你按住说话时聆听。</h1>
+              <p>语音会留在本机内存并交给 Whisper 转写；不会常驻监听，也不会上传录音。</p>
+            </header>
+            <section className="preference-card">
+              <div>
+                <strong>允许麦克风</strong>
+                <p>关闭后，“按住说”不会申请麦克风权限，文字聊天仍可正常使用。</p>
+              </div>
+              <button
+                className={`room-switch${audioSettings.microphoneEnabled ? " room-switch--on" : ""}`}
+                type="button"
+                role="switch"
+                aria-checked={audioSettings.microphoneEnabled}
+                onClick={() =>
+                  setAudioSettings((current) => ({
+                    ...current,
+                    microphoneEnabled: !current.microphoneEnabled,
+                  }))
+                }
+              >
+                <span />
+              </button>
+            </section>
+            <section className="voice-settings-card" aria-label="语音识别设置">
+              <div className="voice-settings-card__heading">
+                <span><Mic2 size={18} aria-hidden="true" /></span>
+                <div>
+                  <strong>本地语音识别</strong>
+                  <p>Whisper large-v3-turbo · CUDA 优先，CPU 自动回退</p>
+                </div>
+              </div>
+              <div className="voice-settings-grid">
+                <label>
+                  <span>输入设备</span>
+                  <select
+                    value={audioSettings.inputDeviceId ?? ""}
+                    disabled={!audioSettings.microphoneEnabled || isAudioLoading}
+                    onChange={(event) =>
+                      setAudioSettings((current) => ({
+                        ...current,
+                        inputDeviceId: event.target.value || null,
+                      }))
+                    }
+                  >
+                    <option value="">使用系统默认麦克风</option>
+                    {audioInputOptions.map((device) => (
+                      <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>识别语言</span>
+                  <select
+                    value={audioSettings.recognitionLanguage}
+                    disabled={isAudioLoading}
+                    onChange={(event) =>
+                      setAudioSettings((current) => ({
+                        ...current,
+                        recognitionLanguage: event.target.value as AudioSettings["recognitionLanguage"],
+                      }))
+                    }
+                  >
+                    <option value="zh">中文</option>
+                    <option value="auto">自动识别</option>
+                  </select>
+                </label>
+              </div>
+              <div className="voice-settings-actions">
+                <button
+                  className="room-secondary-button"
+                  type="button"
+                  disabled={!audioSettings.microphoneEnabled || isAudioLoading}
+                  onClick={() => void refreshAudioInputs()}
+                >
+                  <RefreshCw className={isAudioLoading ? "spin" : undefined} size={15} aria-hidden="true" />
+                  刷新设备
+                </button>
+                <button className="room-primary-button" type="button" disabled={isAudioLoading} onClick={saveAudioSettings}>
+                  保存声音设置
+                </button>
+              </div>
+              <p className="voice-settings-note" aria-live="polite">{audioMessage}</p>
+              <p className="voice-settings-footnote">首次授权前，系统可能不会显示设备名称；可先完成一次按住说话，再回来刷新设备。</p>
+            </section>
+          </>
+        )}
         {page === "privacy" && <ComingSoon icon={<ShieldCheck size={22} />} title="数据由你掌控" detail="API Key 使用 Windows 凭据管理器，会话存储已启用 SQLCipher；记忆、截图、音频、导出和删除管理尚未接入。" />}
       </section>
     </main>

@@ -79,7 +79,10 @@ pub fn validate_ptt_input(input: &PttTranscriptionInput) -> Result<(), String> {
     Ok(())
 }
 
-pub fn transcribe_ptt(input: PttTranscriptionInput) -> Result<PttTranscription, String> {
+pub fn transcribe_ptt(
+    input: PttTranscriptionInput,
+    recognition_language: &str,
+) -> Result<PttTranscription, String> {
     validate_ptt_input(&input)?;
 
     let worker_path = worker_executable_path()?;
@@ -89,6 +92,8 @@ pub fn transcribe_ptt(input: PttTranscriptionInput) -> Result<PttTranscription, 
         .arg(&model_root)
         .arg("--backend")
         .arg("auto")
+        .arg("--language")
+        .arg(recognition_language)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

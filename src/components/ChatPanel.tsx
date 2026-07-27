@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { AvatarCue } from "./Live2DCanvas";
 import { MAX_PTT_DURATION_MS, PttRecorder } from "../audio/pttRecorder";
+import { type AudioSettings, describeMicrophoneError } from "../audio/audioSettings";
 
 type ChatStreamDelta = {
   requestId: string;
@@ -276,7 +277,14 @@ export function ChatPanel({
     const recorder = recorderRef.current ?? new PttRecorder();
     recorderRef.current = recorder;
     try {
-      await recorder.start();
+      const audioSettings = await invoke<AudioSettings>("get_audio_settings");
+      if (!audioSettings.microphoneEnabled) {
+        throw new Error("麦克风已在阿洛娜的房间中关闭。");
+      }
+      if (!pttHeldRef.current) {
+        return;
+      }
+      await recorder.start(audioSettings.inputDeviceId);
       if (!pttHeldRef.current) {
         await stopPtt();
         return;
@@ -288,7 +296,7 @@ export function ChatPanel({
       }, MAX_PTT_DURATION_MS);
     } catch (error) {
       setVoiceState("idle");
-      setVoiceError(describeFailure(error));
+      setVoiceError(describeMicrophoneError(error));
     }
   };
 

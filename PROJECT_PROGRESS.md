@@ -2,7 +2,7 @@
 
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
 > 最后更新：2026-07-27。
-> 当前阶段：阶段 0 和阶段 1 已完成；阶段 2 语音闭环中，P2-001 已完成，下一任务为 P2-002。
+> 当前阶段：阶段 0 和阶段 1 已完成；阶段 2 语音闭环中，P2-001 已完成，P2-002 等待人工验收。
 > 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。聊天状态通过本地 `thinking`、`speaking`、`idle` Cue 驱动：等待首段文本时头部侧倾与身体转向，收到流式文本后口型和轻微点头，完成、取消或错误后回到空闲。系统托盘可打开独立的“阿洛娜的房间”设置窗口，MiMo 模型列表、文本、脱敏视觉输入、TTS 协议和错误边界已验证。正式 `chat.stream` Adapter 已实现 SSE、取消、超时、有界重试和 HTTP 错误归一化；调用记录不保存任何正文或隐藏推理。聊天 UI 支持流式回复、取消和错误呈现；最近完整会话会在重启后恢复。Coordinator 以约 3072 token 预算组织最近会话，成功回合才以用户/助手成对事务写入 SQLCipher；取消、超时和失败不写入半回合。P2-001 已增加聊天面板“按住说”：仅在用户按住期间请求麦克风，松开后停止音轨、在内存重采样为 16 kHz PCM 并回填转写文本；音频经独立 `local-model-worker.exe` 的 stdin IPC 直接送入 Whisper DLL，不创建原始音频文件、不上传。Worker 先探测 CUDA/可用显存并真实加载 CUDA 后端，否则 CPU/8 线程回退；公开样本已验证 CUDA 和 CPU 路径、协议错误返回，真实桌宠窗口的麦克风中文转写与输入框回填也已由用户验收。P1-007 的 8 小时 Live2D 资源采样已完成：97 个样本中进程未退出，工作集 59.64→59.76 MiB，私有内存 10.93→10.83 MiB，句柄 408→397，线程 26→22；日志仅记录进程资源指标，不含对话内容、截图或凭据。P0-008 已完成单窗口内存抓帧、物理 DPI 坐标和真实密码控件脱敏验证；双显示器实测列为后续待验证项，不阻塞 PoC 完成。音频播放和长期记忆仍未接入。
 
 ## AI 开发前必读
@@ -31,8 +31,8 @@
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | Rust lib 40/40、Local Model Worker 2/2、P0-008 example 2/2、前端生产构建和 Tauri debug build 通过；Provider 覆盖 SSE、取消、超时、重试、错误和隐私边界；真实 MiMo 回合、会话恢复与三态 Avatar Cue 已人工验证；P2-001 的公开样本 CUDA/CPU Worker、错误协议和真实麦克风中文转写已验证；8 小时资源采样完成且无崩溃、无持续增长 |
-| 当前阶段 | 阶段 0、1 已完成（P0-001 至 P0-009、P1-001 至 P1-007）；阶段 2 进行中，P2-001 已完成，P2-002 待开始 |
+| 测试 | Rust lib 42/42、Local Model Worker 2/2、P0-008 example 2/2、前端生产构建和 Tauri debug build 通过；Provider 覆盖 SSE、取消、超时、重试、错误和隐私边界；真实 MiMo 回合、会话恢复与三态 Avatar Cue 已人工验证；P2-001 的公开样本 CUDA/CPU Worker、错误协议和真实麦克风中文转写已验证；P2-002 的设置迁移、语言校验与公开样本自动识别 CPU 路径已验证；8 小时资源采样完成且无崩溃、无持续增长 |
+| 当前阶段 | 阶段 0、1 已完成（P0-001 至 P0-009、P1-001 至 P1-007）；阶段 2 进行中，P2-001 已完成，P2-002 待人工验收 |
 | 数据库 | SQLCipher + DPAPI 随机 key、迁移框架、`conversations`/`messages` schema v2 与 `provider_calls` schema v3；完整聊天回合成对原子保存，最近会话可恢复；调用记录只含元数据，数据在 LocalAppData；记忆表未建（阶段 3） |
 | 默认 Live2D | 阿洛娜 4.6；P0-004 参数绑定和 P1-006 对话 Cue 已完成；原始资产有 17 个表情文件，运行时先精选 5 个，完整情绪映射留待阶段 5 |
 | AI Provider | MiMo 优先；正式 `chat.stream` Adapter 已完成，本机 mock 流覆盖取消与错误边界。Base URL 与聊天/代码/视觉/TTS 路由随 `settings.json` 持久化；API Key 仍只存 Windows 凭据管理器 |
@@ -123,7 +123,7 @@
 
 ## 正在进行
 
-当前没有未完成的实现任务。`P2-001` 已通过自动验证和真实麦克风人工验收；`P2-002` 待开始。
+`P2-002` 正在进行：实现与自动验证已完成，等待在真实设置窗口验收设备选择、配置恢复、麦克风关闭和自动语言转写。
 
 ## 下一任务
 
@@ -139,7 +139,7 @@
 | P0-008 | P1 | Windows Capture/UIA PoC | 单窗口捕获和结构摘要样例 | 已完成：单屏/DPI/密码过滤通过；双显示器实测列为后续待验证 |
 | P0-009 | P1 | 阶段 0 ADR 汇总 | `docs/adr/` 下的决策记录 | 已完成：6 项高风险依赖均有 ADR，含实测结论、替代方案与剩余风险 |
 
-推荐下一步：开始 `P2-002`：在现有设置窗口增加麦克风设备、识别语言和麦克风启用开关，并让 PTT 严格使用已保存设置。该任务不接入 TTS、常驻监听、云端音频或音色克隆。双显示器实测继续保留为后续待验证项，连接第二显示器后重跑 `powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl`。
+推荐下一步：人工验收 `P2-002`。确认设置页可刷新并选择设备、保存后 PTT 使用该设备；切换自动识别后仍能回填；关闭麦克风后按住说话只显示本地关闭提示且不请求权限。该任务不接入 TTS、常驻监听、云端音频或音色克隆。双显示器实测继续保留为后续待验证项，连接第二显示器后重跑 `powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl`。
 
 ### 阶段 1 任务清单（桌宠骨架）
 
@@ -160,7 +160,7 @@
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
 | P2-001 | P0 | PTT 输入与本地 Whisper Worker | 用户主动触发的 PCM 采集、受控 Local Model Worker IPC 和转写结果回填 | 已完成：仅 PTT 时采集；原始音频不落盘、不上传；CUDA/CPU、Worker 错误和真实麦克风中文转写均已验证 |
-| P2-002 | P0 | 音频设备与识别设置 | 设置窗口中的麦克风设备、识别语言和麦克风启用开关，持久化后供 PTT 使用 | 待开始：默认设备可直接使用；设备变化和权限异常有明确提示；关闭麦克风后 PTT 不请求权限；不接入 TTS 或常驻监听 |
+| P2-002 | P0 | 音频设备与识别设置 | 设置窗口中的麦克风设备、识别语言和麦克风启用开关，持久化后供 PTT 使用 | 进行中：实现和自动验证已完成；待人工确认设备选择、跨窗口生效、自动识别及关闭麦克风路径；不接入 TTS 或常驻监听 |
 
 任务默认按 ID 顺序执行，一次只做一个；每项完成后按交接模板更新本文。
 
@@ -184,7 +184,7 @@
 |---|---|---|
 | 0 风险 PoC | 已完成 | P0-001 至 P0-009 全部完成；决策固化于 `docs/adr/`；双显示器实测为后续验证项 |
 | 1 桌宠骨架 | 已完成 | P1-001 至 P1-007 已完成；8 小时 Live2D 长稳与 Provider 故障回归通过 |
-| 2 语音闭环 | 进行中 | P2-001 已完成；下一任务 P2-002 音频设备与识别设置 |
+| 2 语音闭环 | 进行中 | P2-001 已完成；P2-002 实现和自动验证完成，待人工验收 |
 | 3 记忆 v1 | 未开始 | 依赖数据库 PoC |
 | 4 屏幕理解 | 未开始 | 依赖 Capture/UIA PoC |
 | 5 情绪与主动性 | 未开始 | 依赖基础对话、记忆和 Avatar |
@@ -200,7 +200,7 @@
 - React + TypeScript 前端。
 - SQLite/SQLCipher 单一事实源；固定 `rusqlite 0.40.1` 的 SQLCipher vendored OpenSSL 构建与 `sqlite-vec 0.1.9` 静态自动扩展。WAL、版本化迁移和 vec0 索引重建已验证；FTS5 `unicode61` 不提供中文分词，阶段 3 必须单独处理。
 - 两个隔离 Worker：本地模型和工具执行。
-- 本地模型基线：P2-001 的 PTT 以独立 `local-model-worker.exe` 处理：主进程向 stdin 发送受长度限制的 16 kHz PCM 二进制协议，Worker 直接调用 Whisper DLL，原始音频不落盘。CUDA 后端必须同时满足可用显存至少 1.5 GiB 和 `ggml-cuda.dll` 实际加载；否则返回 CPU/8 线程结果。Worker 协议错误或超时不退出 UI。首版固定中文识别；音频设备、识别语言、常驻策略与 BGE-M3 并发调度留待后续子项。
+- 本地模型基线：P2-001 的 PTT 以独立 `local-model-worker.exe` 处理：主进程向 stdin 发送受长度限制的 16 kHz PCM 二进制协议，Worker 直接调用 Whisper DLL，原始音频不落盘。CUDA 后端必须同时满足可用显存至少 1.5 GiB 和 `ggml-cuda.dll` 实际加载；否则返回 CPU/8 线程结果。Worker 协议错误或超时不退出 UI。P2-002 允许从设置中选择系统默认/指定麦克风及中文/自动识别；常驻策略与 BGE-M3 并发调度留待后续子项。
 - Provider 按能力路由，不在领域层写死 MiMo SDK 或单一“默认大模型”；聊天/代码、视觉、TTS、STT、嵌入必须分别声明 Provider、模型和验证状态。系统托盘和标题栏均打开同一独立设置窗口，当前 Base URL/默认模型与鼠标穿透可在此管理，API Key 仅存 Windows 凭据管理器。
 - 本项目不设置 MiMo 月度费用硬上限，费用由用户自有渠道管理；正式 Provider Adapter 仍须记录 token、延迟、失败类别，并在未来收到 429 时尊重 `Retry-After`。
 - 默认屏幕感知关闭，首次启动引导选择。
@@ -527,6 +527,20 @@
 验证命令与结果：pnpm build、cargo check --bins --offline、cargo test --all-targets --offline、rustfmt --check（本次文件）通过。以 P0-006 的公开 11 秒 WAV 经 Worker stdin 输入验证：CUDA 实际载入 CUDA0 和 573.45 MiB 模型，完整结果约 1.11 s；强制 CPU 回退完整结果约 7.91 s；两条路径都有非空结果。错误协议输入返回结构化错误且 Worker 正常退出。2026-07-27 用户在真实桌宠窗口完成麦克风授权、按住录音和松开回填，确认中文能够正常识别。测试未创建音频输出文件，也未上传或记录任何音频正文。
 未解决问题：麦克风权限拒绝路径尚未人工走查；当前按次 Worker 不是常驻模型，未验证首段流式输出；音频设备/语言选择、VAD、TTS、打断和回声抑制属于后续 P2 子项；打包时需将 Worker 作为 sidecar 纳入发行物。
 建议下一任务：P2-002 音频设备与识别设置。只增加麦克风设备、识别语言和麦克风启用开关，并复用现有 PTT/Worker；不提前接入 TTS、常驻监听或云端音频。
+```
+
+### P2-002 任务交接
+
+```text
+任务 ID：P2-002
+状态：进行中（实现与自动验证完成，待人工验收）
+日期：2026-07-27
+目标：在设置窗口提供麦克风开关、输入设备和中文/自动识别设置，持久化后由现有 PTT 和 Whisper Worker 使用；不接入 TTS、常驻监听、云端音频或音色克隆。
+变更文件：src/audio/audioSettings.ts、src/audio/pttRecorder.ts、src/components/ChatPanel.tsx、src/components/SettingsWindow.tsx、src/App.css、src-tauri/src/settings.rs、src-tauri/src/lib.rs、src-tauri/src/local_model.rs、src-tauri/src/bin/local_model_worker.rs、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：非敏感声音设置并入 schema v3 settings.json，旧配置通过 serde 默认值迁移；麦克风默认启用、默认使用系统设备、识别语言默认中文。设备枚举不会主动申请权限；首次授权前允许显示通用设备名。PTT 每次开始前通过 IPC 读取最新设置，关闭麦克风或按键已松开时不调用 getUserMedia。指定设备使用 exact deviceId，失效、拒绝权限和设备被占用均显示明确错误。识别语言由主进程从持久化设置读取并以受限 --language 参数传给 Worker，只接受 zh 或 auto。
+验证命令与结果：pnpm build 通过；cargo test --all-targets --offline 通过（42 个库测试、2 个 Worker 测试、2 个 P0-008 测试）；本次 Rust 文件 rustfmt --check 和 git diff --check 通过。公开 JFK 11 秒 WAV 经内存协议送入 --language auto、CPU Worker，进程正常退出并返回非空内容。测试未保存或上传音频。
+未解决问题：等待用户在真实设置窗口确认设备列表和布局、选择设备后 PTT 生效、重开设置后配置恢复、自动识别可用，以及关闭麦克风后 PTT 不请求权限。麦克风权限拒绝路径仍建议人工走查；Worker sidecar 打包、TTS、打断、回声抑制和常驻策略不在本任务范围。
+建议下一任务：先完成本任务人工验收；通过后再登记 P2-003，不提前扩展语音范围。
 ```
 
 不要粘贴大段日志或代码 diff。只记录下一位 AI 能据此继续工作的事实。

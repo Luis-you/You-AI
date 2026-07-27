@@ -1,7 +1,7 @@
 # You AI 技术方案
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v2.0，阶段 0 PoC、阶段 1 桌宠骨架与 P2-001 已完成；阶段 2 下一任务为 P2-002 音频设备与识别设置。
+> 当前状态：v2.1，阶段 0 PoC、阶段 1 桌宠骨架与 P2-001 已完成；P2-002 已实现并等待人工验收。
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
@@ -148,7 +148,7 @@ flowchart TB
 
 Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。当前 `chat.stream` 采用异步 SSE Adapter，支持有界重试和 `Retry-After`；领域层按 `chat.stream`、`code.assist`、`vision.analyze`、`tts.stream`、`stt.transcribe`、`embed`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
 
-设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音和嵌入。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 的 PTT Worker 已接入，BGE-M3、TTS 播放链路与代码链路仍保持未接入状态。Provider Base URL、聊天/代码/视觉/TTS 路由由独立设置窗口管理；API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。非敏感设置持久化在运行时数据目录的 schema v2 `settings.json`；schema v1 的单一 `selectedModel` 自动迁移为聊天和代码路由。保存必须先成功落盘再更新内存，成功保存清除旧损坏警告；API Key 更新若随后落盘失败，必须恢复原凭据。
+设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音和嵌入。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 的 PTT Worker 已接入，BGE-M3、TTS 播放链路与代码链路仍保持未接入状态。Provider Base URL、聊天/代码/视觉/TTS 路由由独立设置窗口管理；API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。非敏感设置持久化在运行时数据目录的 schema v3 `settings.json`；schema v1 的单一 `selectedModel` 自动迁移为聊天和代码路由，旧文件缺少的声音设置采用安全默认值。保存必须先成功落盘再更新内存，成功保存清除旧损坏警告；API Key 更新若随后落盘失败，必须恢复原凭据。
 
 MiMo 文本适配器必须使用 `api-key` 请求头。`mimo-v2.5` 的响应和 SSE 事件可能同时包含 `reasoning_content` 与最终 `content`；UI、记忆、日志、诊断导出和工具输入只能使用 `content`，不得显示、持久化或转发 `reasoning_content`。流式调用需支持连接关闭式取消；输出预算必须覆盖模型的推理与最终文本，不能把“HTTP 200 但没有 content”误判为成功回复。
 
@@ -418,7 +418,7 @@ P1-006 的基础 Cue 只描述会话生命周期，不代表情绪：发出请�
 回复文本 -> 流式 TTS -> 音频缓冲 -> viseme/RMS -> Live2D 口型
 ```
 
-第一版先实现 PTT，再增加常驻唤醒。P2-001 的录音仅由聊天面板“按住说”主动触发，WebView 采集单声道 PCM 后立即停止音轨并把缓冲区交给独立 `local-model-worker.exe`；Worker 通过 stdin 二进制协议接收样本，直接调用 Whisper DLL，不创建 WAV 或其他原始音频临时文件。Worker 先检测 CUDA 和至少 1.5 GiB 空闲显存，实际加载 `ggml-cuda.dll` 后标记 CUDA；不可用时使用 CPU/8 线程。真实麦克风中文转写与输入框回填已验收。P2-002 再提供麦克风设备、识别语言和麦克风启用开关。用户开始说话时立即停止播报。TTS 期间启用回声抑制或暂停唤醒判定。
+第一版先实现 PTT，再增加常驻唤醒。P2-001 的录音仅由聊天面板“按住说”主动触发，WebView 采集单声道 PCM 后立即停止音轨并把缓冲区交给独立 `local-model-worker.exe`；Worker 通过 stdin 二进制协议接收样本，直接调用 Whisper DLL，不创建 WAV 或其他原始音频临时文件。Worker 先检测 CUDA 和至少 1.5 GiB 空闲显存，实际加载 `ggml-cuda.dll` 后标记 CUDA；不可用时使用 CPU/8 线程。真实麦克风中文转写与输入框回填已验收。P2-002 提供麦克风总开关、系统默认/指定输入设备和中文/自动识别；PTT 在采集前读取最新持久化设置，关闭麦克风时不请求权限，指定设备失效时不静默切换。用户开始说话时立即停止播报。TTS 期间启用回声抑制或暂停唤醒判定。
 
 MiMo TTS 的实际模型 ID、非流式 WAV、PCM16 流式协议与本地取消已验证；预置音色的发布授权以及参考音频的保留和删除方式仍需确认。音色克隆保持关闭，不上传任何克隆参考音频。
 
@@ -503,7 +503,7 @@ MiMo TTS 的实际模型 ID、非流式 WAV、PCM16 流式协议与本地取消�
 
 - Whisper 固定为 `large-v3-turbo` Q5_0，默认使用已验证的 CUDA 12.4 运行时；Worker 在启动时探测 CUDA，且可用显存至少为 1.5 GiB 时才加载，否则回退 CPU/8 线程。
 - BGE-M3 固定为 INT8 ONNX，默认 CPU/8 intra-op 线程按需加载。
-- P2-001 的 PTT 以单次独立 Local Model Worker 执行，主 UI 只等待受限 IPC 结果；Worker 异常、协议错误或超时只返回可见错误，不退出 UI。常驻策略、向量并发调度与长会话内存仍待后续 Worker 演进后复测。
+- P2-001 的 PTT 以单次独立 Local Model Worker 执行，主 UI 只等待受限 IPC 结果；Worker 异常、协议错误或超时只返回可见错误，不退出 UI。P2-002 的语言参数只接受 `zh` 或 `auto`，设备 ID 只用于 WebView 麦克风约束，不发送给 Worker。常驻策略、向量并发调度与长会话内存仍待后续 Worker 演进后复测。
 - 本地 STT 或嵌入模型不可用时，不自动上传语音、记忆或截图到云端；分别降级为文本输入和 FTS 关键词检索。
 - 8 GB 显存不运行 MiMo-V2-Flash 本地版本；Whisper 之外不新增首版 GPU 大模型。
 
@@ -570,7 +570,7 @@ F:\you_ai\
 
 ### 阶段 2：语音闭环
 
-实现 PTT、Whisper、TTS、打断、口型和音频设备设置。P2-001 的 PTT 与本地 Whisper 已完成；P2-002 先完成麦克风设备、识别语言和麦克风开关，再进入播放链路。退出条件是不会录入自身 TTS，静音立即生效，断网时本地 STT 可用。
+实现 PTT、Whisper、TTS、打断、口型和音频设备设置。P2-001 的 PTT 与本地 Whisper 已完成；P2-002 的麦克风设备、识别语言和麦克风开关已实现并等待人工验收。退出条件是不会录入自身 TTS，静音立即生效，断网时本地 STT 可用。
 
 ### 阶段 3：记忆 v1
 

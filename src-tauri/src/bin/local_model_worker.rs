@@ -245,6 +245,7 @@ fn run() -> Result<(String, &'static str), String> {
     let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
     let model_root = parse_model_root_argument(&arguments)?;
     let backend = parse_backend_argument(&arguments)?;
+    let language = parse_language_argument(&arguments)?;
     let samples = read_worker_request(io::stdin().lock())?;
     let samples = samples
         .into_iter()
@@ -253,7 +254,9 @@ fn run() -> Result<(String, &'static str), String> {
 
     if backend != "cpu" && cuda_is_usable(&model_root) {
         let cuda_directory = model_root.join("whisper-cuda").join("Release");
-        if let Ok((content, cuda_loaded)) = transcribe(&cuda_directory, &model_root, &samples) {
+        if let Ok((content, cuda_loaded)) =
+            transcribe(&cuda_directory, &model_root, &samples, &language)
+        {
             return Ok((content, if cuda_loaded { "cuda" } else { "cpu" }));
         }
         if backend == "cuda" {
@@ -264,7 +267,8 @@ fn run() -> Result<(String, &'static str), String> {
     }
 
     let cpu_directory = model_root.join("whisper").join("Release");
-    transcribe(&cpu_directory, &model_root, &samples).map(|(content, _)| (content, "cpu"))
+    transcribe(&cpu_directory, &model_root, &samples, &language)
+        .map(|(content, _)| (content, "cpu"))
 }
 
 fn parse_model_root_argument(arguments: &[OsString]) -> Result<PathBuf, String> {
@@ -296,6 +300,24 @@ fn parse_backend_argument(arguments: &[OsString]) -> Result<String, String> {
         }
     }
     Ok("auto".to_string())
+}
+
+fn parse_language_argument(arguments: &[OsString]) -> Result<String, String> {
+    let mut values = arguments.iter();
+    while let Some(argument) = values.next() {
+        if argument == "--language" {
+            let language = values
+                .next()
+                .ok_or_else(|| "--language 缺少值。".to_string())?
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            return match language.as_str() {
+                "zh" | "auto" => Ok(language),
+                _ => Err("--language 只能是 zh 或 auto。".to_string()),
+            };
+        }
+    }
+    Ok(DEFAULT_LANGUAGE.to_string())
 }
 
 fn read_worker_request(mut input: impl Read) -> Result<Vec<i16>, String> {
@@ -374,6 +396,7 @@ fn transcribe(
     directory: &Path,
     model_root: &Path,
     samples: &[f32],
+    recognition_language: &str,
 ) -> Result<(String, bool), String> {
     let backends = BackendRegistry::load(directory)?;
     let api = WhisperApi::load(directory)?;
@@ -382,7 +405,8 @@ fn transcribe(
         .join("ggml-large-v3-turbo-q5_0.bin");
     let model_path = CString::new(model_path.to_string_lossy().as_bytes())
         .map_err(|_| "Whisper 模型路径无效。".to_string())?;
-    let language = CString::new(DEFAULT_LANGUAGE).expect("static language has no null byte");
+    let language =
+        CString::new(recognition_language).map_err(|_| "Whisper 识别语言参数无效。".to_string())?;
 
     unsafe {
         let context = (api.init_from_file)(model_path.as_ptr());
@@ -450,11 +474,21 @@ mod tests {
             OsString::from("F:\\models"),
             OsString::from("--backend"),
             OsString::from("cuda"),
+            OsString::from("--language"),
+            OsString::from("auto"),
         ];
         assert_eq!(
             parse_model_root_argument(&arguments).expect("model root"),
             PathBuf::from("F:\\models")
         );
         assert_eq!(parse_backend_argument(&arguments).expect("backend"), "cuda");
+        assert_eq!(
+            parse_language_argument(&arguments).expect("language"),
+            "auto"
+        );
+        assert!(
+            parse_language_argument(&[OsString::from("--language"), OsString::from("en"),])
+                .is_err()
+        );
     }
 }
