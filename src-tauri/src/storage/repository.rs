@@ -105,12 +105,71 @@ impl Storage {
         connection
             .query_row(
                 "SELECT id, title, created_at, updated_at FROM conversations
-                 WHERE archived_at IS NULL ORDER BY updated_at DESC LIMIT 1",
+                 WHERE archived_at IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT 1",
                 [],
                 map_conversation,
             )
             .optional()
             .map_err(|error| format!("无法读取最近会话：{error}"))
+    }
+
+    pub(crate) fn get_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<ConversationRecord>, String> {
+        let connection = self.connection();
+        connection
+            .query_row(
+                "SELECT id, title, created_at, updated_at FROM conversations
+                 WHERE id = ?1 AND archived_at IS NULL",
+                params![conversation_id],
+                map_conversation,
+            )
+            .optional()
+            .map_err(|error| format!("无法读取会话：{error}"))
+    }
+
+    pub(crate) fn list_conversations(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<ConversationRecord>, String> {
+        let limit = limit.clamp(1, 100) as i64;
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT id, title, created_at, updated_at FROM conversations
+                 WHERE archived_at IS NULL
+                 ORDER BY updated_at DESC, rowid DESC LIMIT ?1",
+            )
+            .map_err(|error| format!("无法查询会话列表：{error}"))?;
+        let rows = statement
+            .query_map(params![limit], map_conversation)
+            .map_err(|error| format!("无法读取会话列表：{error}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("会话记录解析失败：{error}"))
+    }
+
+    pub(crate) fn delete_conversation(&self, conversation_id: &str) -> Result<bool, String> {
+        let mut connection = self.connection();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("无法开启删除会话事务：{error}"))?;
+        transaction
+            .execute(
+                "DELETE FROM memory_candidate_audits WHERE conversation_id = ?1",
+                params![conversation_id],
+            )
+            .map_err(|error| format!("无法清理会话的记忆提炼审计：{error}"))?;
+        let deleted = transaction
+            .execute(
+                "DELETE FROM conversations WHERE id = ?1 AND archived_at IS NULL",
+                params![conversation_id],
+            )
+            .map_err(|error| format!("无法删除会话：{error}"))?;
+        transaction
+            .commit()
+            .map_err(|error| format!("无法提交删除会话事务：{error}"))?;
+        Ok(deleted == 1)
     }
 
     #[cfg(test)]

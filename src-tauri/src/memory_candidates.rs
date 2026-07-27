@@ -1,5 +1,6 @@
 use crate::{
     provider::chat::{CallFinish, CallRecorder, CallStart, FailureCategory},
+    settings::ProviderAuthMode,
     storage::{memory::MemoryCandidateAudit, memory::NewMemory, Storage},
 };
 use reqwest::{StatusCode, Url};
@@ -11,6 +12,7 @@ const MAX_CANDIDATES_PER_TURN: usize = 2;
 const MAX_RESPONSE_BYTES: usize = 32 * 1024;
 const MIN_CONFIDENCE: f64 = 0.85;
 const MIN_IMPORTANCE: f64 = 0.40;
+const MEMORY_EXTRACTION_MAX_TOKENS: u16 = 1_024;
 const SYSTEM_PROMPT: &str = "你是长期记忆候选提取器。只依据用户消息中明确表达、且可能长期稳定的偏好、项目事实、工作流或关系信息生成候选。不要从助手内容、推测、问题、一次性状态或敏感信息生成候选。每个候选必须包含用户原文中的连续精确证据。最多返回 2 个候选；没有合格候选时返回空数组。只输出 JSON，不要 Markdown：{\"candidates\":[{\"type\":\"semantic|procedural|relationship\",\"subject\":\"简短主题\",\"content\":\"可独立理解的事实\",\"confidence\":0.0,\"importance\":0.0,\"evidence\":\"用户原文连续片段\"}] }";
 
 #[derive(Debug, Clone)]
@@ -25,7 +27,8 @@ pub(crate) struct CompletedTurnMemorySource {
 pub(crate) struct MemoryExtractionConfig {
     pub(crate) base_url: String,
     pub(crate) model: String,
-    pub(crate) api_key: String,
+    pub(crate) auth_mode: ProviderAuthMode,
+    pub(crate) api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -96,7 +99,7 @@ struct ExtractionSuccess {
 
 pub(crate) async fn process_completed_turn(
     storage: Arc<Storage>,
-    config: MemoryExtractionConfig,
+    config: Option<MemoryExtractionConfig>,
     source: CompletedTurnMemorySource,
 ) {
     if let Some((decision, reason_code)) = source_rejection(&source.user_content) {
@@ -109,15 +112,25 @@ pub(crate) async fn process_completed_turn(
         return;
     }
 
+    let Some(config) = config else {
+        let _ = storage.record_memory_candidate_audit(candidate_audit(
+            &source,
+            "failed",
+            "provider_configuration_failed",
+            "openai_compatible",
+        ));
+        return;
+    };
+
     let recorder: Arc<dyn CallRecorder> = storage.clone();
-    let extractor = match MimoMemoryExtractor::new(config, recorder) {
+    let extractor = match OpenAiMemoryExtractor::new(config, recorder) {
         Ok(extractor) => extractor,
         Err(()) => {
             let _ = storage.record_memory_candidate_audit(candidate_audit(
                 &source,
                 "failed",
                 "provider_configuration_failed",
-                "mimo",
+                "openai_compatible",
             ));
             return;
         }
@@ -129,7 +142,7 @@ pub(crate) async fn process_completed_turn(
             &source,
             "failed",
             "provider_request_failed",
-            "mimo",
+            "openai_compatible",
         ));
         return;
     };
@@ -139,7 +152,7 @@ pub(crate) async fn process_completed_turn(
             &source,
             "rejected_policy",
             "no_candidate",
-            "mimo",
+            "openai_compatible",
         ));
         return;
     }
@@ -152,11 +165,12 @@ pub(crate) async fn process_completed_turn(
                         &source,
                         "rejected_duplicate",
                         "duplicate",
-                        "mimo",
+                        "openai_compatible",
                     ));
                 }
                 Ok(false) => {
-                    let audit = candidate_audit(&source, "accepted", "accepted", "mimo");
+                    let audit =
+                        candidate_audit(&source, "accepted", "accepted", "openai_compatible");
                     if storage
                         .create_memory_with_candidate_audit(memory, audit)
                         .is_err()
@@ -165,7 +179,7 @@ pub(crate) async fn process_completed_turn(
                             &source,
                             "failed",
                             "storage_write_failed",
-                            "mimo",
+                            "openai_compatible",
                         ));
                     }
                 }
@@ -174,7 +188,7 @@ pub(crate) async fn process_completed_turn(
                         &source,
                         "failed",
                         "storage_check_failed",
-                        "mimo",
+                        "openai_compatible",
                     ));
                 }
             },
@@ -183,7 +197,7 @@ pub(crate) async fn process_completed_turn(
                     &source,
                     decision,
                     reason_code,
-                    "mimo",
+                    "openai_compatible",
                 ));
             }
         }
@@ -343,17 +357,24 @@ fn contains_card_like_number(value: &str) -> bool {
     (13..=19).contains(&digit_count)
 }
 
-struct MimoMemoryExtractor {
+struct OpenAiMemoryExtractor {
     client: reqwest::Client,
     endpoint: Url,
     model: String,
-    api_key: String,
+    auth_mode: ProviderAuthMode,
+    api_key: Option<String>,
     recorder: Arc<dyn CallRecorder>,
 }
 
-impl MimoMemoryExtractor {
+impl OpenAiMemoryExtractor {
     fn new(config: MemoryExtractionConfig, recorder: Arc<dyn CallRecorder>) -> Result<Self, ()> {
-        if config.model.trim().is_empty() || config.api_key.trim().is_empty() {
+        if config.model.trim().is_empty()
+            || (config.auth_mode != ProviderAuthMode::None
+                && config
+                    .api_key
+                    .as_deref()
+                    .is_none_or(|key| key.trim().is_empty()))
+        {
             return Err(());
         }
         let endpoint = Url::parse(&format!(
@@ -373,6 +394,7 @@ impl MimoMemoryExtractor {
             client,
             endpoint,
             model: config.model,
+            auth_mode: config.auth_mode,
             api_key: config.api_key,
             recorder,
         })
@@ -382,7 +404,7 @@ impl MimoMemoryExtractor {
         let call_id = self
             .recorder
             .begin(&CallStart {
-                provider: "mimo",
+                provider: "openai_compatible",
                 capability: "memory.extract",
                 model: self.model.clone(),
             })
@@ -438,17 +460,21 @@ impl MimoMemoryExtractor {
                 },
             ],
             temperature: 0.0,
-            max_tokens: 384,
+            max_tokens: MEMORY_EXTRACTION_MAX_TOKENS,
             stream: false,
         };
-        let response = self
-            .client
-            .post(self.endpoint.clone())
-            .header("api-key", &self.api_key)
-            .json(&request)
-            .send()
-            .await
-            .map_err(request_failure)?;
+        let request = self.client.post(self.endpoint.clone()).json(&request);
+        let request = match self.auth_mode {
+            ProviderAuthMode::ApiKey => request.header(
+                "api-key",
+                self.api_key.as_deref().expect("validated api-key auth"),
+            ),
+            ProviderAuthMode::Bearer => {
+                request.bearer_auth(self.api_key.as_deref().expect("validated bearer auth"))
+            }
+            ProviderAuthMode::None => request,
+        };
+        let response = request.send().await.map_err(request_failure)?;
         let status = response.status();
         if !status.is_success() {
             return Err(status_failure(status));
@@ -534,9 +560,11 @@ fn status_failure(status: StatusCode) -> ExtractionFailure {
 mod tests {
     use super::*;
     use std::{
+        fs,
         future::Future,
         io::{Read, Write},
         net::TcpListener,
+        path::PathBuf,
         sync::Mutex,
         thread,
     };
@@ -656,6 +684,71 @@ mod tests {
     }
 
     #[test]
+    fn missing_provider_configuration_is_recorded_without_memory_content() {
+        run_async(async {
+            let dir = temp_storage_dir("missing-config");
+            let storage = Arc::new(Storage::open_in_dir(&dir).expect("open storage"));
+            let source = stored_turn(&storage, "我喜欢黑色。");
+
+            process_completed_turn(storage.clone(), None, source).await;
+
+            let status = storage
+                .latest_memory_candidate_audit()
+                .expect("read audit status")
+                .expect("configuration audit");
+            assert_eq!(status.decision, "failed");
+            assert_eq!(status.reason_code, "provider_configuration_failed");
+            assert!(storage
+                .list_active_memories(10)
+                .expect("list memories")
+                .is_empty());
+            drop(storage);
+            fs::remove_dir_all(dir).expect("remove test storage");
+        });
+    }
+
+    #[test]
+    fn explicit_preference_is_saved_with_openai_compatible_audit() {
+        run_async(async {
+            let payload = r#"{"candidates":[{"type":"semantic","subject":"颜色偏好","content":"用户喜欢黑色。","confidence":0.96,"importance":0.7,"evidence":"我喜欢黑色"}]}"#;
+            let response_body = format!(
+                r#"{{"choices":[{{"message":{{"content":{}}}}}],"usage":{{"prompt_tokens":21,"completion_tokens":12}}}}"#,
+                serde_json::to_string(payload).expect("encode candidate payload")
+            );
+            let server = MockServer::start(response_body);
+            let dir = temp_storage_dir("explicit-preference");
+            let storage = Arc::new(Storage::open_in_dir(&dir).expect("open storage"));
+            let source = stored_turn(&storage, "我喜欢黑色。");
+
+            process_completed_turn(
+                storage.clone(),
+                Some(MemoryExtractionConfig {
+                    base_url: server.base_url,
+                    model: "memory-test".to_string(),
+                    auth_mode: ProviderAuthMode::None,
+                    api_key: None,
+                }),
+                source,
+            )
+            .await;
+
+            let memories = storage
+                .list_active_memories(10)
+                .expect("list accepted memories");
+            assert_eq!(memories.len(), 1);
+            assert_eq!(memories[0].subject, "颜色偏好");
+            let status = storage
+                .latest_memory_candidate_audit()
+                .expect("read audit status")
+                .expect("accepted audit");
+            assert_eq!(status.decision, "accepted");
+            assert_eq!(status.extractor, "openai_compatible");
+            drop(storage);
+            fs::remove_dir_all(dir).expect("remove test storage");
+        });
+    }
+
+    #[test]
     fn extractor_sends_only_the_user_source_to_local_mock_and_records_metrics() {
         run_async(async {
             let payload = r#"{"candidates":[{"type":"semantic","subject":"回复风格","content":"用户偏好简洁直接的中文回复。","confidence":0.9,"importance":0.6,"evidence":"长期偏好简洁直接的中文回复"}]}"#;
@@ -665,11 +758,12 @@ mod tests {
             );
             let server = MockServer::start(response_body);
             let recorder = Arc::new(MemoryRecorder::default());
-            let extractor = MimoMemoryExtractor::new(
+            let extractor = OpenAiMemoryExtractor::new(
                 MemoryExtractionConfig {
                     base_url: server.base_url.clone(),
                     model: "mimo-test".to_string(),
-                    api_key: "test-key".to_string(),
+                    auth_mode: ProviderAuthMode::ApiKey,
+                    api_key: Some("test-key".to_string()),
                 },
                 recorder.clone(),
             )
@@ -690,6 +784,7 @@ mod tests {
             assert!(!body.contains("assistant-only-content"));
             assert!(!body.contains("test-key"));
             assert!(body.contains(r#""stream":false"#));
+            assert!(body.contains(r#""max_tokens":1024"#));
             assert_eq!(
                 recorder.starts.lock().expect("starts")[0].capability,
                 "memory.extract"
@@ -708,6 +803,37 @@ mod tests {
             .build()
             .expect("build test runtime")
             .block_on(future);
+    }
+
+    fn stored_turn(storage: &Storage, user_content: &str) -> CompletedTurnMemorySource {
+        let (conversation, user, assistant) = storage
+            .append_completed_turn(crate::storage::CompletedTurn {
+                conversation_id: None,
+                new_conversation_title: "memory test",
+                user_content,
+                assistant_content: "知道了。",
+                model: "chat-test",
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+            .expect("save source turn");
+        CompletedTurnMemorySource {
+            conversation_id: conversation.id,
+            user_message_id: user.id,
+            assistant_message_id: assistant.id,
+            user_content: user_content.to_string(),
+        }
+    }
+
+    fn temp_storage_dir(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "you-ai-memory-candidate-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos()
+        ))
     }
 
     fn read_request(socket: &mut std::net::TcpStream) -> Vec<u8> {

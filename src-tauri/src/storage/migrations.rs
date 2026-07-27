@@ -208,6 +208,106 @@ const MIGRATIONS: &[(i64, &str)] = &[
             ON memory_candidate_audits(conversation_id, created_at DESC);
         ",
     ),
+    (
+        6,
+        "
+        CREATE VIRTUAL TABLE memory_fts USING fts5(
+            memory_id UNINDEXED,
+            subject,
+            content,
+            search_terms,
+            tokenize = 'unicode61 remove_diacritics 2'
+        );
+        ",
+    ),
+    (
+        7,
+        "
+        CREATE TABLE memory_embeddings (
+            memory_id TEXT PRIMARY KEY REFERENCES memory_items(id) ON DELETE RESTRICT,
+            model_id TEXT NOT NULL
+                CHECK (length(model_id) BETWEEN 1 AND 128),
+            source_updated_at TEXT NOT NULL
+                CHECK (julianday(source_updated_at) IS NOT NULL),
+            vector_rowid INTEGER NOT NULL UNIQUE,
+            indexed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                CHECK (julianday(indexed_at) IS NOT NULL)
+        );
+
+        CREATE INDEX idx_memory_embeddings_model
+            ON memory_embeddings(model_id, source_updated_at);
+
+        CREATE VIRTUAL TABLE memory_vec USING vec0(
+            embedding float[1024],
+            +memory_id TEXT
+        );
+        ",
+    ),
+    (
+        8,
+        "
+        CREATE TABLE memory_deletion_audits (
+            id TEXT PRIMARY KEY
+                CHECK (length(id) BETWEEN 1 AND 64),
+            requested_memory_id TEXT NOT NULL
+                CHECK (length(requested_memory_id) BETWEEN 1 AND 64),
+            reason_code TEXT NOT NULL
+                CHECK (reason_code = 'user_requested'),
+            deleted_item_count INTEGER NOT NULL CHECK (deleted_item_count > 0),
+            deleted_version_count INTEGER NOT NULL CHECK (deleted_version_count >= 0),
+            deleted_candidate_audit_count INTEGER NOT NULL
+                CHECK (deleted_candidate_audit_count >= 0),
+            deleted_search_index_count INTEGER NOT NULL
+                CHECK (deleted_search_index_count >= 0),
+            deleted_vector_count INTEGER NOT NULL CHECK (deleted_vector_count >= 0),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+
+        CREATE INDEX idx_memory_deletion_audits_created_at
+            ON memory_deletion_audits(created_at DESC);
+        ",
+    ),
+    (
+        9,
+        "
+        ALTER TABLE memory_candidate_audits RENAME TO memory_candidate_audits_v8;
+
+        CREATE TABLE memory_candidate_audits (
+            id TEXT PRIMARY KEY
+                CHECK (length(id) BETWEEN 1 AND 64),
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE RESTRICT,
+            source_user_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE RESTRICT,
+            source_assistant_message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE RESTRICT,
+            memory_id TEXT REFERENCES memory_items(id) ON DELETE RESTRICT,
+            decision TEXT NOT NULL CHECK (decision IN (
+                'accepted', 'rejected_sensitive', 'rejected_policy',
+                'rejected_duplicate', 'rejected_invalid', 'failed'
+            )),
+            reason_code TEXT NOT NULL
+                CHECK (length(reason_code) BETWEEN 1 AND 64),
+            extractor TEXT NOT NULL
+                CHECK (extractor IN ('local_rule', 'mimo', 'openai_compatible')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            CHECK (
+                (decision = 'accepted' AND memory_id IS NOT NULL)
+                OR (decision <> 'accepted' AND memory_id IS NULL)
+            )
+        );
+
+        INSERT INTO memory_candidate_audits (
+            id, conversation_id, source_user_message_id, source_assistant_message_id,
+            memory_id, decision, reason_code, extractor, created_at
+        )
+        SELECT id, conversation_id, source_user_message_id, source_assistant_message_id,
+               memory_id, decision, reason_code, extractor, created_at
+        FROM memory_candidate_audits_v8;
+
+        DROP TABLE memory_candidate_audits_v8;
+
+        CREATE INDEX idx_memory_candidate_audits_source
+            ON memory_candidate_audits(conversation_id, created_at DESC);
+        ",
+    ),
 ];
 
 // 仅测试用于断言迁移全部应用。
@@ -272,6 +372,7 @@ mod tests {
 
     #[test]
     fn upgrade_preserves_existing_message_order() {
+        super::super::register_vec_extension().expect("register sqlite-vec extension");
         let mut connection = Connection::open_in_memory().expect("open database");
         connection
             .execute_batch(
@@ -325,6 +426,7 @@ mod tests {
 
     #[test]
     fn latest_schema_contains_provider_and_memory_records() {
+        super::super::register_vec_extension().expect("register sqlite-vec extension");
         let mut connection = Connection::open_in_memory().expect("open database");
 
         let version = apply(&mut connection).expect("apply migrations");
@@ -352,7 +454,15 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("read memory_candidate_audits columns");
 
-        assert_eq!(version, 5);
+        let deletion_audit_columns = connection
+            .prepare("PRAGMA table_info(memory_deletion_audits)")
+            .expect("prepare deletion audit columns")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query deletion audit columns")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("read deletion audit columns");
+
+        assert_eq!(version, 9);
         assert!(columns.contains(&"model".to_string()));
         assert!(columns.contains(&"latency_ms".to_string()));
         assert!(columns.contains(&"failure_category".to_string()));
@@ -361,6 +471,26 @@ mod tests {
         assert!(memory_columns.contains(&"canonical_key".to_string()));
         assert!(candidate_columns.contains(&"decision".to_string()));
         assert!(candidate_columns.contains(&"source_user_message_id".to_string()));
+        assert!(deletion_audit_columns.contains(&"requested_memory_id".to_string()));
+        assert!(deletion_audit_columns.contains(&"deleted_item_count".to_string()));
+        assert!(!deletion_audit_columns.contains(&"content".to_string()));
+        assert!(!deletion_audit_columns.contains(&"subject".to_string()));
+        assert!(connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_fts'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .expect("read memory fts schema")
+            .contains("fts5"));
+        assert!(connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_vec'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .expect("read memory vector schema")
+            .contains("vec0"));
         assert_eq!(
             connection
                 .query_row("SELECT COUNT(*) FROM memory_versions", [], |row| row
@@ -371,7 +501,83 @@ mod tests {
     }
 
     #[test]
+    fn version_nine_preserves_audits_and_accepts_openai_compatible_extractor() {
+        super::super::register_vec_extension().expect("register sqlite-vec extension");
+        let mut connection = Connection::open_in_memory().expect("open database");
+        connection
+            .execute_batch(
+                "CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 );",
+            )
+            .expect("create migration table");
+        for (version, sql) in MIGRATIONS.iter().take(8) {
+            connection
+                .execute_batch(sql)
+                .expect("apply pre-version-nine schema");
+            connection
+                .execute(
+                    "INSERT INTO schema_migrations (version) VALUES (?1)",
+                    params![version],
+                )
+                .expect("mark pre-version-nine migration");
+        }
+        connection
+            .execute("INSERT INTO conversations (id) VALUES ('conversation')", [])
+            .expect("insert conversation");
+        connection
+            .execute(
+                "INSERT INTO messages (id, conversation_id, role, content, sequence)
+                 VALUES ('user', 'conversation', 'user', 'preference', 0),
+                        ('assistant', 'conversation', 'assistant', 'acknowledged', 1)",
+                [],
+            )
+            .expect("insert source messages");
+        connection
+            .execute(
+                "INSERT INTO memory_candidate_audits (
+                    id, conversation_id, source_user_message_id, source_assistant_message_id,
+                    decision, reason_code, extractor
+                 ) VALUES (
+                    'legacy-audit', 'conversation', 'user', 'assistant',
+                    'failed', 'provider_request_failed', 'mimo'
+                 )",
+                [],
+            )
+            .expect("insert legacy audit");
+
+        assert_eq!(
+            apply(&mut connection).expect("upgrade to version nine"),
+            latest_version()
+        );
+        assert_eq!(
+            connection
+                .query_row(
+                    "SELECT extractor FROM memory_candidate_audits WHERE id = 'legacy-audit'",
+                    [],
+                    |row| row.get::<_, String>(0),
+                )
+                .expect("read preserved audit"),
+            "mimo"
+        );
+        connection
+            .execute(
+                "INSERT INTO memory_candidate_audits (
+                    id, conversation_id, source_user_message_id, source_assistant_message_id,
+                    decision, reason_code, extractor
+                 ) VALUES (
+                    'new-audit', 'conversation', 'user', 'assistant',
+                    'failed', 'provider_request_failed', 'openai_compatible'
+                 )",
+                [],
+            )
+            .expect("insert openai-compatible audit");
+    }
+
+    #[test]
     fn version_five_upgrade_preserves_existing_duplicate_memories() {
+        super::super::register_vec_extension().expect("register sqlite-vec extension");
         let mut connection = Connection::open_in_memory().expect("open database");
         connection
             .execute_batch(
@@ -403,7 +609,10 @@ mod tests {
                 .expect("insert legacy duplicate memory");
         }
 
-        assert_eq!(apply(&mut connection).expect("upgrade to version five"), 5);
+        assert_eq!(
+            apply(&mut connection).expect("upgrade to latest version"),
+            latest_version()
+        );
         assert_eq!(
             connection
                 .query_row(

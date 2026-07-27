@@ -16,7 +16,7 @@ use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, OnceLock},
 };
 
 const DATABASE_FILE: &str = "you-ai.db";
@@ -41,6 +41,7 @@ pub(crate) struct StorageStatus {
 impl Storage {
     /// 在指定数据目录打开（不存在则创建）加密数据库并应用迁移。
     pub(crate) fn open_in_dir(data_dir: &Path) -> Result<Self, String> {
+        register_vec_extension()?;
         fs::create_dir_all(data_dir)
             .map_err(|error| format!("无法创建数据目录 {}：{error}", data_dir.display()))?;
 
@@ -66,6 +67,7 @@ impl Storage {
         }
 
         let schema_version = migrations::apply(&mut connection)?;
+        memory::ensure_search_index(&mut connection)?;
 
         Ok(Self {
             connection: Mutex::new(connection),
@@ -91,6 +93,22 @@ impl Storage {
     }
 }
 
+fn register_vec_extension() -> Result<(), String> {
+    static REGISTRATION: OnceLock<Result<(), String>> = OnceLock::new();
+    REGISTRATION
+        .get_or_init(|| unsafe {
+            let result = rusqlite::ffi::sqlite3_auto_extension(Some(std::mem::transmute(
+                sqlite_vec::sqlite3_vec_init as *const (),
+            )));
+            if result == rusqlite::ffi::SQLITE_OK {
+                Ok(())
+            } else {
+                Err(format!("无法注册 sqlite-vec 扩展，错误码：{result}"))
+            }
+        })
+        .clone()
+}
+
 fn new_record_id() -> Result<String, String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|error| format!("无法生成记录 ID：{error}"))?;
@@ -103,7 +121,11 @@ fn configure_cipher(connection: &Connection, key_hex: &str) -> Result<(), String
         .pragma_update(None, "key", format!("x'{key_hex}'"))
         .map_err(|error| format!("无法设置数据库密钥：{error}"))?;
     connection
-        .execute_batch("PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;")
+        .execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA trusted_schema = OFF;
+             PRAGMA secure_delete = ON;",
+        )
         .map_err(|error| format!("无法应用数据库安全配置：{error}"))?;
     Ok(())
 }
@@ -121,6 +143,7 @@ pub(crate) fn default_data_dir() -> Result<PathBuf, String> {
 mod tests {
     use super::memory::{MemoryCandidateAudit, NewMemory};
     use super::*;
+    use crate::embeddings::{BGE_M3_MODEL_ID, EMBEDDING_DIMENSION};
 
     fn temp_data_dir(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -185,6 +208,123 @@ mod tests {
         assert_eq!(messages[0].role, "user");
         assert_eq!(messages[1].model.as_deref(), Some("mimo-v2.5"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conversation_list_and_direct_lookup_keep_independent_threads_available() {
+        let dir = temp_data_dir("conversation-list");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let first = storage
+            .create_conversation(Some("第一个话题"))
+            .expect("create first conversation");
+        let second = storage
+            .create_conversation(Some("第二个话题"))
+            .expect("create second conversation");
+
+        let conversations = storage.list_conversations(50).expect("list conversations");
+        assert_eq!(conversations.len(), 2);
+        assert_eq!(conversations[0].id, second.id);
+        assert_eq!(conversations[1].id, first.id);
+        assert_eq!(
+            storage
+                .get_conversation(&first.id)
+                .expect("lookup first conversation")
+                .expect("first conversation exists")
+                .title
+                .as_deref(),
+            Some("第一个话题")
+        );
+        assert!(storage
+            .get_conversation("missing-conversation")
+            .expect("lookup missing conversation")
+            .is_none());
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_conversation_removes_messages_and_audits_but_keeps_long_term_memory() {
+        let dir = temp_data_dir("conversation-delete");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let conversation = storage
+            .create_conversation(Some("待删除对话"))
+            .expect("create conversation");
+        let user_message = storage
+            .append_message(NewMessage {
+                conversation_id: &conversation.id,
+                role: "user",
+                content: "用户消息",
+                status: "completed",
+                model: None,
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+            .expect("append user message");
+        let assistant_message = storage
+            .append_message(NewMessage {
+                conversation_id: &conversation.id,
+                role: "assistant",
+                content: "助手消息",
+                status: "completed",
+                model: Some("test-model"),
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+            .expect("append assistant message");
+        let memory = storage
+            .create_memory_with_candidate_audit(
+                NewMemory {
+                    memory_type: "semantic",
+                    content: "长期记忆独立保留",
+                    subject: "测试用户",
+                    source_event_id: Some(&user_message.id),
+                    confidence: 0.95,
+                    importance: 0.8,
+                    sensitivity: "normal",
+                    valid_from: None,
+                    valid_to: None,
+                },
+                MemoryCandidateAudit {
+                    conversation_id: &conversation.id,
+                    source_user_message_id: &user_message.id,
+                    source_assistant_message_id: &assistant_message.id,
+                    decision: "accepted",
+                    reason_code: "test",
+                    extractor: "local_rule",
+                },
+            )
+            .expect("create memory with audit");
+
+        assert!(storage
+            .delete_conversation(&conversation.id)
+            .expect("delete conversation"));
+        assert!(storage
+            .get_conversation(&conversation.id)
+            .expect("lookup deleted conversation")
+            .is_none());
+        assert!(storage
+            .list_messages(&conversation.id)
+            .expect("list deleted conversation messages")
+            .is_empty());
+        assert!(storage
+            .latest_memory_candidate_audit()
+            .expect("read remaining audit")
+            .is_none());
+        assert_eq!(
+            storage
+                .get_memory(&memory.id)
+                .expect("lookup retained memory")
+                .expect("memory remains")
+                .content,
+            "长期记忆独立保留"
+        );
+        assert!(!storage
+            .delete_conversation(&conversation.id)
+            .expect("delete missing conversation"));
+
+        drop(storage);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -478,6 +618,12 @@ mod tests {
             valid_from: Some("2026-07-27T10:00:00Z"),
             valid_to: None,
         }
+    }
+
+    fn unit_embedding(axis: usize) -> Vec<f32> {
+        let mut embedding = vec![0.0; EMBEDDING_DIMENSION];
+        embedding[axis] = 1.0;
+        embedding
     }
 
     #[test]
@@ -874,6 +1020,672 @@ mod tests {
         assert_eq!(versions[1].change_reason.as_deref(), Some("用户要求删除"));
 
         drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_delete_removes_the_entire_revision_chain_without_touching_chat_history() {
+        let dir = temp_data_dir("memory-hard-delete");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let (conversation, user, assistant) = storage
+            .append_completed_turn(CompletedTurn {
+                conversation_id: None,
+                new_conversation_title: "记忆删除测试",
+                user_content: "我长期偏好在安静的环境工作。",
+                assistant_content: "我会记住这个偏好。",
+                model: "mimo-v2.5",
+                prompt_tokens: None,
+                completion_tokens: None,
+            })
+            .expect("save source turn");
+        let original = storage
+            .create_memory_with_candidate_audit(
+                NewMemory {
+                    source_event_id: Some(&user.id),
+                    ..sample_memory("用户长期偏好在安静的环境工作。")
+                },
+                MemoryCandidateAudit {
+                    conversation_id: &conversation.id,
+                    source_user_message_id: &user.id,
+                    source_assistant_message_id: &assistant.id,
+                    decision: "accepted",
+                    reason_code: "accepted",
+                    extractor: "mimo",
+                },
+            )
+            .expect("create original memory");
+        let corrected = storage
+            .supersede_memory(
+                &original.id,
+                NewMemory {
+                    content: "用户目前偏好在有轻微白噪音的环境工作。",
+                    source_event_id: Some(&user.id),
+                    ..sample_memory("unused")
+                },
+                "用户主动纠正",
+            )
+            .expect("correct memory");
+        storage
+            .replace_memory_embedding(&corrected.id, BGE_M3_MODEL_ID, &unit_embedding(7))
+            .expect("index corrected memory");
+
+        let receipt = storage
+            .hard_delete_memory_chain(&corrected.id)
+            .expect("hard delete memory chain");
+
+        assert_eq!(receipt.deleted_item_count, 2);
+        assert_eq!(receipt.deleted_version_count, 3);
+        assert_eq!(receipt.deleted_candidate_audit_count, 1);
+        assert_eq!(receipt.deleted_search_index_count, 1);
+        assert_eq!(receipt.deleted_vector_count, 1);
+        assert!(storage
+            .get_memory(&original.id)
+            .expect("read original")
+            .is_none());
+        assert!(storage
+            .get_memory(&corrected.id)
+            .expect("read corrected")
+            .is_none());
+        assert!(storage
+            .list_active_memories(10)
+            .expect("list active memories")
+            .is_empty());
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_versions", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count memory versions"),
+            0
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_fts", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count keyword index rows"),
+            0
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_embeddings", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count vector metadata rows"),
+            0
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_vec", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count vector rows"),
+            0
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_candidate_audits", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .expect("count candidate audits"),
+            0
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row(
+                    "SELECT deleted_item_count, deleted_version_count
+                     FROM memory_deletion_audits",
+                    [],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .expect("read deletion audit"),
+            (2, 3)
+        );
+        assert_eq!(
+            storage
+                .list_messages(&conversation.id)
+                .expect("read preserved chat history")
+                .len(),
+            2
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hard_delete_rolls_back_when_deletion_audit_cannot_be_written() {
+        let dir = temp_data_dir("memory-hard-delete-rollback");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let memory = storage
+            .create_memory(sample_memory("用户喜欢在上午处理复杂任务。"))
+            .expect("create memory");
+        storage
+            .replace_memory_embedding(&memory.id, BGE_M3_MODEL_ID, &unit_embedding(8))
+            .expect("index memory");
+        storage
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER fail_memory_deletion_audit
+                 BEFORE INSERT ON memory_deletion_audits
+                 BEGIN
+                    SELECT RAISE(ABORT, 'forced deletion audit failure');
+                 END;",
+            )
+            .expect("install deletion audit failure trigger");
+
+        assert!(storage.hard_delete_memory_chain(&memory.id).is_err());
+        storage
+            .connection()
+            .execute_batch("DROP TRIGGER fail_memory_deletion_audit")
+            .expect("remove deletion audit failure trigger");
+
+        assert_eq!(
+            storage
+                .get_memory(&memory.id)
+                .expect("read memory after rollback")
+                .expect("memory remains")
+                .content,
+            "用户喜欢在上午处理复杂任务。"
+        );
+        assert_eq!(
+            storage
+                .list_memory_versions(&memory.id)
+                .expect("read versions after rollback")
+                .len(),
+            1
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_fts", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count preserved keyword index"),
+            1
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_embeddings", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count preserved vector metadata"),
+            1
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chinese_and_ascii_memory_keyword_search_are_available() {
+        let dir = temp_data_dir("memory-search");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let memory = storage
+            .create_memory(NewMemory {
+                content: "用户长期偏好简洁直接的中文回复，并在使用 MiMo v2。",
+                ..sample_memory("unused")
+            })
+            .expect("create searchable memory");
+
+        for query in ["中文回复", "简洁", "MiMo v2"] {
+            let results = storage
+                .search_active_memories(query, 10)
+                .expect("search memory");
+            assert_eq!(results.len(), 1, "query: {query}");
+            assert_eq!(results[0].id, memory.id, "query: {query}");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_keyword_search_rejects_short_or_fts_syntax_queries() {
+        let dir = temp_data_dir("memory-search-validation");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+
+        for query in ["中", "中文*", "\"中文\"", "中文 OR 回复"] {
+            assert!(
+                storage.search_active_memories(query, 10).is_err(),
+                "query should be rejected: {query}"
+            );
+        }
+        assert!(storage.search_active_memories("中文", 0).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrected_or_deleted_memory_is_removed_from_keyword_search() {
+        let dir = temp_data_dir("memory-search-lifecycle");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let original = storage
+            .create_memory(sample_memory("用户偏好深色主题。"))
+            .expect("create original memory");
+        let corrected = storage
+            .supersede_memory(
+                &original.id,
+                NewMemory {
+                    content: "用户现在偏好浅色主题。",
+                    valid_from: None,
+                    ..sample_memory("unused")
+                },
+                "用户纠正",
+            )
+            .expect("correct memory");
+
+        assert!(storage
+            .search_active_memories("深色", 10)
+            .expect("search old memory")
+            .is_empty());
+        let corrected_results = storage
+            .search_active_memories("浅色", 10)
+            .expect("search corrected memory");
+        assert_eq!(corrected_results.len(), 1);
+        assert_eq!(corrected_results[0].id, corrected.id);
+
+        storage
+            .soft_delete_memory(&corrected.id, "用户要求删除")
+            .expect("delete corrected memory");
+        assert!(storage
+            .search_active_memories("浅色", 10)
+            .expect("search deleted memory")
+            .is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vector_index_tracks_pending_records_staleness_and_nearest_neighbors() {
+        let dir = temp_data_dir("memory-vector-search");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let dark = storage
+            .create_memory(NewMemory {
+                content: "用户偏好深色主题。",
+                subject: "界面主题",
+                ..sample_memory("unused")
+            })
+            .expect("create dark preference");
+        let light = storage
+            .create_memory(NewMemory {
+                content: "用户偏好浅色主题。",
+                subject: "界面主题",
+                ..sample_memory("unused")
+            })
+            .expect("create light preference");
+
+        let pending = storage
+            .list_pending_memory_embeddings(BGE_M3_MODEL_ID, 10)
+            .expect("list pending embeddings");
+        assert_eq!(pending.len(), 2);
+        assert!(pending.iter().any(|memory| memory.memory_id == dark.id));
+        assert!(pending.iter().any(|memory| memory.memory_id == light.id));
+
+        let dark_embedding = unit_embedding(0);
+        let light_embedding = unit_embedding(1);
+        storage
+            .replace_memory_embedding(&dark.id, BGE_M3_MODEL_ID, &dark_embedding)
+            .expect("index dark preference");
+        storage
+            .replace_memory_embedding(&light.id, BGE_M3_MODEL_ID, &light_embedding)
+            .expect("index light preference");
+        assert!(storage
+            .list_pending_memory_embeddings(BGE_M3_MODEL_ID, 10)
+            .expect("list indexed memories")
+            .is_empty());
+
+        let nearest = storage
+            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &dark_embedding, 1)
+            .expect("search nearest vector");
+        assert_eq!(nearest.len(), 1);
+        assert_eq!(nearest[0].id, dark.id);
+
+        storage
+            .connection()
+            .execute(
+                "UPDATE memory_items SET updated_at = '2030-01-01T00:00:00.000Z' WHERE id = ?1",
+                rusqlite::params![dark.id],
+            )
+            .expect("make vector source stale");
+        let stale = storage
+            .list_pending_memory_embeddings(BGE_M3_MODEL_ID, 10)
+            .expect("list stale embedding");
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].memory_id, dark.id);
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn correction_deletion_and_rebuild_remove_or_requeue_vector_indexes() {
+        let dir = temp_data_dir("memory-vector-lifecycle");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let original = storage
+            .create_memory(sample_memory("用户偏好深色主题。"))
+            .expect("create original memory");
+        let original_embedding = unit_embedding(2);
+        storage
+            .replace_memory_embedding(&original.id, BGE_M3_MODEL_ID, &original_embedding)
+            .expect("index original memory");
+
+        let replacement = storage
+            .supersede_memory(
+                &original.id,
+                NewMemory {
+                    content: "用户现在偏好浅色主题。",
+                    valid_from: None,
+                    ..sample_memory("unused")
+                },
+                "用户纠正",
+            )
+            .expect("correct memory");
+        assert!(storage
+            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &original_embedding, 10)
+            .expect("search corrected vector")
+            .is_empty());
+        assert_eq!(
+            storage
+                .list_pending_memory_embeddings(BGE_M3_MODEL_ID, 10)
+                .expect("list replacement pending embeddings")[0]
+                .memory_id,
+            replacement.id
+        );
+
+        let replacement_embedding = unit_embedding(3);
+        storage
+            .replace_memory_embedding(&replacement.id, BGE_M3_MODEL_ID, &replacement_embedding)
+            .expect("index replacement memory");
+        storage
+            .soft_delete_memory(&replacement.id, "用户要求删除")
+            .expect("delete replacement memory");
+        assert!(storage
+            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &replacement_embedding, 10)
+            .expect("search deleted vector")
+            .is_empty());
+
+        let active = storage
+            .create_memory(sample_memory("用户偏好自动保存设置。"))
+            .expect("create active memory");
+        let active_embedding = unit_embedding(4);
+        storage
+            .replace_memory_embedding(&active.id, BGE_M3_MODEL_ID, &active_embedding)
+            .expect("index active memory");
+        storage
+            .rebuild_memory_vector_index()
+            .expect("clear rebuildable vector index");
+        assert!(storage
+            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &active_embedding, 10)
+            .expect("search rebuilt vector index")
+            .is_empty());
+        let pending = storage
+            .list_pending_memory_embeddings(BGE_M3_MODEL_ID, 10)
+            .expect("list requeued embeddings");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].memory_id, active.id);
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vector_index_rejects_invalid_input_and_rolls_back_failed_metadata_write() {
+        let dir = temp_data_dir("memory-vector-validation");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let memory = storage
+            .create_memory(sample_memory("用户偏好快捷键操作。"))
+            .expect("create memory");
+        let embedding = unit_embedding(5);
+
+        assert!(storage.list_pending_memory_embeddings("BGE-M3", 1).is_err());
+        assert!(storage
+            .list_pending_memory_embeddings(BGE_M3_MODEL_ID, 0)
+            .is_err());
+        assert!(storage
+            .replace_memory_embedding(&memory.id, BGE_M3_MODEL_ID, &embedding[..1023])
+            .is_err());
+        let mut nan_embedding = embedding.clone();
+        nan_embedding[0] = f32::NAN;
+        assert!(storage
+            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &nan_embedding, 1)
+            .is_err());
+        assert!(storage
+            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &embedding, 0)
+            .is_err());
+
+        storage
+            .connection()
+            .execute_batch(
+                "DROP TABLE memory_embeddings;
+                 CREATE TABLE memory_embeddings (
+                     memory_id TEXT PRIMARY KEY,
+                     model_id TEXT NOT NULL CHECK (length(model_id) = 0),
+                     source_updated_at TEXT NOT NULL,
+                     vector_rowid INTEGER NOT NULL UNIQUE,
+                     indexed_at TEXT NOT NULL
+                 );",
+            )
+            .expect("replace vector metadata table with failing schema");
+        assert!(storage
+            .replace_memory_embedding(&memory.id, BGE_M3_MODEL_ID, &embedding)
+            .is_err());
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_vec", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count vector rows after rollback"),
+            0
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_write_rolls_back_if_search_index_write_fails() {
+        let dir = temp_data_dir("memory-search-rollback");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        storage
+            .connection()
+            .execute_batch(
+                "DROP TABLE memory_fts;
+                 CREATE TABLE memory_fts (
+                     memory_id TEXT NOT NULL CHECK (length(memory_id) = 0),
+                     subject TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     search_terms TEXT NOT NULL
+                 );",
+            )
+            .expect("replace fts table with failing index table");
+
+        assert!(storage
+            .create_memory(sample_memory("这条记忆不应残留。"))
+            .is_err());
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_items", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count memories"),
+            0
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_versions", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count versions"),
+            0
+        );
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_fts", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count search index rows"),
+            0
+        );
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_five_database_rebuilds_active_memory_search_index_on_open() {
+        let dir = temp_data_dir("memory-search-v5-upgrade");
+        let database_path = dir.join(DATABASE_FILE);
+        let wrapped_key_path = dir.join(WRAPPED_KEY_FILE);
+
+        drop(Storage::open_in_dir(&dir).expect("create latest database"));
+
+        let key_hex = key::load_or_create_key(&wrapped_key_path).expect("load database key");
+        let connection = Connection::open(&database_path).expect("open database");
+        configure_cipher(&connection, &key_hex).expect("configure database cipher");
+        connection
+            .execute_batch(
+                "DROP TABLE memory_vec;
+                 DROP TABLE memory_embeddings;
+                 DROP TABLE memory_fts;
+                 DROP TABLE memory_deletion_audits;
+                 DELETE FROM schema_migrations WHERE version IN (6, 7, 8);",
+            )
+            .expect("restore version five schema state");
+        connection
+            .execute(
+                "INSERT INTO memory_items (
+                    id, type, content, subject, confidence, importance, sensitivity
+                 ) VALUES (
+                    'legacy-memory', 'semantic', '用户长期偏好简洁的中文回复。',
+                    '回复风格', 0.9, 0.8, 'normal'
+                 )",
+                [],
+            )
+            .expect("insert version five memory");
+        drop(connection);
+
+        let upgraded = Storage::open_in_dir(&dir).expect("upgrade storage");
+        let results = upgraded
+            .search_active_memories("中文回复", 10)
+            .expect("search rebuilt index");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "legacy-memory");
+
+        drop(upgraded);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn version_six_database_preserves_memories_and_starts_with_an_empty_vector_index() {
+        let dir = temp_data_dir("memory-vector-v6-upgrade");
+        let database_path = dir.join(DATABASE_FILE);
+        let wrapped_key_path = dir.join(WRAPPED_KEY_FILE);
+
+        drop(Storage::open_in_dir(&dir).expect("create latest database"));
+
+        let key_hex = key::load_or_create_key(&wrapped_key_path).expect("load database key");
+        let connection = Connection::open(&database_path).expect("open database");
+        configure_cipher(&connection, &key_hex).expect("configure database cipher");
+        connection
+            .execute_batch(
+                "DROP TABLE memory_vec;
+                 DROP TABLE memory_embeddings;
+                 DROP TABLE memory_deletion_audits;
+                 DELETE FROM schema_migrations WHERE version IN (7, 8);
+                 INSERT INTO memory_items (
+                     id, type, content, subject, confidence, importance, sensitivity
+                 ) VALUES (
+                     'version-six-memory', 'semantic', '用户偏好简洁回复。',
+                     '回复风格', 0.9, 0.8, 'normal'
+                 );",
+            )
+            .expect("restore version six schema state");
+        drop(connection);
+
+        let upgraded = Storage::open_in_dir(&dir).expect("upgrade storage");
+        assert_eq!(
+            upgraded
+                .status()
+                .expect("read storage status")
+                .schema_version,
+            migrations::latest_version()
+        );
+        assert_eq!(
+            upgraded
+                .get_memory("version-six-memory")
+                .expect("read upgraded memory")
+                .expect("memory remains")
+                .content,
+            "用户偏好简洁回复。"
+        );
+        let pending = upgraded
+            .list_pending_memory_embeddings(BGE_M3_MODEL_ID, 10)
+            .expect("list post-upgrade pending embeddings");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].memory_id, "version-six-memory");
+        assert_eq!(
+            upgraded
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_vec", [], |row| row
+                    .get::<_, i64>(0))
+                .expect("count post-upgrade vectors"),
+            0
+        );
+
+        drop(upgraded);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_keyword_search_returns_only_active_memories_and_honors_limit() {
+        let dir = temp_data_dir("memory-search-active-limit");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let lower_importance = storage
+            .create_memory(NewMemory {
+                content: "用户偏好中文回复。",
+                subject: "回复偏好甲",
+                importance: 0.4,
+                ..sample_memory("unused")
+            })
+            .expect("create lower importance memory");
+        let higher_importance = storage
+            .create_memory(NewMemory {
+                content: "用户偏好中文回复。",
+                subject: "回复偏好乙",
+                importance: 0.9,
+                ..sample_memory("unused")
+            })
+            .expect("create higher importance memory");
+        let deleted = storage
+            .create_memory(NewMemory {
+                content: "用户偏好中文回复。",
+                subject: "回复偏好丙",
+                ..sample_memory("unused")
+            })
+            .expect("create deleted memory");
+        storage
+            .soft_delete_memory(&deleted.id, "用户要求删除")
+            .expect("delete memory");
+
+        let limited = storage
+            .search_active_memories("中文回复", 1)
+            .expect("search with limit");
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].id, higher_importance.id);
+
+        let all_active = storage
+            .search_active_memories("中文回复", 10)
+            .expect("search active memories");
+        assert_eq!(all_active.len(), 2);
+        assert!(all_active
+            .iter()
+            .any(|memory| memory.id == lower_importance.id));
+        assert!(all_active
+            .iter()
+            .any(|memory| memory.id == higher_importance.id));
+        assert!(!all_active.iter().any(|memory| memory.id == deleted.id));
+
         let _ = fs::remove_dir_all(&dir);
     }
 

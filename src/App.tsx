@@ -1,11 +1,14 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  Eye,
   EyeOff,
   GripHorizontal,
   Minus,
   MousePointer2,
   Settings2,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import { type MouseEvent, useCallback, useEffect, useState } from "react";
@@ -16,59 +19,96 @@ import {
   type Live2DStatus,
 } from "./components/Live2DCanvas";
 import { SettingsWindow } from "./components/SettingsWindow";
+import {
+  loadPerceptionSettings,
+  loadPerceptionRuntime,
+  savePerceptionSettings,
+  startPerceptionSession,
+  stopPerceptionSession,
+  type PerceptionMode,
+  type PerceptionRuntime,
+} from "./perception/perceptionSettings";
 import "./App.css";
 
-type CoreState = "ready" | "preview" | "error";
-
-type CoreStatus = {
-  appName: string;
-  version: string;
-  state: CoreState;
-};
-
-const browserPreviewStatus: CoreStatus = {
-  appName: "You AI",
-  version: "0.1.0",
-  state: "preview",
-};
-
 function App() {
-  return isTauri() && getCurrentWindow().label === "settings" ? <SettingsWindow /> : <PetWindow />;
+  if (!isTauri()) {
+    return <PetWindow />;
+  }
+  const label = getCurrentWindow().label;
+  if (label === "settings") {
+    return <SettingsWindow />;
+  }
+  if (label === "chat") {
+    return <DetailedChatWindow />;
+  }
+  return <PetWindow />;
+}
+
+function DetailedChatWindow() {
+  const relayCue = useCallback((cue: AvatarCue) => {
+    void emit("avatar-cue-changed", cue);
+  }, []);
+  const relaySpeechLevel = useCallback((level: number | null) => {
+    void emit("avatar-speech-level-changed", level);
+  }, []);
+
+  return (
+    <ChatPanel
+      variant="detail"
+      onAvatarCueChange={relayCue}
+      onSpeechLevelChange={relaySpeechLevel}
+    />
+  );
 }
 
 function PetWindow() {
-  const [coreStatus, setCoreStatus] = useState<CoreStatus | null>(null);
   const [live2dStatus, setLive2dStatus] = useState<Live2DStatus>("loading");
-  const [live2dMessage, setLive2dMessage] = useState("正在连接 Live2D 渲染器…");
   const [avatarCue, setAvatarCue] = useState<AvatarCue>("idle");
   const [speechLevel, setSpeechLevel] = useState<number | null>(null);
   const [clickThrough, setClickThrough] = useState(false);
   const [windowError, setWindowError] = useState<string | null>(null);
   const [isChangingClickThrough, setIsChangingClickThrough] = useState(false);
+  const [showPerceptionOnboarding, setShowPerceptionOnboarding] = useState(false);
+  const [isSavingPerceptionChoice, setIsSavingPerceptionChoice] = useState(false);
+  const [perceptionOnboardingError, setPerceptionOnboardingError] = useState<string | null>(null);
+  const [perceptionRuntime, setPerceptionRuntime] = useState<PerceptionRuntime>({
+    status: "disabled",
+    snapshot: null,
+    understanding: null,
+    visionError: null,
+  });
+  const [isChangingPerception, setIsChangingPerception] = useState(false);
   const nativeRuntime = isTauri();
-
-  const handleLive2dStatus = useCallback(
-    (status: Live2DStatus, message?: string) => {
-      setLive2dStatus(status);
-      if (message) {
-        setLive2dMessage(message);
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (!nativeRuntime) {
-      setCoreStatus(browserPreviewStatus);
-      return;
+  const live2dStatusLabel =
+    live2dStatus === "ready"
+      ? "Live2D 就绪"
+      : live2dStatus === "error"
+        ? "Live2D 不可用"
+        : "正在加载 Live2D";
+  const perceptionStatusLabel = (() => {
+    if (perceptionRuntime.status === "disabled") return "当前关闭";
+    if (perceptionRuntime.status === "idle") return "按需 · 未观察";
+    if (perceptionRuntime.status === "visual_understanding") return "视觉模型正在理解";
+    if (!perceptionRuntime.snapshot) return "正在本地捕获";
+    if (perceptionRuntime.understanding) {
+      return `理解完成 · ${(perceptionRuntime.understanding.latencyMs / 1000).toFixed(1)} 秒`;
     }
+    if (perceptionRuntime.visionError) return "视觉理解失败";
 
-    invoke<CoreStatus>("get_core_status")
-      .then(setCoreStatus)
-      .catch(() =>
-        setCoreStatus({ ...browserPreviewStatus, state: "error" }),
-      );
-  }, [nativeRuntime]);
+    const { safety } = perceptionRuntime.snapshot;
+    if (safety.uploadBlockReasons.includes("visual_provider_not_connected")) {
+      return `视觉模型未配置 · 遮罩 ${safety.passwordMaskRegions.length}`;
+    }
+    const sceneLabel = {
+      standard: "本地已过滤",
+      credentials: "凭据窗口已阻断",
+      payment: "支付窗口已阻断",
+      private_messaging: "私聊窗口已阻断",
+      blocked_application: "黑名单窗口已阻断",
+      unverified_application: "无法安全过滤",
+    }[safety.scene];
+    return `${sceneLabel} · 遮罩 ${safety.passwordMaskRegions.length}`;
+  })();
 
   useEffect(() => {
     if (!nativeRuntime) {
@@ -100,6 +140,73 @@ function PetWindow() {
     return () => {
       disposed = true;
       unlisten?.();
+    };
+  }, [nativeRuntime]);
+
+  useEffect(() => {
+    if (!nativeRuntime) return;
+
+    void Promise.all([loadPerceptionSettings(), loadPerceptionRuntime()])
+      .then(([settings, runtime]) => {
+        setShowPerceptionOnboarding(!settings.onboardingCompleted);
+        setPerceptionRuntime(runtime);
+      })
+      .catch(() => {
+        setShowPerceptionOnboarding(false);
+        setWindowError("无法读取屏幕感知设置，已保持关闭");
+      });
+  }, [nativeRuntime]);
+
+  useEffect(() => {
+    if (!nativeRuntime) return;
+
+    let stopRuntime: (() => void) | undefined;
+    let disposed = false;
+    void listen<PerceptionRuntime>("perception-runtime-changed", ({ payload }) => {
+      setPerceptionRuntime(payload);
+      setWindowError(null);
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stopRuntime = unlisten;
+    });
+
+    return () => {
+      disposed = true;
+      stopRuntime?.();
+    };
+  }, [nativeRuntime]);
+
+  useEffect(() => {
+    if (!nativeRuntime) {
+      return;
+    }
+
+    let stopCue: (() => void) | undefined;
+    let stopSpeechLevel: (() => void) | undefined;
+    let disposed = false;
+    void listen<AvatarCue>("avatar-cue-changed", ({ payload }) => {
+      setAvatarCue(payload);
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        stopCue = unlisten;
+      }
+    });
+    void listen<number | null>("avatar-speech-level-changed", ({ payload }) => {
+      setSpeechLevel(payload);
+    }).then((unlisten) => {
+      if (disposed) {
+        unlisten();
+      } else {
+        stopSpeechLevel = unlisten;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      stopCue?.();
+      stopSpeechLevel?.();
     };
   }, [nativeRuntime]);
 
@@ -152,13 +259,48 @@ function PetWindow() {
     invoke("open_settings_window").catch(() => setWindowError("无法打开设置窗口"));
   };
 
-  const currentState = live2dStatus;
-  const currentStatusLabel =
-    live2dStatus === "ready"
-      ? "Live2D 就绪"
-      : live2dStatus === "error"
-        ? "Live2D 不可用"
-        : "正在加载 Live2D";
+  const completePerceptionOnboarding = async (mode: PerceptionMode) => {
+    setIsSavingPerceptionChoice(true);
+    setPerceptionOnboardingError(null);
+    try {
+      await savePerceptionSettings(mode);
+      setPerceptionRuntime(await loadPerceptionRuntime());
+      setShowPerceptionOnboarding(false);
+    } catch {
+      setPerceptionOnboardingError("选择未能保存，屏幕感知仍保持关闭。");
+    } finally {
+      setIsSavingPerceptionChoice(false);
+    }
+  };
+
+  const togglePerceptionSession = async () => {
+    const active = perceptionRuntime.status === "local_observation"
+      || perceptionRuntime.status === "visual_understanding";
+    setIsChangingPerception(true);
+    if (!active) {
+      const observation = startPerceptionSession();
+      setIsChangingPerception(false);
+      try {
+        setPerceptionRuntime(await observation);
+        setWindowError(null);
+      } catch (error) {
+        setWindowError(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    try {
+      const runtime = await stopPerceptionSession();
+      setPerceptionRuntime(runtime);
+      setWindowError(null);
+    } catch (error) {
+      setWindowError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsChangingPerception(false);
+    }
+  };
+
+  const perceptionActive = perceptionRuntime.status === "local_observation"
+    || perceptionRuntime.status === "visual_understanding";
 
   return (
     <div className="app-shell">
@@ -227,25 +369,37 @@ function PetWindow() {
       <main className="pet-stage" data-tauri-drag-region>
         <div className="stage-badge" data-tauri-drag-region>
           <span
-            className={`status-dot status-dot--${currentState}`}
+            className={`status-dot status-dot--${live2dStatus}`}
             aria-hidden="true"
           />
-          <span>{currentStatusLabel}</span>
+          <span>{live2dStatusLabel}</span>
         </div>
+
+        <button
+          className={`perception-trigger perception-trigger--${perceptionRuntime.status}`}
+          type="button"
+          disabled={!nativeRuntime || isChangingPerception}
+          aria-pressed={perceptionActive}
+          title={perceptionRuntime.understanding?.content ?? perceptionRuntime.visionError ?? undefined}
+          onClick={() => void togglePerceptionSession()}
+        >
+          {perceptionActive ? <X size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+          <span>
+            <strong>{perceptionActive ? "停止观察" : "观察"}</strong>
+            <small>{perceptionStatusLabel}</small>
+          </span>
+        </button>
 
         <div className="avatar-canvas-wrap">
           <Live2DCanvas
-            onStatusChange={handleLive2dStatus}
+            onStatusChange={setLive2dStatus}
             cue={avatarCue}
             speechLevel={speechLevel}
           />
         </div>
 
         <ChatPanel
-          coreVersion={coreStatus?.version ?? "0.1.0"}
           clickThrough={clickThrough}
-          live2dMessage={live2dMessage}
-          live2dStatusLabel={currentStatusLabel}
           onAvatarCueChange={setAvatarCue}
           onSpeechLevelChange={setSpeechLevel}
         />
@@ -254,6 +408,27 @@ function PetWindow() {
       {windowError && (
         <div className="window-error" role="alert">
           {windowError}
+        </div>
+      )}
+
+      {showPerceptionOnboarding && (
+        <div className="perception-onboarding-backdrop" role="presentation">
+          <section className="perception-onboarding" role="dialog" aria-modal="true" aria-labelledby="perception-onboarding-title">
+            <span className="perception-onboarding__eyebrow">初次见面 · 隐私选择</span>
+            <h2 id="perception-onboarding-title">要让阿洛娜看见你的屏幕吗？</h2>
+            <p>按需观察只在你主动点击后捕获一个窗口；原图不落盘，通过本地安全检查后才会发送给已配置的视觉模型。</p>
+            <div className="perception-onboarding__choices">
+              <button type="button" disabled={isSavingPerceptionChoice} onClick={() => void completePerceptionOnboarding("on_demand")}>
+                <Eye size={17} aria-hidden="true" />
+                <span><strong>需要时再看</strong><small>以后由你主动发起观察</small></span>
+              </button>
+              <button type="button" disabled={isSavingPerceptionChoice} onClick={() => void completePerceptionOnboarding("off")}>
+                <ShieldCheck size={17} aria-hidden="true" />
+                <span><strong>保持关闭</strong><small>跳过并保持默认关闭</small></span>
+              </button>
+            </div>
+            {perceptionOnboardingError && <p className="perception-onboarding__error" role="alert">{perceptionOnboardingError}</p>}
+          </section>
         </div>
       )}
 

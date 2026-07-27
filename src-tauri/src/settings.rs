@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "settings.json";
-const CURRENT_SCHEMA_VERSION: u32 = 4;
+const CURRENT_SCHEMA_VERSION: u32 = 6;
 const DEFAULT_VISION_MODEL: &str = "mimo-v2.5";
 const DEFAULT_TTS_MODEL: &str = "mimo-v2.5-tts";
 pub(crate) const DEFAULT_TTS_VOICE: &str = "冰糖";
@@ -15,19 +16,49 @@ pub(crate) const DEFAULT_RECOGNITION_LANGUAGE: &str = "zh";
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct PersistedSettings {
     pub(crate) schema_version: u32,
-    pub(crate) provider: ProviderSettings,
+    /// 仅用于读取 schema v4 及更早的设置；保存时不再写回单一 Provider 配置。
+    #[serde(default, skip_serializing)]
+    pub(crate) provider: LegacyProviderSettings,
+    pub(crate) model_routes: ModelRoutes,
     pub(crate) audio: AudioSettings,
+    pub(crate) perception: PerceptionSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
-pub(crate) struct ProviderSettings {
+pub(crate) struct LegacyProviderSettings {
     pub(crate) base_url: String,
     #[serde(alias = "selectedModel")]
     pub(crate) chat_model: Option<String>,
     pub(crate) code_model: Option<String>,
     pub(crate) vision_model: Option<String>,
     pub(crate) tts_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct ModelRoutes {
+    pub(crate) chat: ModelRoute,
+    pub(crate) memory: ModelRoute,
+    pub(crate) code: ModelRoute,
+    pub(crate) vision: ModelRoute,
+    pub(crate) tts: ModelRoute,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct ModelRoute {
+    pub(crate) base_url: String,
+    pub(crate) model: Option<String>,
+    pub(crate) auth_mode: ProviderAuthMode,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProviderAuthMode {
+    ApiKey,
+    Bearer,
+    None,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -40,17 +71,34 @@ pub(crate) struct AudioSettings {
     pub(crate) tts_voice: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct PerceptionSettings {
+    pub(crate) mode: PerceptionMode,
+    pub(crate) onboarding_completed: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PerceptionMode {
+    #[default]
+    Off,
+    OnDemand,
+}
+
 impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
-            provider: ProviderSettings::default(),
+            provider: LegacyProviderSettings::default(),
+            model_routes: ModelRoutes::default(),
             audio: AudioSettings::default(),
+            perception: PerceptionSettings::default(),
         }
     }
 }
 
-impl Default for ProviderSettings {
+impl Default for LegacyProviderSettings {
     fn default() -> Self {
         Self {
             base_url: crate::MIMO_DEFAULT_BASE_URL.to_string(),
@@ -58,6 +106,34 @@ impl Default for ProviderSettings {
             code_model: None,
             vision_model: Some(DEFAULT_VISION_MODEL.to_string()),
             tts_model: Some(DEFAULT_TTS_MODEL.to_string()),
+        }
+    }
+}
+
+impl Default for ModelRoute {
+    fn default() -> Self {
+        Self {
+            base_url: crate::MIMO_DEFAULT_BASE_URL.to_string(),
+            model: None,
+            auth_mode: ProviderAuthMode::ApiKey,
+        }
+    }
+}
+
+impl Default for ModelRoutes {
+    fn default() -> Self {
+        Self {
+            chat: ModelRoute::default(),
+            memory: ModelRoute::default(),
+            code: ModelRoute::default(),
+            vision: ModelRoute {
+                model: Some(DEFAULT_VISION_MODEL.to_string()),
+                ..ModelRoute::default()
+            },
+            tts: ModelRoute {
+                model: Some(DEFAULT_TTS_MODEL.to_string()),
+                ..ModelRoute::default()
+            },
         }
     }
 }
@@ -74,6 +150,15 @@ impl Default for AudioSettings {
     }
 }
 
+impl Default for PerceptionSettings {
+    fn default() -> Self {
+        Self {
+            mode: PerceptionMode::Off,
+            onboarding_completed: false,
+        }
+    }
+}
+
 pub(crate) fn normalize_recognition_language(language: &str) -> Result<String, String> {
     match language.trim().to_ascii_lowercase().as_str() {
         "zh" => Ok("zh".to_string()),
@@ -86,6 +171,43 @@ pub(crate) fn normalize_tts_voice(voice: &str) -> Result<String, String> {
     match voice.trim() {
         DEFAULT_TTS_VOICE => Ok(DEFAULT_TTS_VOICE.to_string()),
         _ => Err("当前只支持已验证的预置音色“冰糖”。".to_string()),
+    }
+}
+
+pub(crate) fn normalize_provider_base_url(base_url: &str) -> Result<String, String> {
+    let normalized = base_url.trim().trim_end_matches('/');
+    let parsed = reqwest::Url::parse(normalized)
+        .map_err(|error| format!("Provider Base URL 无效：{error}"))?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Provider Base URL 不能包含查询参数或片段。".to_string());
+    }
+    if parsed.scheme() == "https" {
+        return Ok(normalized.to_string());
+    }
+    if parsed.scheme() == "http" && is_private_or_loopback_host(parsed.host_str()) {
+        return Ok(normalized.to_string());
+    }
+    Err("Provider Base URL 必须使用 HTTPS；仅本机或局域网地址允许 HTTP。".to_string())
+}
+
+fn is_private_or_loopback_host(host: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    let Ok(address) = host.parse::<IpAddr>() else {
+        return false;
+    };
+    match address {
+        IpAddr::V4(address) => {
+            address.is_loopback()
+                || address.is_private()
+                || address.is_link_local()
+                || address.is_unspecified()
+        }
+        IpAddr::V6(address) => address.is_loopback() || address.is_unspecified(),
     }
 }
 
@@ -129,6 +251,36 @@ fn upgrade(mut settings: PersistedSettings) -> (PersistedSettings, Option<String
     if settings.schema_version < 2 && settings.provider.code_model.is_none() {
         settings.provider.code_model = settings.provider.chat_model.clone();
     }
+    if settings.schema_version < 5 {
+        settings.model_routes = ModelRoutes {
+            chat: ModelRoute {
+                base_url: settings.provider.base_url.clone(),
+                model: settings.provider.chat_model.clone(),
+                auth_mode: ProviderAuthMode::ApiKey,
+            },
+            memory: ModelRoute {
+                base_url: settings.provider.base_url.clone(),
+                model: settings.provider.chat_model.clone(),
+                auth_mode: ProviderAuthMode::ApiKey,
+            },
+            code: ModelRoute {
+                base_url: settings.provider.base_url.clone(),
+                model: settings.provider.code_model.clone(),
+                auth_mode: ProviderAuthMode::ApiKey,
+            },
+            vision: ModelRoute {
+                base_url: settings.provider.base_url.clone(),
+                model: settings.provider.vision_model.clone(),
+                auth_mode: ProviderAuthMode::ApiKey,
+            },
+            tts: ModelRoute {
+                base_url: settings.provider.base_url.clone(),
+                model: settings.provider.tts_model.clone(),
+                auth_mode: ProviderAuthMode::ApiKey,
+            },
+        };
+        settings.provider = LegacyProviderSettings::default();
+    }
     let mut warnings = Vec::new();
     match normalize_recognition_language(&settings.audio.recognition_language) {
         Ok(language) => {
@@ -159,7 +311,7 @@ pub(crate) fn save(data_dir: &Path, settings: &PersistedSettings) -> Result<(), 
     let json = serde_json::to_string_pretty(settings)
         .map_err(|error| format!("设置序列化失败：{error}"))?;
     debug_assert!(
-        !json.to_lowercase().contains("apikey") && !json.to_lowercase().contains("api_key"),
+        !json.contains("\"apiKey\":") && !json.contains("\"api_key\":"),
         "settings.json 不得包含 API Key 字段"
     );
 
@@ -197,7 +349,10 @@ mod tests {
         let (settings, warning) = load(&dir);
 
         assert_eq!(settings, PersistedSettings::default());
-        assert_eq!(settings.provider.base_url, crate::MIMO_DEFAULT_BASE_URL);
+        assert_eq!(
+            settings.model_routes.chat.base_url,
+            crate::MIMO_DEFAULT_BASE_URL
+        );
         assert!(warning.is_none());
 
         let _ = fs::remove_dir_all(&dir);
@@ -207,12 +362,17 @@ mod tests {
     fn save_then_load_round_trips() {
         let dir = temp_dir("roundtrip");
         let mut settings = PersistedSettings::default();
-        settings.provider.base_url = "https://api.xiaomimimo.com/v1".to_string();
-        settings.provider.chat_model = Some("mimo-v2.5".to_string());
-        settings.provider.code_model = Some("mimo-v2.5-pro".to_string());
+        settings.model_routes.chat.base_url = "https://chat.example.com/v1".to_string();
+        settings.model_routes.chat.model = Some("chat-01".to_string());
+        settings.model_routes.chat.auth_mode = ProviderAuthMode::Bearer;
+        settings.model_routes.memory.base_url = "http://127.0.0.1:8080/v1".to_string();
+        settings.model_routes.memory.model = Some("memory-01".to_string());
+        settings.model_routes.code.model = Some("code-01".to_string());
         settings.audio.input_device_id = Some("microphone-1".to_string());
         settings.audio.recognition_language = "auto".to_string();
         settings.audio.tts_enabled = true;
+        settings.perception.mode = PerceptionMode::OnDemand;
+        settings.perception.onboarding_completed = true;
 
         save(&dir, &settings).expect("save settings");
         let (loaded, warning) = load(&dir);
@@ -253,7 +413,10 @@ mod tests {
 
         let (settings, warning) = load(&dir);
         assert!(warning.is_none());
-        assert_eq!(settings.provider.base_url, "https://api.xiaomimimo.com/v1");
+        assert_eq!(
+            settings.model_routes.chat.base_url,
+            "https://api.xiaomimimo.com/v1"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -270,17 +433,33 @@ mod tests {
         let (settings, warning) = load(&dir);
         assert!(warning.is_none());
         assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(settings.provider.chat_model.as_deref(), Some("mimo-v2.5"));
-        assert_eq!(settings.provider.code_model.as_deref(), Some("mimo-v2.5"));
         assert_eq!(
-            settings.provider.vision_model.as_deref(),
+            settings.model_routes.chat.model.as_deref(),
+            Some("mimo-v2.5")
+        );
+        assert_eq!(
+            settings.model_routes.memory.model.as_deref(),
+            Some("mimo-v2.5")
+        );
+        assert_eq!(
+            settings.model_routes.code.model.as_deref(),
+            Some("mimo-v2.5")
+        );
+        assert_eq!(
+            settings.model_routes.vision.model.as_deref(),
             Some(DEFAULT_VISION_MODEL)
         );
         assert_eq!(
-            settings.provider.tts_model.as_deref(),
+            settings.model_routes.tts.model.as_deref(),
             Some(DEFAULT_TTS_MODEL)
         );
+        assert!(settings
+            .model_routes
+            .memory
+            .base_url
+            .starts_with("https://api.xiaomimimo.com"));
         assert_eq!(settings.audio, AudioSettings::default());
+        assert_eq!(settings.perception, PerceptionSettings::default());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -290,7 +469,7 @@ mod tests {
         let dir = temp_dir("replace");
         save(&dir, &PersistedSettings::default()).expect("first save");
         let mut updated = PersistedSettings::default();
-        updated.provider.chat_model = Some("mimo-v2.5-pro".to_string());
+        updated.model_routes.chat.model = Some("mimo-v2.5-pro".to_string());
 
         save(&dir, &updated).expect("replace settings");
         let (loaded, warning) = load(&dir);
@@ -306,12 +485,59 @@ mod tests {
         save(&dir, &PersistedSettings::default()).expect("save settings");
 
         let raw = fs::read_to_string(dir.join(SETTINGS_FILE)).expect("read settings");
-        let lowered = raw.to_lowercase();
-        assert!(!lowered.contains("apikey"));
-        assert!(!lowered.contains("api_key"));
-        assert!(!lowered.contains("secret"));
+        assert!(!raw.contains("\"apiKey\":"));
+        assert!(!raw.contains("\"secret\""));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_five_settings_migrate_to_safe_perception_defaults() {
+        let dir = temp_dir("schema-five-perception");
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"schemaVersion":5,"audio":{"microphoneEnabled":true,"recognitionLanguage":"zh","ttsEnabled":false,"ttsVoice":"冰糖"}}"#,
+        )
+        .expect("write schema five settings");
+
+        let (settings, warning) = load(&dir);
+
+        assert!(warning.is_none());
+        assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(settings.perception, PerceptionSettings::default());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn perception_mode_uses_stable_snake_case_values() {
+        assert_eq!(
+            serde_json::to_string(&PerceptionMode::OnDemand).expect("serialize mode"),
+            r#""on_demand""#
+        );
+        assert_eq!(
+            serde_json::from_str::<PerceptionMode>(r#""off""#).expect("deserialize mode"),
+            PerceptionMode::Off
+        );
+        assert!(serde_json::from_str::<PerceptionMode>(r#""assistant""#).is_err());
+    }
+
+    #[test]
+    fn provider_urls_allow_https_and_private_http_only() {
+        assert_eq!(
+            normalize_provider_base_url(" https://api.example.com/v1/ ").expect("public HTTPS"),
+            "https://api.example.com/v1"
+        );
+        assert_eq!(
+            normalize_provider_base_url("http://127.0.0.1:8080/v1").expect("loopback HTTP"),
+            "http://127.0.0.1:8080/v1"
+        );
+        assert_eq!(
+            normalize_provider_base_url("http://192.168.31.20:8000/v1").expect("private LAN HTTP"),
+            "http://192.168.31.20:8000/v1"
+        );
+        assert!(normalize_provider_base_url("http://api.example.com/v1").is_err());
+        assert!(normalize_provider_base_url("https://api.example.com/v1?key=secret").is_err());
     }
 
     #[test]

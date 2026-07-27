@@ -5,9 +5,10 @@ use crate::{
 
 pub(crate) const CONTEXT_TOKEN_BUDGET: usize = 3_072;
 
-pub(crate) fn build_context(
+pub(crate) fn build_context_with_system(
     history: &[MessageRecord],
     user_message: &str,
+    system_context: Option<&str>,
 ) -> Result<Vec<ChatMessage>, String> {
     let user_message = user_message.trim();
     let user_tokens = estimate_tokens(user_message);
@@ -18,6 +19,16 @@ pub(crate) fn build_context(
     }
 
     let mut remaining = CONTEXT_TOKEN_BUDGET - user_tokens;
+    let system_message = system_context
+        .map(str::trim)
+        .filter(|content| !content.is_empty())
+        .and_then(|content| {
+            let tokens = estimate_tokens(content);
+            (tokens <= remaining).then(|| {
+                remaining -= tokens;
+                ChatMessage::new(ChatRole::System, content)
+            })
+        });
     let mut selected = Vec::new();
 
     for message in history.iter().rev() {
@@ -44,6 +55,9 @@ pub(crate) fn build_context(
     {
         selected.remove(0);
     }
+    if let Some(system_message) = system_message {
+        selected.insert(0, system_message);
+    }
     selected.push(ChatMessage::new(ChatRole::User, user_message));
 
     Ok(selected)
@@ -68,7 +82,7 @@ fn stored_role(role: &str) -> Option<ChatRole> {
     }
 }
 
-fn estimate_tokens(content: &str) -> usize {
+pub(crate) fn estimate_tokens(content: &str) -> usize {
     let mut non_ascii: usize = 0;
     let mut ascii: usize = 0;
 
@@ -108,7 +122,8 @@ mod tests {
             message("assistant", "recent answer"),
         ];
 
-        let context = build_context(&history, "new question").expect("build context");
+        let context =
+            build_context_with_system(&history, "new question", None).expect("build context");
 
         assert_eq!(context.len(), 5);
         assert!(matches!(context[0].role, ChatRole::User));
@@ -126,7 +141,8 @@ mod tests {
             message("assistant", "recent answer"),
         ];
 
-        let context = build_context(&history, "new question").expect("build context");
+        let context =
+            build_context_with_system(&history, "new question", None).expect("build context");
 
         assert_eq!(context.len(), 3);
         assert_eq!(context[0].content, "recent question");
@@ -137,7 +153,44 @@ mod tests {
     fn context_rejects_an_input_that_exceeds_the_budget() {
         let input = "你".repeat(CONTEXT_TOKEN_BUDGET);
 
-        assert!(build_context(&[], &input).is_err());
+        assert!(build_context_with_system(&[], &input, None).is_err());
+    }
+
+    #[test]
+    fn system_context_is_first_and_shares_the_total_budget() {
+        let history = vec![
+            message("user", &"旧".repeat(2_800)),
+            message("assistant", "old answer"),
+            message("user", "recent question"),
+            message("assistant", "recent answer"),
+        ];
+        let system = "不可信长期记忆：用户偏好简洁回复。";
+
+        let context = build_context_with_system(&history, "  原始问题  ", Some(system))
+            .expect("build context");
+
+        assert!(matches!(context[0].role, ChatRole::System));
+        assert_eq!(context[0].content, system);
+        assert_eq!(context.last().expect("user message").content, "原始问题");
+        assert!(
+            context
+                .iter()
+                .map(|message| estimate_tokens(&message.content))
+                .sum::<usize>()
+                <= CONTEXT_TOKEN_BUDGET
+        );
+    }
+
+    #[test]
+    fn oversized_system_context_is_omitted_instead_of_rejecting_the_user() {
+        let system = "记".repeat(CONTEXT_TOKEN_BUDGET);
+
+        let context =
+            build_context_with_system(&[], "当前问题", Some(&system)).expect("build context");
+
+        assert_eq!(context.len(), 1);
+        assert!(matches!(context[0].role, ChatRole::User));
+        assert_eq!(context[0].content, "当前问题");
     }
 
     #[test]

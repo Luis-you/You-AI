@@ -2,12 +2,11 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   BookOpen,
   BrainCircuit,
+  Database,
   Eye,
-  KeyRound,
   Mic2,
   MousePointer2,
   RefreshCw,
-  Server,
   ShieldCheck,
   Sparkles,
   Volume2,
@@ -19,30 +18,29 @@ import {
   defaultAudioSettings,
   listAudioInputDevices,
 } from "../audio/audioSettings";
+import { MemoryManager } from "./MemoryManager";
+import {
+  ModelRoutingManager,
+  type ProviderSettings,
+} from "./ModelRoutingManager";
+import {
+  defaultPerceptionSettings,
+  loadPerceptionSettings,
+  savePerceptionSettings,
+  type PerceptionMode,
+  type PerceptionSettings,
+} from "../perception/perceptionSettings";
 
-type ProviderSettings = {
-  baseUrl: string;
-  chatModel: string | null;
-  codeModel: string | null;
-  visionModel: string | null;
-  ttsModel: string | null;
-  hasApiKey: boolean;
-  keySource: "credential" | "environment" | null;
-  persistenceWarning: string | null;
-};
-
-type ProviderModel = { id: string; ownedBy: string | null };
-type SettingsPage = "home" | "models" | "interaction" | "perception" | "voice" | "privacy";
-const textRouteModelIds = new Set(["mimo-v2.5", "mimo-v2.5-pro"]);
+type SettingsPage = "home" | "models" | "interaction" | "perception" | "voice" | "memory" | "privacy";
 
 const defaultProviderSettings: ProviderSettings = {
-  baseUrl: "https://api.xiaomimimo.com/v1",
-  chatModel: null,
-  codeModel: null,
-  visionModel: "mimo-v2.5",
-  ttsModel: "mimo-v2.5-tts",
-  hasApiKey: false,
-  keySource: null,
+  routes: [
+    { id: "chat", label: "文本对话", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
+    { id: "memory", label: "记忆提炼", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
+    { id: "code", label: "代码辅助", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
+    { id: "vision", label: "视觉理解", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5", authMode: "api_key", hasApiKey: false, keySource: null },
+    { id: "tts", label: "语音合成", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5-tts", authMode: "api_key", hasApiKey: false, keySource: null },
+  ],
   persistenceWarning: null,
 };
 
@@ -52,6 +50,7 @@ const navigation = [
   { id: "interaction", label: "桌面交互", icon: MousePointer2 },
   { id: "perception", label: "屏幕感知", icon: Eye },
   { id: "voice", label: "声音", icon: Volume2 },
+  { id: "memory", label: "长期记忆", icon: Database },
   { id: "privacy", label: "隐私与数据", icon: ShieldCheck },
 ] as const;
 
@@ -59,35 +58,20 @@ export function SettingsWindow() {
   const nativeRuntime = isTauri();
   const [page, setPage] = useState<SettingsPage>("home");
   const [provider, setProvider] = useState<ProviderSettings>(defaultProviderSettings);
-  const [models, setModels] = useState<ProviderModel[]>([]);
-  const [apiKeyInput, setApiKeyInput] = useState("");
-  const [message, setMessage] = useState("正在读取模型连接…");
-  const [isLoading, setIsLoading] = useState(false);
+  const [isProviderLoading, setIsProviderLoading] = useState(true);
+  const [modelSettingsError, setModelSettingsError] = useState<string | null>(null);
+  const [interactionMessage, setInteractionMessage] = useState<string | null>(null);
   const [clickThrough, setClickThrough] = useState(false);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(defaultAudioSettings);
   const [audioInputs, setAudioInputs] = useState<AudioInputDevice[]>([]);
   const [audioMessage, setAudioMessage] = useState("正在读取声音设置…");
   const [isAudioLoading, setIsAudioLoading] = useState(false);
+  const [perceptionSettings, setPerceptionSettings] = useState<PerceptionSettings>(defaultPerceptionSettings);
+  const [perceptionMessage, setPerceptionMessage] = useState("正在读取屏幕感知设置…");
+  const [isPerceptionLoading, setIsPerceptionLoading] = useState(false);
   const didLoadProvider = useRef(false);
   const didLoadAudio = useRef(false);
-
-  const refreshModels = useCallback(async () => {
-    if (!nativeRuntime) {
-      setMessage("浏览器预览不会连接模型服务");
-      return;
-    }
-
-    setIsLoading(true);
-    try {
-      const availableModels = await invoke<ProviderModel[]>("list_mimo_models");
-      setModels(availableModels);
-      setMessage(`已读取 ${availableModels.length} 个模型`);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setIsLoading(false);
-    }
-  }, [nativeRuntime]);
+  const didLoadPerception = useRef(false);
 
   const refreshAudioInputs = useCallback(async () => {
     setIsAudioLoading(true);
@@ -111,23 +95,22 @@ export function SettingsWindow() {
     didLoadProvider.current = true;
 
     if (!nativeRuntime) {
-      setMessage("浏览器预览模式");
+      setIsProviderLoading(false);
       return;
     }
 
     void invoke<ProviderSettings>("get_provider_settings")
       .then((settings) => {
         setProvider(settings);
-        if (settings.persistenceWarning) {
-          setMessage(settings.persistenceWarning);
-        } else {
-          setMessage(settings.hasApiKey ? "连接已配置，尚未读取模型" : "尚未保存模型服务密钥");
-        }
-        if (settings.hasApiKey) void refreshModels();
+        setModelSettingsError(settings.persistenceWarning);
+        setIsProviderLoading(false);
       })
-      .catch(() => setMessage("无法读取模型设置"));
+      .catch(() => {
+        setModelSettingsError("无法读取模型设置。请关闭设置窗口后重试。");
+        setIsProviderLoading(false);
+      });
     void invoke<boolean>("get_click_through").then(setClickThrough);
-  }, [nativeRuntime, refreshModels]);
+  }, [nativeRuntime]);
 
   useEffect(() => {
     if (didLoadAudio.current) return;
@@ -149,31 +132,22 @@ export function SettingsWindow() {
     void refreshAudioInputs();
   }, [nativeRuntime, refreshAudioInputs]);
 
-  const saveProvider = async () => {
-    if (!nativeRuntime) return;
+  useEffect(() => {
+    if (didLoadPerception.current) return;
+    didLoadPerception.current = true;
 
-    setIsLoading(true);
-    try {
-      const saved = await invoke<ProviderSettings>("save_provider_settings", {
-        settings: {
-          baseUrl: provider.baseUrl,
-          apiKey: apiKeyInput || undefined,
-          chatModel: provider.chatModel,
-          codeModel: provider.codeModel,
-          visionModel: provider.visionModel,
-          ttsModel: provider.ttsModel,
-        },
-      });
-      setProvider(saved);
-      setApiKeyInput("");
-      setMessage("连接已保存；服务地址和默认模型将在重启后自动恢复");
-      await refreshModels();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setIsLoading(false);
+    if (!nativeRuntime) {
+      setPerceptionMessage("浏览器预览无法保存屏幕感知设置");
+      return;
     }
-  };
+
+    void loadPerceptionSettings()
+      .then((settings) => {
+        setPerceptionSettings(settings);
+        setPerceptionMessage(settings.persistenceWarning ?? "按需模式只在主窗口由你主动发起单帧观察。");
+      })
+      .catch(() => setPerceptionMessage("无法读取屏幕感知设置，已按关闭状态显示。"));
+  }, [nativeRuntime]);
 
   const toggleClickThrough = async () => {
     if (!nativeRuntime) return;
@@ -181,8 +155,9 @@ export function SettingsWindow() {
     try {
       const enabled = await invoke<boolean>("set_click_through", { enabled: !clickThrough });
       setClickThrough(enabled);
+      setInteractionMessage(null);
     } catch {
-      setMessage("鼠标穿透切换失败");
+      setInteractionMessage("鼠标穿透切换失败。请使用 Ctrl+Shift+Y 恢复交互。" );
     }
   };
 
@@ -209,23 +184,50 @@ export function SettingsWindow() {
     }
   };
 
-  const routeState = (model: string | null) =>
-    provider.hasApiKey && model
-      ? { state: "路由已选择", tone: "pending" }
-      : { state: "等待连接", tone: "idle" };
-  const textModels = models.filter((model) => textRouteModelIds.has(model.id));
+  const saveSelectedPerceptionMode = async () => {
+    if (!nativeRuntime) return;
+
+    setIsPerceptionLoading(true);
+    try {
+      const saved = await savePerceptionSettings(perceptionSettings.mode);
+      setPerceptionSettings(saved);
+      setPerceptionMessage(
+        saved.mode === "on_demand"
+          ? "已保存为按需模式。通过本地安全检查的单帧可交给已配置的视觉模型理解。"
+          : "屏幕感知已关闭。",
+      );
+    } catch (error) {
+      setPerceptionMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsPerceptionLoading(false);
+    }
+  };
+
+  const routeById = new Map(provider.routes.map((route) => [route.id, route]));
+  const routeState = (routeId: "chat" | "memory" | "code" | "vision" | "tts") => {
+    const route = routeById.get(routeId);
+    return route?.model && route.hasApiKey
+      ? { model: route.model, state: "路由已选择", tone: "pending" }
+      : { model: route?.model ?? "尚未选择", state: "等待连接", tone: "idle" };
+  };
+  const chatRoute = routeState("chat");
+  const memoryRoute = routeState("memory");
+  const codeRoute = routeState("code");
+  const visionRoute = routeState("vision");
+  const ttsRoute = routeState("tts");
   const capabilityRows = [
-    { name: "文本对话", model: provider.chatModel ?? "尚未选择", ...routeState(provider.chatModel) },
-    { name: "代码辅助", model: provider.codeModel ?? "尚未选择", ...routeState(provider.codeModel) },
-    { name: "视觉理解", model: provider.visionModel ?? "尚未选择", state: "图片输入已验证", tone: "ready" },
+    { name: "文本对话", ...chatRoute },
+    { name: "记忆提炼", ...memoryRoute },
+    { name: "代码辅助", ...codeRoute },
+    { name: "视觉理解", model: visionRoute.model, state: "按需单帧", tone: visionRoute.model ? "ready" : "idle" },
     {
       name: "语音合成",
-      model: provider.ttsModel ?? "尚未选择",
+      model: ttsRoute.model,
       state: audioSettings.ttsEnabled ? "回复播报已开启" : "可用，当前关闭",
       tone: "ready",
     },
     { name: "语音识别", model: "Whisper.cpp（本地）", state: "PTT 已验证", tone: "ready" },
-    { name: "长期记忆", model: "BGE-M3 + SQLite", state: "未接入", tone: "idle" },
+    { name: "长期记忆", model: "BGE-M3 + SQLite", state: "受控召回已启用", tone: "ready" },
   ];
   const audioInputOptions =
     audioSettings.inputDeviceId &&
@@ -302,86 +304,12 @@ export function SettingsWindow() {
             <header className="room-heading room-heading--compact">
               <span className="room-heading__eyebrow">模型不是一个开关</span>
               <h1>为不同能力安排不同模型。</h1>
-              <p>MiMo 的文本、图片输入和语音合成协议已验证；正式对话与音频播放仍需后续能力链路接入。</p>
+              <p>对话、记忆提炼、代码、视觉和语音合成各自拥有独立的地址、鉴权和模型。一条连接不会再强加给所有能力。</p>
             </header>
-            <section className="model-provider-card">
-              <div className="model-provider-card__heading">
-                <span className="model-provider-card__icon"><Server size={18} aria-hidden="true" /></span>
-                <div>
-                  <strong>MiMo</strong>
-                  <span>{provider.hasApiKey ? "已连接到此设备" : "尚未连接"}</span>
-                </div>
-                <em>{provider.hasApiKey ? "主 Provider" : "待配置"}</em>
-              </div>
-              <div className="model-provider-card__fields">
-                <label>
-                  <span>服务地址</span>
-                  <input value={provider.baseUrl} onChange={(event) => setProvider((current) => ({ ...current, baseUrl: event.target.value }))} autoComplete="url" />
-                </label>
-                <label>
-                  <span>API Key</span>
-                  <div className="model-secret-input">
-                    <KeyRound size={15} aria-hidden="true" />
-                    <input
-                      type="password"
-                      value={apiKeyInput}
-                      onChange={(event) => setApiKeyInput(event.target.value)}
-                      placeholder={provider.keySource === "credential" ? "已保存；留空则不修改" : "输入 MiMo API Key"}
-                      autoComplete="off"
-                    />
-                  </div>
-                </label>
-              </div>
-              <div className="model-provider-card__actions">
-                <button className="room-primary-button" type="button" onClick={saveProvider} disabled={isLoading}>
-                  <RefreshCw className={isLoading ? "spin" : undefined} size={16} aria-hidden="true" />
-                  保存并读取模型
-                </button>
-                <span aria-live="polite">
-                  {message}
-                  {provider.keySource === "environment" && " · 当前使用临时 Key，输入后保存才会写入 Windows 凭据管理器。"}
-                </span>
-              </div>
-            </section>
-            <section className="route-grid" aria-label="能力路由">
-              {capabilityRows.map((item) => (
-                <article className="route-card" key={item.name}>
-                  <span>{item.name}</span>
-                  <strong>{item.model}</strong>
-                  <em className={`route-card__state route-card__state--${item.tone}`}>{item.state}</em>
-                </article>
-              ))}
-            </section>
-            <section className="model-route-editor" aria-label="模型路由设置">
-              <ModelRoutePicker
-                title="文本对话"
-                detail="负责日常聊天和上下文回复。"
-                value={provider.chatModel}
-                models={textModels}
-                onChange={(chatModel) => setProvider((current) => ({ ...current, chatModel }))}
-              />
-              <ModelRoutePicker
-                title="代码辅助"
-                detail="独立保存，代码链路接入后使用。"
-                value={provider.codeModel}
-                models={textModels}
-                onChange={(codeModel) => setProvider((current) => ({ ...current, codeModel }))}
-              />
-              <ModelRoutePicker
-                title="视觉理解"
-                detail="当前只开放已通过图片输入验证的模型。"
-                value={provider.visionModel}
-                models={models.filter((model) => model.id === "mimo-v2.5")}
-                onChange={(visionModel) => setProvider((current) => ({ ...current, visionModel }))}
-              />
-              <ModelRoutePicker
-                title="语音合成"
-                detail="当前只开放已验证的预置音色 TTS。"
-                value={provider.ttsModel}
-                models={models.filter((model) => model.id === "mimo-v2.5-tts")}
-                onChange={(ttsModel) => setProvider((current) => ({ ...current, ttsModel }))}
-              />
-            </section>
+            {modelSettingsError && <p className="routing-board__error" role="alert">{modelSettingsError}</p>}
+            {isProviderLoading
+              ? <p className="routing-board__error" aria-live="polite">正在读取模型路由…</p>
+              : <ModelRoutingManager settings={provider} onSaved={(saved) => { setProvider(saved); setModelSettingsError(saved.persistenceWarning); }} />}
           </>
         )}
 
@@ -392,10 +320,48 @@ export function SettingsWindow() {
               <div><strong>鼠标穿透</strong><p>开启后阿洛娜不会拦截鼠标点击；按 Ctrl+Shift+Y 可立即恢复交互。</p></div>
               <button className={`room-switch${clickThrough ? " room-switch--on" : ""}`} type="button" role="switch" aria-checked={clickThrough} onClick={toggleClickThrough}><span /></button>
             </section>
+            {interactionMessage && <p className="voice-settings-note" role="alert">{interactionMessage}</p>}
           </>
         )}
 
-        {page === "perception" && <ComingSoon icon={<Eye size={22} />} title="屏幕感知等待正式接入" detail="单窗口捕获、DPI 坐标和密码控件过滤已验证；按需观察与隐私提示将在阶段 4 接入，默认保持关闭。" />}
+        {page === "perception" && (
+          <>
+            <header className="room-heading room-heading--compact">
+              <span className="room-heading__eyebrow">屏幕感知</span>
+              <h1>只有你主动允许，她才会观察。</h1>
+              <p>按需观察只在你点击后捕获单帧；原图不落盘，只有通过本地安全检查的画面才会发送给视觉路由。</p>
+            </header>
+            <section className="perception-mode-grid" aria-label="屏幕感知模式">
+              <PerceptionModeCard
+                mode="off"
+                selected={perceptionSettings.mode === "off"}
+                title="关闭"
+                detail="阿洛娜不会观察屏幕。新安装和跳过首次引导时均保持此状态。"
+                onSelect={(mode) => setPerceptionSettings((current) => ({ ...current, mode }))}
+              />
+              <PerceptionModeCard
+                mode="on_demand"
+                selected={perceptionSettings.mode === "on_demand"}
+                title="按需"
+                detail="仅在你后续主动点击“观察”时工作；不会后台持续读取屏幕。"
+                onSelect={(mode) => setPerceptionSettings((current) => ({ ...current, mode }))}
+              />
+            </section>
+            <section className="perception-privacy-note">
+              <ShieldCheck size={19} aria-hidden="true" />
+              <div>
+                <strong>本地隐私防线</strong>
+                <p>密码区域会在内存中遮罩；凭据、支付、私密聊天、远程桌面、浏览器及无法可靠过滤的窗口禁止上传。</p>
+              </div>
+            </section>
+            <div className="perception-settings-actions">
+              <button className="room-primary-button" type="button" disabled={isPerceptionLoading} onClick={saveSelectedPerceptionMode}>
+                {isPerceptionLoading ? "正在保存…" : "保存感知模式"}
+              </button>
+              <p className="voice-settings-note" aria-live="polite">{perceptionMessage}</p>
+            </div>
+          </>
+        )}
         {page === "voice" && (
           <>
             <header className="room-heading room-heading--compact">
@@ -426,7 +392,7 @@ export function SettingsWindow() {
             <section className="preference-card preference-card--spaced">
               <div>
                 <strong>播放回复</strong>
-                <p>开启后使用 MiMo 预置音色“冰糖”朗读完整回复；发送新消息或按住说话会立即停止。</p>
+                <p>开启后通过语音合成路由使用已验证的预置音色“冰糖”朗读完整回复；发送新消息或按住说话会立即停止。</p>
               </div>
               <button
                 className={`room-switch${audioSettings.ttsEnabled ? " room-switch--on" : ""}`}
@@ -506,7 +472,8 @@ export function SettingsWindow() {
             </section>
           </>
         )}
-        {page === "privacy" && <ComingSoon icon={<ShieldCheck size={22} />} title="数据由你掌控" detail="API Key 使用 Windows 凭据管理器，会话存储已启用 SQLCipher；记忆、截图、音频、导出和删除管理尚未接入。" />}
+        {page === "memory" && <MemoryManager />}
+        {page === "privacy" && <ComingSoon icon={<ShieldCheck size={22} />} title="数据由你掌控" detail="API Key 使用 Windows 凭据管理器，会话和长期记忆使用 SQLCipher 加密；截图、音频和完整数据导出仍待后续接入。" />}
       </section>
     </main>
   );
@@ -516,33 +483,29 @@ function ComingSoon({ icon, title, detail }: { icon: ReactNode; title: string; d
   return <section className="coming-soon"><span>{icon}</span><h1>{title}</h1><p>{detail}</p><small>真实状态：尚未接入</small></section>;
 }
 
-function ModelRoutePicker({
+function PerceptionModeCard({
+  mode,
+  selected,
   title,
   detail,
-  value,
-  models,
-  onChange,
+  onSelect,
 }: {
+  mode: PerceptionMode;
+  selected: boolean;
   title: string;
   detail: string;
-  value: string | null;
-  models: ProviderModel[];
-  onChange: (model: string | null) => void;
+  onSelect: (mode: PerceptionMode) => void;
 }) {
-  const options = value && !models.some((model) => model.id === value)
-    ? [{ id: value, ownedBy: null }, ...models]
-    : models;
-
   return (
-    <div className="model-picker">
-      <div>
-        <strong>{title}</strong>
-        <span>{detail}</span>
-      </div>
-      <select value={value ?? ""} disabled={models.length === 0} onChange={(event) => onChange(event.target.value || null)}>
-        <option value="">{models.length === 0 ? "先读取模型列表" : "选择模型"}</option>
-        {options.map((model) => <option key={model.id} value={model.id}>{model.id}</option>)}
-      </select>
-    </div>
+    <button
+      className={`perception-mode-card${selected ? " perception-mode-card--selected" : ""}`}
+      type="button"
+      aria-pressed={selected}
+      onClick={() => onSelect(mode)}
+    >
+      <span className="perception-mode-card__radio" aria-hidden="true" />
+      <strong>{title}</strong>
+      <p>{detail}</p>
+    </button>
   );
 }

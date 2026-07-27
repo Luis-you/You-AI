@@ -2,8 +2,8 @@
 
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
 > 最后更新：2026-07-27。
-> 当前阶段：阶段 0、阶段 1 和阶段 2 已完成；阶段 3 记忆 v1 进行中，P3-001 与 P3-002 已完成。
-> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。阶段 2 的 PTT、本地 Whisper、音频设备/识别设置、MiMo WAV 播报、打断和真实 RMS 口型均已完成并通过用户验收。P3-001 已建立事实/修订仓储；P3-002 已把受控长期记忆候选接入成功完整回合：本地敏感拒绝优先，Provider 只接收用户原文，候选必须有连续原文证据并在去重后才以原子事务写入。候选失败不影响聊天，拒绝审计不保存候选正文。当前对话仍不会召回或注入长期记忆；BGE-M3、FTS/向量检索和记忆管理 UI 均未接入。
+> 当前阶段：阶段 0、阶段 1 和阶段 2 已完成；阶段 3 的代码与自动回归已完成，剩余人工验收列为待验证；阶段 4 的 P4-001 至 P4-005 已完成并通过桌面验收，下一任务为 P4-006。
+> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。阶段 2 的 PTT、本地 Whisper、音频设备/识别设置、WAV 播报、打断和真实 RMS 口型均已完成并通过用户验收。P3-001 至 P3-006 已完成受控长期记忆闭环，P3-007 的明确偏好自动写入已由用户验证。模型编队提供聊天、记忆、代码、视觉、TTS 五条独立 Provider 路由。桌宠主面板只保留脚下快捷输入、麦克风、发送和独立“聊天 / 新建”按钮；助手文字回复与历史记录在详细聊天窗口查看，主窗口可通过 TTS 播报。屏幕感知支持默认关闭、按需模式和显式“观察 / 停止观察”入口；主动观察会跳过 You AI 自身窗口，对外部前台窗口执行一次内存抓帧和安全评估。只有普通应用、target-only 捕获成立、密码遮罩完整且视觉路由可用时，临时 JPEG 单帧才会发送给该路由；原图不落盘，结果不进入聊天、记忆或工具链。
 
 ## AI 开发前必读
 
@@ -31,12 +31,13 @@
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | Rust lib 64/64、Local Model Worker 2/2、P0-008 example 2/2、前端生产构建通过；P3-002 覆盖 v4→v5 迁移保留旧重复项、候选事实/修订/审计原子提交与回滚、规范化去重、无正文拒绝审计、严格证据/阈值及仅用户原文的本机 mock 请求；P2-001 至 P2-004 均已完成自动验证与所需人工验收；8 小时资源采样完成且无崩溃、无持续增长 |
-| 当前阶段 | 阶段 0、1、2 已完成；阶段 3 进行中，P3-001 与 P3-002 已完成，P3-003 待开始 |
-| 数据库 | SQLCipher + DPAPI 随机 key、迁移框架、`conversations`/`messages` schema v2、`provider_calls` schema v3、schema v5 的 `memory_items`/`memory_versions`/`memory_candidate_audits`；候选接受时事实、修订和审计处于单一事务，拒绝审计只含引用与原因代码；全文、向量和管理 UI 尚未接入 |
+| 测试 | Rust 主测试 115 通过、1 个需本机模型的 BGE smoke test 忽略；视觉专项 4/4 通过，覆盖单帧请求格式、结果解析、调用元数据和取消；P4-004 覆盖进程分类、敏感/回退阻断、密码区域坐标映射、遮罩不完整阻断和 BGRA8 内存像素覆盖；前端生产构建通过 |
+| 当前阶段 | 阶段 0、1、2 已完成；阶段 3 剩余跨重启召回、纠错、导出、重建和彻底删除人工验收，不阻塞阶段 4；P4-001 至 P4-005 已验收，下一任务为 P4-006 |
+| 数据库 | SQLCipher + DPAPI 随机 key、迁移框架、`conversations`/`messages` schema v2、`provider_calls` schema v3、schema v9 的 `memory_items`/`memory_versions`/`memory_candidate_audits`/`memory_fts`/`memory_embeddings`/`memory_vec`/`memory_deletion_audits`；v9 保留历史审计元数据并允许 `openai_compatible` 提炼器；候选接受、全文索引、向量清理和彻底删除均受事务保护；向量是可重建派生数据；Context Pack 仅在内存中存在；`secure_delete` 已启用 |
 | 默认 Live2D | 阿洛娜 4.6；P0-004 参数绑定和 P1-006 对话 Cue 已完成；原始资产有 17 个表情文件，运行时先精选 5 个，完整情绪映射留待阶段 5 |
-| AI Provider | MiMo 优先；正式 `chat.stream` Adapter 已完成，本机 mock 流覆盖取消与错误边界。Base URL 与聊天/代码/视觉/TTS 路由随 `settings.json` 持久化；API Key 仍只存 Windows 凭据管理器 |
+| AI Provider | settings schema v6 提供聊天、记忆、代码、视觉、TTS 五条独立 OpenAI 兼容路由，并保存屏幕感知模式；每条路由独立保存 Base URL、模型、Bearer / `api-key` / 无鉴权方式，Key 按能力隔离在 Windows 凭据管理器。聊天、记忆、视觉和 TTS 已接入执行链路；代码当前只保存配置 |
 | 本地模型 | Whisper `large-v3-turbo` Q5_0：CUDA 优先、CPU 回退均已实测；BGE-M3 INT8 ONNX 固定 CPU |
+| 会话体验 | UX-001 已按用户最终选择完成：主面板只保留脚下快捷输入、麦克风、发送与独立“聊天 / 新建”；不显示回复气泡，文字回复和最近 50 条会话统一进入详细聊天窗口；两个窗口共享当前会话，支持新建、切换和永久删除 |
 
 ## 已完成
 
@@ -49,11 +50,24 @@
 - [x] 建立 README、技术方案和 AI 进度交接文档分层。
 - [x] 将私有模型、参考仓库、密钥、运行数据和构建输出加入 `.gitignore`。
 
+### Provider 能力路由
+
+- [x] schema v4 单 Provider 自动迁移到 schema v5 的聊天、记忆、代码、视觉和 TTS 五条独立路由。
+- [x] 每条路由独立配置 Base URL、Bearer / `api-key` / 无鉴权、API Key 和模型 ID；自定义 HTTPS 以及本机/局域网 HTTP 地址可用。
+- [x] `GET /models` 使用卡片当前尚未保存的连接信息，不过滤 Provider 返回的模型；55 个模型可完整返回、搜索、滚动和点击选择，也可手动填写。
+- [x] URL 或鉴权方式变化时强制输入新 Key，禁止把旧 Provider 凭据发送给新连接；状态提示独占卡片一行，不挤压操作按钮。
+
 ### 阶段 1 桌宠骨架
 
 - [x] P1-004：聊天面板接入 MiMo 流式回复，支持取消、错误呈现和已显示文本保留。
 - [x] P1-005：最近完整会话可跨重启恢复；上下文预算和完整回合原子落盘已接入。
 - [x] P1-006：聊天状态本地驱动 Live2D 的思考、说话和空闲 Cue，并完成真实流式对话人工验收。
+
+### 会话体验改进
+
+- [x] UX-001：主面板只保留脚下快捷输入、麦克风、发送以及独立的“聊天 / 新建”按钮；取消回复气泡，助手文字回复统一在详细聊天窗口查看，主窗口可使用 TTS 播报。
+- [x] UX-001：新增独立详细聊天窗口，包含最近 50 个会话的列表、新建、切换和二次确认的永久删除，以及完整历史消息、PTT、TTS 与停止朗读。
+- [x] UX-001：当前选择在两个窗口同步；流式回复期间禁止切换或新建；空白新会话仅在第一轮成功回复后创建并持久化；长期记忆不按会话隔离。
 
 ### 阶段 2 语音闭环
 
@@ -66,6 +80,18 @@
 
 - [x] P3-001：SQLCipher 事实/修订 schema、创建读取、纠正、软删除、审计与事务测试。
 - [x] P3-002：成功回合的受控候选抽取、本地敏感过滤、原文证据校验、规范化去重和无正文审计。
+- [x] P3-003：SQLCipher 内的 FTS5 中文双字词/ASCII 关键词检索基线。
+- [x] P3-004：BGE-M3 INT8 ONNX CPU Worker、schema v7 vec0 索引、可重建维护与向量检索 API。
+- [x] P3-005：受控 Context Pack、关键词/向量有限融合、冲突去重与聊天 system 注入。
+- [x] P3-006：设置窗口内的记忆查看、搜索、纠正、JSON 导出、语义索引重建与彻底删除。
+
+### 阶段 4 屏幕理解
+
+- [x] P4-001：`settings.json` schema v6 保存“关闭 / 按需”和首次选择完成状态；默认关闭，首次启动引导与设置页已接入。该任务不读取屏幕、不调用视觉模型、不上传内容。
+- [x] P4-002：Rust 进程内状态机和主窗口“观察 / 停止观察”入口已接入并通过桌面验收；关闭模式拒绝启动，切换为关闭或重启自动复位。
+- [x] P4-003：正式单窗口内存单帧捕获与 UIA 脱敏摘要已接入并通过桌面验收。原始帧不落盘，密码节点先跳过，UIA 不读取正文属性，不调用视觉 Provider；不可转换为 Graphics Capture 目标的系统窗口会自动跳过。
+- [x] P4-004：本地敏感场景分类、进程级黑名单、密码区域内存遮罩与结构化上传阻断已实现并通过桌面验收；浏览器 UIA 节点拒绝访问时安全降级为禁止上传，不再中断抓帧。
+- [x] P4-005：独立视觉路由的 OpenAI 兼容单帧理解、结果隔离、停止取消和仅元数据调用记录已实现并通过自动回归与真实 Provider 桌面验收；安全窗口理解成功、在途取消成功，已校验前台 PID 的 Edge 窗口仍被本地阻断。
 
 ### P0-001 桌面空壳
 
@@ -130,12 +156,16 @@
 - [x] ADR-0003：能力路由的 MiMo Provider Adapter、`reasoning_content` 隔离与凭据管理器密钥存储（P0-005）。
 - [x] ADR-0004：Whisper `large-v3-turbo` Q5_0 CUDA 优先/CPU 回退与 BGE-M3 INT8 ONNX CPU 基线（P0-006）。
 - [x] ADR-0005：SQLCipher + FTS5 + `sqlite-vec` 静态扩展与索引可重建原则（P0-007）。
-- [x] ADR-0006：Windows Graphics Capture + UIA 只读脱敏摘要与回退帧禁上传约束（P0-008）。
+- [x] ADR-0006：Windows Graphics Capture + UIA 只读脱敏摘要、跨 Windows 版本的 target-only 捕获语义与上传边界（P0-008/P4-005）。
 - [x] 每份 ADR 均包含实测证据、被拒替代方案和剩余风险；阶段 0 退出条件（所有高风险依赖有实测结论或替代方案）已满足。
 
 ## 正在进行
 
-阶段 3 正在进行。`P3-001` 与 `P3-002` 已完成；当前可自动写入受控候选，但不会召回、注入或展示长期记忆，下一项为 `P3-003`。
+阶段 3 正在进行。`P3-001` 至 `P3-006` 已完成；`P3-007` 已完成写入稳定性修复，并已由用户在新版桌面程序中确认明确偏好自动写入长期记忆。当前可自动写入受控候选，在后台串行生成本地向量，并在聊天前构造短暂的受控 Context Pack。用户可在设置窗口查看、纠正、导出、重建并彻底删除记忆；提炼完成后管理页会自动刷新，也可手动刷新；若未产生候选会显示不含正文的状态原因。
+
+用户体验改进 `UX-001` 已按用户最终选择完成：桌宠和详细聊天窗口共享当前会话，主面板只保留脚下快捷输入、麦克风、发送和独立“聊天 / 新建”按钮，不显示助手文字回复；完整回复与本机历史统一进入详细窗口，主窗口可通过 TTS 播报。该改动不改变长期记忆的跨会话召回边界。
+
+阶段 4 正在推进。`P4-001` 至 `P4-005` 已通过桌面验收。`P4-005` 已把正式捕获链路接入独立视觉路由：安全帧在内存中转换、缩放并编码为 JPEG，使用 OpenAI 兼容非流式请求；视觉结果只保存在当前观察状态，屏幕内容被明确标为不可信输入，不能触发工具、修改 Persona、长期记忆、权限或策略。停止观察会取消在途请求，Provider 调用表只记录能力、模型、耗时、token、状态和失败分类。Windows 11 23H2 不提供 24H2 才引入的 `IncludeSecondaryWindows` 属性；微软文档确认该属性默认值为 `false`，因此旧系统的 target-only 默认捕获按“辅助窗口已排除”处理，不降低其他阻断规则。
 
 ## 下一任务
 
@@ -143,9 +173,22 @@
 
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
-| P3-003 | P0 | 中文关键词检索基线 | 在取得数据库迁移确认后，增加可评测的中文查询扩展/分词与 FTS 索引 | 不把 `unicode61` 英文命中视为中文检索完成；不接入 BGE-M3、对话注入或管理 UI |
+| P4-006 | P1 | 差异检测与低频辅助模式 | 本地变化检测、低频采样与速率限制 | 无明显变化不请求模型；可随时关闭；不持续上传视频 |
+| P3-007 | P1 | 阶段 3 剩余人工验收 | 跨重启召回、纠错、导出、彻底删除和重建报告 | 明确偏好写入已验证；其余人工项继续记录为待验证，不阻塞 P4 代码开发 |
 
-推荐下一步：`P3-003` 中文关键词检索基线。先确认迁移范围，再为中文事实设计可离线评测的查询扩展或分词与 FTS 策略；不得在该任务中提前接入 BGE-M3、自动对话注入或记忆管理 UI。
+推荐下一步：实现 `P4-006` 差异检测与低频辅助模式；阶段 3 剩余人工项可并行验证。
+
+### 阶段 4 任务清单（屏幕理解）
+
+| ID | 优先级 | 任务 | 交付物 | 完成条件 |
+|---|---|---|---|---|
+| P4-001 | P0 | 感知模式设置与首次引导 | schema v6、关闭/按需设置页、首次选择 | 已完成并由用户验收：默认关闭；跳过路径等同关闭；选择与跨重启保持正常 |
+| P4-002 | P0 | 按需观察触发与本地状态机 | 主动触发入口、状态显示、取消与错误恢复 | 已完成并通过桌面验收 |
+| P4-003 | P0 | 正式单窗口捕获与 UIA 脱敏摘要 | 内存单帧、窗口几何、非正文结构摘要 | 已完成并通过桌面验收；原始帧不落盘，密码节点跳过；23H2 的 target-only 默认捕获等价于辅助窗口排除 |
+| P4-004 | P0 | 敏感场景、黑名单与遮罩 | 本地阻断策略、应用黑名单、敏感区域遮罩 | 已完成并通过桌面验收；浏览器 UIA 失败会安全降级且禁止上传 |
+| P4-005 | P0 | 视觉 Provider 单帧理解 | 视觉路由执行、结果隔离、取消与调用元数据 | 已完成真实 Provider 桌面验收；安全窗口理解和在途取消成功，已校验前台 PID 的浏览器仍禁止上传 |
+| P4-006 | P1 | 差异检测与低频辅助模式 | 本地变化检测、低频采样与速率限制 | 无明显变化不请求模型；可随时关闭；不持续上传视频 |
+| P4-007 | P0 | 阶段验收 | 隐私、安全、DPI、多显示器和故障回归报告 | 敏感场景不上传、提示注入不能触发工具、原图默认不落盘 |
 
 ### 阶段 1 任务清单（桌宠骨架）
 
@@ -176,11 +219,11 @@
 |---|---|---|---|---|
 | P3-001 | P0 | 记忆存储基础 | schema v4 的事实/修订表与事务仓储 | 已完成：迁移重开、创建读取、纠正历史、软删除过滤、失败回滚和 SQLCipher 无明文均通过测试 |
 | P3-002 | P0 | 记忆候选与敏感过滤 | 结构化候选、规则过滤和写入边界 | 已完成：仅处理成功已落盘回合；本地敏感拒绝优先、原文证据/阈值/去重后原子写入；拒绝审计无正文 |
-| P3-003 | P0 | 中文关键词检索基线 | 可评测的中文查询扩展/分词与 FTS 索引 | 未开始：不得把 `unicode61` 英文命中视为中文检索完成 |
-| P3-004 | P0 | BGE-M3 与混合检索 | 本地嵌入 Worker、vec 索引和混合召回 | 未开始：向量为可重建派生数据；本地失败时只降级，不上传记忆 |
-| P3-005 | P0 | 记忆上下文与冲突处理 | 有引用和 token 预算的 Context Pack | 未开始：只注入相关有效版本，纠正后的旧事实不得作为当前事实返回 |
-| P3-006 | P1 | 记忆管理与彻底删除 | 查看、纠正、导出、删除和索引重建 UI | 未开始：彻底删除后正文和派生索引残留率为零 |
-| P3-007 | P1 | 阶段 3 验收 | 跨重启召回、纠错、删除和重建报告 | 未开始 |
+| P3-003 | P0 | 中文关键词检索基线 | 可评测的中文查询扩展/分词与 FTS 索引 | 已完成：连续汉字双字词与小写 ASCII 词的受限 FTS5 查询；创建、纠正、删除、旧库回填均已验证 |
+| P3-004 | P0 | BGE-M3 与向量索引 | 本地嵌入 Worker、vec0 索引和存储层向量检索 | 已完成：BGE-M3 INT8 ONNX CPU Worker、schema v7、pending/stale、最近邻、纠正/删除清理、重建回队、失败回滚和 v6→v7 均已验证；不自动召回 |
+| P3-005 | P0 | 记忆上下文与冲突处理 | 有引用和 token 预算的 Context Pack | 已完成：关键词/已有 BGE 向量有限融合；仅当前生效的 `active + normal` 且满足质量阈值的同主题最新事实可进入 384-token 临时 system Context Pack；BGE/检索失败不阻塞聊天 |
+| P3-006 | P1 | 记忆管理与彻底删除 | 查看、纠正、导出、删除和索引重建 UI | 已完成：schema v8、设置窗口管理页、纠正历史、JSON 导出、BGE-M3 索引重建及事务级整链彻底删除；正文和派生索引零残留测试通过 |
+| P3-007 | P1 | 阶段 3 验收 | 跨重启召回、纠错、删除和重建报告 | 进行中：schema v9 写入稳定性修复、自动回归和“明确偏好自动写入”桌面验收已通过；待跨重启召回、纠错、导出、重建和彻底删除验证 |
 
 任务默认按 ID 顺序执行，一次只做一个；每项完成后按交接模板更新本文。
 
@@ -205,7 +248,7 @@
 | 0 风险 PoC | 已完成 | P0-001 至 P0-009 全部完成；决策固化于 `docs/adr/`；双显示器实测为后续验证项 |
 | 1 桌宠骨架 | 已完成 | P1-001 至 P1-007 已完成；8 小时 Live2D 长稳与 Provider 故障回归通过 |
 | 2 语音闭环 | 已完成 | P2-001 至 P2-004 均已完成并通过人工验收 |
-| 3 记忆 v1 | 进行中 | P3-001 存储基础与 P3-002 受控候选写入已完成；待 P3-003 中文关键词检索基线 |
+| 3 记忆 v1 | 验收中 | P3-001 至 P3-006 已完成：事实、受控候选、中文 FTS、本地 vec0、Context Pack、管理 UI、导出、重建和彻底删除可用；P3-007 的 schema v9 写入修复已通过自动验证，待桌面验收 |
 | 4 屏幕理解 | 未开始 | 依赖 Capture/UIA PoC |
 | 5 情绪与主动性 | 未开始 | 依赖基础对话、记忆和 Avatar |
 | 6 代码代理 | 未开始 | 依赖 Policy/Tool Worker 设计落地 |
@@ -224,7 +267,7 @@
 - Provider 按能力路由，不在领域层写死 MiMo SDK 或单一“默认大模型”；聊天/代码、视觉、TTS、STT、嵌入必须分别声明 Provider、模型和验证状态。系统托盘和标题栏均打开同一独立设置窗口，当前 Base URL/默认模型与鼠标穿透可在此管理，API Key 仅存 Windows 凭据管理器。
 - 本项目不设置 MiMo 月度费用硬上限，费用由用户自有渠道管理；正式 Provider Adapter 仍须记录 token、延迟、失败类别，并在未来收到 429 时尊重 `Retry-After`。
 - 默认屏幕感知关闭，首次启动引导选择。
-- P0-008 使用 Windows Graphics Capture + UI Automation；PoC 启动时启用每显示器 DPI 感知，且只在内存中保留单帧统计。目标系统不支持辅助窗口排除 API 时，诊断明确标记回退；该回退帧不得进入未来上传链路。
+- P0-008 使用 Windows Graphics Capture + UI Automation；PoC 启动时启用每显示器 DPI 感知，且只在内存中保留单帧统计。P4-005 已修正 PoC 对 23H2 回退的保守误判：`IncludeSecondaryWindows` 在 24H2 才引入且默认 false，旧版 target-only 默认捕获可按辅助窗口已排除处理。
 - 音色克隆关闭。
 - 代码代理首发 L3，高风险操作确认。
 - 阿洛娜 4.6 是当前默认 Live2D 模型；P0-004 已完成应用侧参数、动作、表情和软注意力绑定。视线逐帧控制在本地，后续 LLM 仅输出低频 attention mode。
@@ -242,7 +285,7 @@
 | B-003 | 月度 API 预算 | 不设置项目硬上限 | 用户明确费用由自有渠道管理；后续对外发布再评估可选预算保护 |
 | B-004 | Live2D 资产权利 | 影响发行范围 | 用户确认阿洛娜 4.6 拥有完整权利 |
 | B-005 | Cubism Core 5 依赖的发布授权需持续核验 | 影响包含 Core 的发布包 | P0-003 已用 Core 5 验证 MOC3 v5；发布前复核官方协议 |
-| B-006 | Whisper/BGE-M3 最终量化规格未知 | 已解决 | P0-006 已冻结 Whisper CUDA 优先/CPU 回退和 BGE-M3 CPU 规格；P2-001 已接入 Whisper，BGE-M3 留待阶段 3 |
+| B-006 | Whisper/BGE-M3 最终量化规格未知 | 已解决 | P0-006 已冻结 Whisper CUDA 优先/CPU 回退和 BGE-M3 CPU 规格；P2-001 已接入 Whisper，P3-004 已接入 BGE-M3 索引 Worker |
 | V-001 | 双显示器实测 | 后续验证项，不阻塞 P0-008 | 已验证每显示器 DPI 代码路径、单屏物理坐标和负坐标纯单测；连接第二显示器后执行同一 PoC |
 | B-007 | `sqlite-vec` 与 SQLCipher 的 Windows 打包兼容性未知 | 已解决 | P0-007 已完成 SQLCipher、FTS5、vec0、迁移与隔离 Tauri debug 包链接验证 |
 
@@ -417,7 +460,7 @@
 日期：2026-07-26
 目标：验证 Windows Graphics Capture 与 UI Automation 的单窗口、本地内存感知基础，不接入 Provider、上传、图像落盘或正式后台循环。
 变更文件：src-tauri/Cargo.toml、src-tauri/Cargo.lock、src-tauri/src/bin/p0_008_perception_poc.rs、scripts/run-p0-008-perception-poc.ps1、README.md、YOU_AI_SOLUTION.md、PROJECT_PROGRESS.md。
-关键决策：PoC 是 Cargo example，正式 Tauri 只构建 you-ai 主程序。启动即请求每显示器 DPI 感知；WGC 默认排除光标和边框，优先排除辅助窗口。当前系统不支持辅助窗口排除 API 时才回退 Default，并在结果中标记 secondary_windows_excluded=false；回退帧绝不可用于未来上传。UIA 禁止读取 Name、Value、HelpText、AutomationId；密码节点只计数后跳过。
+关键决策：PoC 是 Cargo example，正式 Tauri 只构建 you-ai 主程序。启动即请求每显示器 DPI 感知；WGC 默认排除光标和边框，优先显式排除辅助窗口。PoC 曾把当前系统不支持该设置的 Default 回退标为 secondary_windows_excluded=false；P4-005 根据微软正式文档修正：`IncludeSecondaryWindows` 从 Windows 11 24H2 才提供且默认值为 false，23H2 的旧 target-only 捕获等价于已排除辅助窗口。UIA 禁止读取 Name、Value、HelpText、AutomationId；密码节点只计数后跳过。
 验证命令与结果：powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl 通过；2 个纯单元测试通过。实际前台窗口抓到 2560×1528 BGRA8 内存帧，窗口 DPI 为 144，显示器物理矩形为 0,0,2560,1600。临时空 Windows 密码框抓到 542×216 内存帧，UIA 识别 1 个密码控件并报告已脱敏。pnpm build、cargo build --locked --manifest-path src-tauri/Cargo.toml --bins --features tauri/custom-protocol、pnpm tauri build --debug --no-bundle 均通过，正式产物为 .tmp-p0-008/cargo-target/debug/you-ai.exe。
 后续待验证：当前机器只枚举到一块物理显示器，尚未在第二显示器或不同 DPI/负坐标场景完成真实抓帧验收；辅助窗口排除 API 在当前系统不受支持。
 建议下一任务：P0-009 ADR 汇总。连接第二显示器后重跑 P0-008 验证脚本并检查每个显示器物理矩形和目标窗口帧尺寸。
@@ -617,6 +660,178 @@
 验证命令与结果：本次 Rust 文件 rustfmt --check、cargo test --all-targets --offline（64 个库测试、2 个 Worker 测试、2 个 P0-008 示例测试）、pnpm build 和 git diff --check 均通过。新增本机 HTTP mock 覆盖 memory.extract 请求体、调用元数据和 token 记录，未调用真实 MiMo API。专项覆盖 v4→v5 迁移、候选接受原子提交、审计失败回滚、规范化去重、敏感拒绝审计无正文、严格证据/阈值与响应解析。
 未解决问题：尚未实现 FTS/中文检索、BGE-M3、Context Pack、对话注入、记忆管理 UI、导出、彻底隐私删除或候选人工复核 UI。候选本身仍使用云模型，因此仅在通过本地敏感规则后发送用户原文；规则的误判/漏判需随离线语料评测迭代。SQLCipher vendored OpenSSL 的 LNK4099 调试符号提示仍不影响构建和测试。
 建议下一任务：P3-003，先取得所需数据库迁移确认，再实现可评测的中文关键词检索基线；不自动注入对话，不接入 BGE-M3、Context Pack 或管理 UI。
+```
+
+### P3-003 任务交接
+
+```text
+任务 ID：P3-003
+状态：已完成
+日期：2026-07-27
+目标：实现可评测的中文关键词检索基线；不接入 BGE-M3、对话上下文、Context Pack 或管理 UI。
+变更文件：src-tauri/src/storage/migrations.rs、src-tauri/src/storage/memory.rs、src-tauri/src/storage/mod.rs、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：schema v6 新增 SQLCipher 内的 FTS5 `memory_fts` 派生索引，存储 memory_id、subject、content 和本地生成的 search_terms。连续汉字段被展开为连续双字词，ASCII 词统一小写；查询用同一规则构造受限的 AND 表达式，只接受汉字、英文、数字和空白，拒绝 FTS 特殊语法、运算符和过短查询。搜索只返回 active 事实，按 BM25、重要度、有效时间排序并限制数量。创建、候选接受、纠正和软删除与 FTS 更新在同一事务中完成；启动仅在索引与 active 事实不一致时重建，v5 升级后会自动回填，不会每次启动无条件重建。
+验证命令与结果：本次存储 Rust 文件已 rustfmt；cargo test --all-targets --offline 通过（70 个库测试、2 个 Worker 测试、2 个 P0-008 示例测试）。专项覆盖 schema v6、中文和 ASCII 命中、查询语法拒绝、纠正/删除同步、索引写入失败回滚、v5→v6 首次打开回填、active 过滤和 limit。未调用 MiMo API，未写入真实用户记忆。
+未解决问题：本任务仅提供存储层检索 API，聊天尚未使用检索结果。BGE-M3、sqlite-vec 向量索引、融合排序、Context Pack、对话注入、记忆管理 UI、导出、彻底隐私删除和候选人工复核仍未实现。双字词是无外部依赖的中文关键词基线，不替代语义检索或离线真实语料评测。
+建议下一任务：P3-004，接入本地 BGE-M3 与 sqlite-vec 的可重建向量索引；仍不自动注入对话或新增管理 UI。
+```
+
+### P3-004 任务交接
+
+```text
+任务 ID：P3-004
+状态：已完成
+日期：2026-07-27
+目标：接入本机 BGE-M3 INT8 ONNX 与 sqlite-vec 的可重建向量索引；不接入聊天上下文、Context Pack、自动记忆注入或管理 UI。
+变更文件：src-tauri/resources/bge_m3_worker.py、src-tauri/src/embeddings.rs、src-tauri/src/lib.rs、src-tauri/src/storage/migrations.rs、src-tauri/src/storage/memory.rs、src-tauri/src/storage/mod.rs、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：schema v7 新增 memory_embeddings（memory_id、model_id、source_updated_at、vector_rowid、indexed_at）及 memory_vec vec0（1024 维向量、辅助 memory_id）。向量是派生数据：模型 ID 或事实 updated_at 不匹配即重新待索引；重建仅清空 vec0/元数据，active 事实随后重新入队。旧事实被纠正或删除时，在其原事务中移除对应向量和元数据，旧事实不能被向量召回。BGE-M3 由内嵌 Python Worker 按需启动，每批最多 8 条，以 subject + 换行 + content 编码；ONNX Runtime 固定 CPUExecutionProvider、8 intra-op 线程、90 秒超时和 512 KiB 响应上限，不联网、不写入输入正文。提供显式后台批处理 API index_pending_memory_embeddings；它不由聊天回合直接触发，不构造 Context Pack。
+验证命令与结果：本次 Rust 文件已 rustfmt。cargo test --all-targets --offline 通过（76 个常规 lib 测试、1 个需本机资产的忽略 BGE smoke test、2 个 Local Model Worker 测试、2 个 P0-008 示例测试）；专项覆盖 schema v7、vec0 最近邻、pending/stale、非法 model/向量/limit、元数据失败的事务回滚、纠正/删除清理、索引重建回队、v5→v7 和 v6→v7。设置 YOU_AI_LOCAL_MODEL_ROOT 后执行忽略的 BGE Wrapper smoke test 通过：返回 1024 维单位向量。pnpm build、git diff --check 也通过。未调用 MiMo API，未写入真实用户记忆或请求正文。
+后续状态（P3-005）：关键词/向量检索和受控 Context Pack 已接入聊天；本段所述“尚未接入”限制已解除。仍未解决的问题是每批 BGE 推理都会启动一个 Python 进程，已知模型冷启动约 4.8 秒；常驻 Worker 及其与 Whisper 的 CPU/内存调度仍需单独验证。模型目录当前由 YOU_AI_LOCAL_MODEL_ROOT 或开发目录祖先中的 .tmp-p0-006 发现，正式打包版的模型安装/路径设置尚未设计；管理 UI、导出和彻底隐私删除仍未实现。
+后续任务已推进至：P3-006，先实现记忆管理与彻底删除的最小可审计语义；任何 schema 或正文删除范围须先取得用户确认。
+```
+
+### P3-005 任务交接
+
+```text
+任务 ID：P3-005
+状态：已完成
+日期：2026-07-27
+目标：以有限、可解释且可降级的 Context Pack 将长期记忆接入当前聊天；不新增 schema、管理 UI、reranker 或 Pack 持久化。
+变更文件：src-tauri/src/memory_context.rs、src-tauri/src/conversation.rs、src-tauri/src/provider/chat.rs、src-tauri/src/lib.rs、src-tauri/src/storage/memory.rs、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：每轮先本地拆分最多 24 个中文双字词/ASCII 关键词并查询 FTS；仅在已有当前 BGE 向量时才在 spawn_blocking 中计算查询向量并检索 vec0，避免空索引触发冷启动。候选按关键词/向量名次及重要度、置信度排序，过滤到 active、normal、confidence>=0.85、importance>=0.40；同主题只保留 valid_from、updated_at 更新的事实。最终最多 6 条、约 384 token，正文标记为不可信背景，独立放在历史前的 system 消息；用户原文不改写。敏感/受限、superseded/deleted、低质量和预算外事实不发送。任意检索或 BGE 失败只降级，不阻断聊天。Context Pack、请求/响应正文、API Key、reasoning_content 和音频均不落入 provider_calls 或其他新持久化记录。成功回合的候选处理结束后，后台串行补齐最多 8 条待索引 BGE 向量。
+验证命令与结果：rustfmt 已用于本次 Rust 文件。cargo test --manifest-path src-tauri/Cargo.toml --all-targets --offline 通过（86 个常规 lib 测试、1 个需本机资产的忽略 BGE smoke test、2 个 Local Model Worker 测试、2 个 P0-008 示例测试）；新增覆盖中文标点查询、无匹配、敏感/受限/过期过滤、同主题新旧冲突、稳定引用、384-token 预算、BGE 故障降级、对话总预算和 Provider system 角色序列化。pnpm build、git diff --check 通过。未调用 MiMo API，未写入真实用户记忆或请求正文。
+未解决问题：BGE Worker 仍按批次启动 Python 进程，已知冷启动约 4.8 秒；当前只在有现成向量时使用语义查询，向量会在新候选落盘后的后台任务中生成。没有管理 UI、导出、用户可见的召回说明、彻底删除、离线真实语料评测或融合 reranker；P3-006 开始前须确认任何 schema 和正文删除范围。
+建议下一任务：P3-006，先实现记忆管理与彻底删除的最小可审计语义；不得把当前软删除误称为彻底删除。
+```
+
+### P3-006 任务交接
+
+```text
+任务 ID：P3-006
+状态：已完成
+日期：2026-07-27
+目标：在用户明确确认 schema 和正文删除范围后，实现可见、可纠正、可导出、可重建且可审计的长期记忆管理，并提供真正的隐私删除。
+变更文件：src/components/MemoryManager.tsx、src/components/SettingsWindow.tsx、src/App.css、src-tauri/src/lib.rs、src-tauri/src/storage/migrations.rs、src-tauri/src/storage/memory.rs、src-tauri/src/storage/mod.rs、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：schema v8 新增 memory_deletion_audits，仅记录请求记忆 ID、固定原因码、清理数量和时间，不包含主题、正文、修订或原文证据。管理页只列出当前 active 记忆，支持本地文本搜索；纠正沿用 supersede 语义，原记录留为历史且不再召回，替代记录后台补齐 BGE 向量。导出是格式版本 1 的 JSON，写入用户文档目录下的 You AI Exports，不覆盖现有文件。语义索引重建会清空 vec0/元数据并在后台阻塞任务内为 active 事实重新生成向量。彻底删除必须经过 UI 二次确认，并在同一事务中找出 requested memory 的全部父/子 supersedes 链，清除 memory_items、memory_versions、memory_fts、memory_vec、memory_embeddings 与关联 memory_candidate_audits；删除审计最后写入，任一步失败都会回滚。聊天消息不属于记忆删除范围。数据库连接启用 secure_delete；提交后执行 WAL checkpoint 和 VACUUM，空间整理失败只返回明确警告，不掩盖已完成的逻辑删除。
+验证命令与结果：rustfmt --check 已通过本次 Rust 文件；cargo test --manifest-path src-tauri/Cargo.toml --all-targets --offline 通过（88 个常规 lib 测试、1 个需本机资产的忽略 BGE smoke test、2 个 Local Model Worker 测试、2 个 P0-008 example 测试）；新增覆盖 schema v8 无正文审计、整条修订链的正文/修订/FTS/向量/候选审计零残留、聊天历史保留、删除审计失败回滚，以及旧 v5/v6 数据库升级到最新 schema。pnpm build 和 git diff --check 通过。未调用真实 MiMo API，测试仅在临时 SQLCipher 数据库中写入样本记忆。
+未解决问题：管理页目前一次读取、搜索和导出最多 200 条 active 记忆，超过此数量需要在后续任务中加分页或流式导出；BGE Worker 仍是按批次启动，索引重建在大量记忆时会等待较久。阶段 3 尚缺真实桌面环境的完整验收和离线真实语料评测；用户可见的“本轮使用了哪些记忆”说明仍未实现。
+建议下一任务：P3-007 阶段 3 验收。先用非敏感测试事实验证候选、跨重启召回、纠正、导出文件、重建、彻底删除与聊天历史保留；不要为验收在进度文档、日志或截图中记录真实私密正文。
+```
+
+### P3-007 记忆写入稳定性修复交接
+
+```text
+任务 ID：P3-007（验收前修复）
+状态：写入自动验证与桌面验收通过；完整阶段验收继续进行
+日期：2026-07-27
+目标：修复“我喜欢黑色”等明确偏好在聊天成功后未写入长期记忆的问题，并让设置窗口能反馈异步提炼结果。
+变更文件：src-tauri/src/storage/migrations.rs、src-tauri/src/storage/memory.rs、src-tauri/src/memory_candidates.rs、src-tauri/src/lib.rs、src/components/MemoryManager.tsx、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：根因是运行时 OpenAI 兼容提炼器写入 `openai_compatible` 审计标识，但 v8 的 `memory_candidate_audits.extractor` 仅允许 `local_rule` / `mimo`；审计失败会使同一事务中的事实、初始修订和审计全部回滚。schema v9 仅重建该审计表的约束，保留全部历史审计元数据并放行 `openai_compatible`。提炼输出预算从 384 提升到 1024 token。后台提炼无论有无有效路由都会产生无正文审计状态；完成后发出 `memory-updated`，长期记忆页自动刷新且提供手动刷新。UI 仅显示决策、原因码、提炼器和时间，不显示用户原文、候选正文、证据或 API Key。
+验证命令与结果：memory_candidates 专项 6/6 通过，migrations 专项 4/4 通过；cargo test --manifest-path src-tauri/Cargo.toml --all-targets --offline 通过（97 个 lib 测试、1 个需本机资产的忽略 smoke test、2 个 Worker 测试、2 个 P0-008 example 测试）；pnpm build、rustfmt --check 和 git diff --check 通过。测试只使用临时 SQLCipher 数据库和本机 HTTP mock，未调用真实 Provider API。
+桌面验收：用户已在 schema v9 新版程序中发送明确偏好并确认其自动出现在长期记忆页，写入、异步刷新和用户可见结果正常。
+未解决问题：完整阶段验收尚未覆盖跨重启召回、纠错、导出、重建和彻底删除。Provider 若仅输出推理而不返回 JSON，管理页现在会显示无正文失败原因；不应把这类失败误判为“没有记忆”。
+建议下一任务：用户关闭并重新打开程序后，在主聊天发送“我喜欢黑色。”，等待几秒后到设置 → 长期记忆确认自动出现偏好/事实类记录；再重启一次确认可召回。若失败，提供管理页显示的无正文状态即可继续定位。
+```
+
+### Provider 多路由修复交接
+
+```text
+状态：实现与自动验证完成，等待用户在桌面设置窗口人工验收
+日期：2026-07-27
+目标：取消单一 MiMo 配置假设，使聊天、记忆、代码、视觉和 TTS 能分别使用不同 URL、鉴权、Key 与模型，并修复大量模型无法选择和长错误提示挤压按钮的问题。
+关键决策：settings.json 升级为 schema v5；五条能力路由独立持久化非敏感配置，Key 使用能力专属 Windows 凭据项。模型读取使用当前卡片未保存的 URL、鉴权和 Key；响应不按厂商或模型 ID 过滤。读取成功后显示最高 218 px 的搜索滚动列表，模型仍可手填。URL 或鉴权变化时不得复用旧凭据，保存和读取都要求输入新 Key。TTS 当前只保证兼容已验证的 MiMo 音频聊天响应协议；代码和视觉的配置可保存，但执行链路仍待接入。
+验证命令与结果：cargo test --manifest-path src-tauri/Cargo.toml --all-targets --offline 通过（94 个常规 lib 测试、1 个忽略 BGE smoke test、2 个 Local Model Worker 测试、2 个 P0-008 example 测试）；pnpm build、rustfmt --check 和 git diff --check 通过。新增本机 mock 验证 55 个模型完整返回、当前 Bearer Key 请求和跨连接 Key 隔离；未调用真实 Provider API。
+人工验收：使用含大量模型的自定义 OpenAI 兼容 URL，在任一能力卡填写对应鉴权和 Key后读取；确认出现可搜索滚动列表、点击后模型 ID 更新、保存后重开仍保留，并确认长错误提示位于按钮下方且不改变按钮宽度。
+后续：人工验收通过后恢复 P3-007；代码和视觉执行链路分别在其所属阶段接入，不因已保存路由而标记为可用。
+```
+
+### UX-001 多会话聊天体验交接
+
+```text
+任务 ID：UX-001
+状态：代码、自动回归和桌面布局迭代完成；采用无回复气泡的最终方案
+日期：2026-07-27
+目标：桌宠主面板只承担快捷输入和语音入口；完整回复、历史会话、新建、切换与删除放在独立详细聊天窗口。
+变更文件：src-tauri/src/storage/repository.rs、src-tauri/src/storage/mod.rs、src-tauri/src/lib.rs、src-tauri/capabilities/default.json、src/App.tsx、src/components/ChatPanel.tsx、src/App.css、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：一个进程级 ConversationSelectionState 保存 Latest / New / Existing(id)，两个窗口读取相同选择。首次运行按最近会话恢复；新建只切换到内存空状态，不提前写入空会话。回复成功时才沿用现有完整回合事务创建或更新会话，完成后发出 conversation-changed，使主面板和详细窗口重新读取同一会话和最近 50 条列表。流式回复期间后端和前端都拒绝切换、新建或删除，避免消息串入错误线程。删除对话须在详细窗口二次确认，并在一个事务内删除候选审计和会话；消息由外键级联删除，已经形成的长期记忆保留。详细窗口转发 Cue 与 TTS RMS 给主窗口，不重复加载 Live2D。
+验证命令与结果：cargo test --manifest-path src-tauri/Cargo.toml --all-targets --offline 通过（主测试 99 通过、1 个 BGE smoke test 忽略；Worker 2/2、example 2/2）；pnpm build、rustfmt 和 git diff --check 通过。仓储测试验证两个独立会话可直接读取和稳定列出，并验证删除会话、消息及候选审计后长期记忆继续存在。未调用真实 Provider API。
+桌面验收：用户最终选择取消主窗口回复气泡。主面板保留脚下输入框、麦克风、发送和独立“聊天 / 新建”按钮；详细窗口承载文字回复、历史、新建、切换与二次确认删除；PTT、TTS、思考和口型保持可用。
+未解决问题：详细窗口在一条正在流式生成的回复完成前不会显示该回合的临时增量，完成后由 conversation-changed 同步完整记录；这是当前单活动流式请求与“只成功回合落盘”边界的结果，后续只有明确需要跨窗口实时镜像时再扩展。
+建议下一任务：UX-001 不再阻塞主线，按阶段 4 任务表推进；P3-007 剩余人工项继续作为待验证内容。
+```
+
+### P4-001 感知模式与首次引导交接
+
+```text
+任务 ID：P4-001
+状态：代码、自动回归和桌面人工验收通过
+日期：2026-07-27
+目标：在任何屏幕读取能力启用前，先建立默认关闭、用户明确选择和可持久化的权限边界。
+变更文件：src-tauri/src/settings.rs、src-tauri/src/lib.rs、src/perception/perceptionSettings.ts、src/components/SettingsWindow.tsx、src/App.tsx、src/App.css、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：settings.json 升级为 schema v6，新增 PerceptionSettings；模式只允许 off / on_demand，默认 off，onboardingCompleted 默认 false。首次引导没有无保存关闭路径：选择“需要时再看”保存 on_demand，选择“保持关闭”保存 off；设置页可再次修改。保存仍采用先原子落盘、成功后更新内存。P4-001 不启动 Windows Capture、不读取 UIA、不调用视觉 Provider、不上传或持久化截图。
+验证命令与结果：pnpm build 通过；rustfmt --edition 2021 --check src-tauri/src/settings.rs src-tauri/src/lib.rs 通过；cargo test --manifest-path src-tauri/Cargo.toml --all-targets --offline --quiet 通过（101 个 lib 测试通过、1 个 BGE smoke test 忽略、Worker 2/2、P0-008 example 2/2）；git diff --check 通过。新增覆盖 schema v6 保存读取往返、schema v5 安全迁移、默认关闭和 on_demand 稳定序列化。测试未调用真实 Provider，也未读取屏幕。
+桌面验收：用户已确认首次引导、设置页修改、跨重启保持和只出现一次的行为正常。
+未解决问题：P4-001 只负责持久化权限边界；正式捕获、敏感过滤或视觉执行链路由后续任务实现。P3-007 的跨重启召回、纠错、导出、重建和彻底删除仍是待验证项。
+建议下一任务：P4-002 主动观察入口和本地状态机。
+```
+
+### P4-002 按需观察状态机交接
+
+```text
+任务 ID：P4-002
+状态：代码、自动回归和桌面人工验收通过
+日期：2026-07-27
+目标：让用户在主窗口显式开启和停止观察会话，并让关闭、未观察和本地观察状态始终可见；本任务不接入任何屏幕读取。
+变更文件：src-tauri/src/lib.rs、src/perception/perceptionSettings.ts、src/App.tsx、src/App.css、src/components/SettingsWindow.tsx、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：PerceptionRuntimeState 只保存在进程内，阶段为 Idle / LocalObservation；对前端映射为 disabled / idle / local_observation。Rust 后端在 off 模式拒绝 start；保存 off 会强制 stop；重启天然回到 Idle。主窗口入口显示“观察 / 停止观察”。事件同步失败不回滚已经成功的设置或状态改变，前端仍使用命令返回值更新。
+验证命令与结果：pnpm build 通过；cargo test --manifest-path src-tauri/Cargo.toml --all-targets --offline --quiet 通过（103 个 lib 测试通过、1 个 BGE smoke test 忽略、Worker 2/2、P0-008 example 2/2）；专项状态机测试通过；本轮 Rust 文件 rustfmt 检查和 git diff --check 在最终构建前执行。未调用真实 Provider，也未捕获或读取屏幕。
+桌面验收：用户已确认关闭/按需切换、主动观察、停止、重启复位和入口布局正常。
+未解决问题：P4-002 本身不包含捕获、UIA 或视觉请求；正式本地单帧捕获与脱敏摘要由 P4-003 接入，视觉发送状态仍属于 P4-005。
+建议下一任务：进入 P4-003。
+```
+
+### P4-003 正式单窗口捕获与 UIA 脱敏摘要交接
+
+```text
+任务 ID：P4-003
+状态：代码、自动回归和桌面人工验收通过
+日期：2026-07-27
+目标：用户主动观察时，对一个外部前台窗口执行一次本地内存抓帧并生成不含正文的 UIA 结构摘要；不接入 Provider。
+变更文件：src-tauri/src/perception.rs、src-tauri/src/lib.rs、src-tauri/Cargo.toml、src/perception/perceptionSettings.ts、src/App.tsx、src/components/SettingsWindow.tsx、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：点击观察后跳过 You AI 同进程窗口，沿 Z 序选择第一个可见且有有效边界的外部窗口。BGRA8 像素只在 windows-capture 回调内读取尺寸后释放，不复制进状态、不写盘。UIA 先读取 IsPassword；密码节点只计数并跳过，非密码节点仅聚合控件类型和有效边界，禁止读取 Name、Value、HelpText、AutomationId。运行状态只保存抓取时间、帧尺寸、窗口矩形、DPI、辅助窗口排除标记和 UIA 聚合计数。providerUploadAllowed 固定为 false。
+验证命令与结果：rustfmt --edition 2021 --check src-tauri/src/perception.rs src-tauri/src/lib.rs 通过；pnpm build 通过；cargo test --manifest-path src-tauri/Cargo.toml --lib --offline --quiet 通过（105 个 lib 测试通过、1 个 BGE smoke test 忽略）；git diff --check 通过。未调用真实 Provider，测试未写入截图。
+桌面验收：首次测试发现 Z 序中的系统壳层 HWND 无法转换为 GraphicsCaptureItem；已修复为自动跳过不可捕获候选，并新增回归测试。用户随后确认普通外部窗口观察成功，能显示非零帧尺寸和密码项计数。
+未解决问题：当前只抓一帧且不保留图像；没有敏感应用黑名单、区域遮罩、视觉请求或差异检测。当前机器的多显示器负坐标和混合 DPI 仍待阶段验收。
+建议下一任务：进入 P4-004 敏感场景、黑名单与遮罩。
+```
+
+### P4-004 敏感场景、黑名单与遮罩交接
+
+```text
+任务 ID：P4-004
+状态：代码、自动回归和桌面人工验收通过
+日期：2026-07-27
+目标：在视觉 Provider 接入前建立本地安全判定、进程级黑名单和密码区域内存遮罩，确保敏感或无法可靠过滤的帧不能进入上传链路。
+变更文件：src-tauri/src/perception.rs、src-tauri/src/lib.rs、src/perception/perceptionSettings.ts、src/App.tsx、src/components/SettingsWindow.tsx、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：应用分类只使用进程可执行文件名，不读取或持久化窗口标题。凭据、支付、私密聊天和远程桌面进程直接阻断；浏览器与无法取得进程身份的窗口按无法可靠过滤处理。UIA 对密码节点先读取 IsPassword，再只读取边界；边界映射到帧坐标后在 BGRA8 缓冲中覆盖为不透明黑色。辅助窗口无法排除、密码边界不完整均追加结构化阻断原因。原图继续不落盘。浏览器 UIA 树中单个节点拒绝访问时跳过节点并标记遮罩不完整；初始化、根节点或枚举失败时返回不可用摘要，均不再让本地抓帧失败。
+验证命令与结果：rustfmt --edition 2021 --check src/perception.rs src/lib.rs 通过；cargo test --lib --no-fail-fast 通过（109 个测试通过、1 个 BGE smoke test 忽略）；pnpm build 通过；git diff --check 通过。未调用真实 Provider，未写入截图。
+桌面验收：普通外部窗口、Windows 密码控件与浏览器均已验证；浏览器不再弹出“无法生成 UIA 脱敏摘要”，而是显示无法安全过滤并禁止上传。当前主窗口不显示或持久化进程名、窗口标题和正文。
+未解决问题：多显示器负坐标、混合 DPI 与更多第三方密码控件仍需阶段验收。
+建议下一任务：进入 P4-005。
+```
+
+### P4-005 视觉 Provider 单帧理解交接
+
+```text
+任务 ID：P4-005
+状态：代码、自动回归和真实 Provider 桌面验收通过
+日期：2026-07-27
+目标：只把通过 P4-004 本地安全评估的单帧发送给独立视觉路由，并隔离结果、支持取消、记录无正文调用元数据。
+变更文件：src-tauri/Cargo.toml、src-tauri/Cargo.lock、src-tauri/src/perception.rs、src-tauri/src/provider/mod.rs、src-tauri/src/provider/vision.rs、src-tauri/src/lib.rs、src/perception/perceptionSettings.ts、src/App.tsx、src/App.css、src/components/ModelRoutingManager.tsx、src/components/SettingsWindow.tsx、README.md、PROJECT_PROGRESS.md、YOU_AI_SOLUTION.md。
+关键决策：视觉路由继续独立配置 Base URL、鉴权、Key 和模型，不绑定 MiMo。遮罩后的 BGRA8 帧转紧凑 RGBA，最长边缩至 1600 后在内存编码 JPEG；只有标准应用、辅助窗口已排除、密码遮罩完整且视觉路由可用时 providerUploadAllowed 才为 true。请求使用 OpenAI 兼容 chat/completions 非流式多模态格式，不自动重试；结果只存在当前观察运行状态并通过观察按钮悬停查看，不进入聊天、记忆、Persona 或工具。停止观察取消在途 HTTP 请求；provider_calls 只保存模型、耗时、token、状态和失败分类。Windows 11 23H2 不支持 24H2 才新增的显式辅助窗口设置；该属性的官方默认值为 false，因此旧版 target-only 默认捕获视为已排除辅助窗口。
+验证命令与结果：cargo test --manifest-path src-tauri/Cargo.toml --lib --no-fail-fast 通过（115 通过、1 个本机 BGE 资产测试忽略）；本轮感知专项 7/7、视觉专项 4/4、pnpm build、pnpm tauri build --debug --no-bundle 均通过。真实 `mimo-v2.5` 安全单帧调用进入 visual_understanding 并在 7015 ms 返回 189 字结果；在途请求停止后状态回到 idle，快照、理解和错误均清空；前台 PID 校验为 msedge 的隔离空白页被判定为 unverified_application，providerUploadAllowed=false 且未产生理解结果。浏览器自动化首次未取得前台焦点，只重复上传了安全测试窗口；未上传浏览器内容，随后使用 PID 校验重新完成阻断验收。全程未输出 API Key、原图或 Provider 正文。OpenSSL ossl_static.pdb LNK4099 与 Vite 大 chunk 均为既有非阻塞警告；clippy 未安装，未执行。
+未解决问题：多显示器、混合 DPI 和提示注入阶段回归留在 P4-007；视觉结果当前只通过按钮 title 查看，P4-006 不应把它自动注入聊天或记忆。
+建议下一任务：进入 P4-006 差异检测与低频辅助模式。
 ```
 
 不要粘贴大段日志或代码 diff。只记录下一位 AI 能据此继续工作的事实。

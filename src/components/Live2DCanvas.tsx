@@ -178,8 +178,7 @@ export function Live2DCanvas({
           );
         loadedModel.scale.set(scale);
         loadedModel.x = width / 2;
-        const scaledHeight = loadedModel.internalModel.height * scale;
-        loadedModel.y = Math.min(height * 1.1, scaledHeight + height * 0.02);
+        loadedModel.y = height * 0.995;
       };
 
       fitModel();

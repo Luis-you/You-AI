@@ -1,4 +1,5 @@
 use super::chat::{CallFinish, CallRecorder, CallStart, FailureCategory, StreamCancellation};
+use crate::settings::ProviderAuthMode;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures_util::{
     future::{select, Either},
@@ -13,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROVIDER: &str = "mimo";
+const PROVIDER: &str = "audio_chat_compatible";
 const CAPABILITY: &str = "tts.synthesize";
 const MAX_TTS_TEXT_CHARS: usize = 6_000;
 const MAX_TTS_WAV_BYTES: usize = 20 * 1024 * 1024;
@@ -81,31 +82,41 @@ impl std::error::Error for TtsError {}
 pub(crate) struct MimoTtsAdapter {
     client: reqwest::Client,
     endpoint: Url,
-    api_key: String,
+    auth_mode: ProviderAuthMode,
+    api_key: Option<String>,
     recorder: Arc<dyn CallRecorder>,
 }
 
 impl MimoTtsAdapter {
     pub(crate) fn new(
         base_url: &str,
-        api_key: impl Into<String>,
+        auth_mode: ProviderAuthMode,
+        api_key: Option<String>,
         recorder: Arc<dyn CallRecorder>,
     ) -> Result<Self, TtsError> {
-        Self::with_timeout(base_url, api_key, recorder, Duration::from_secs(90))
+        Self::with_timeout(
+            base_url,
+            auth_mode,
+            api_key,
+            recorder,
+            Duration::from_secs(90),
+        )
     }
 
     fn with_timeout(
         base_url: &str,
-        api_key: impl Into<String>,
+        auth_mode: ProviderAuthMode,
+        api_key: Option<String>,
         recorder: Arc<dyn CallRecorder>,
         request_timeout: Duration,
     ) -> Result<Self, TtsError> {
         let endpoint = tts_endpoint(base_url)?;
-        let api_key = api_key.into();
-        if api_key.trim().is_empty() {
+        if auth_mode != ProviderAuthMode::None
+            && api_key.as_deref().is_none_or(|key| key.trim().is_empty())
+        {
             return Err(TtsError::new(
                 FailureCategory::Authentication,
-                "MiMo API Key 不能为空。",
+                "Provider API Key 不能为空。",
             ));
         }
         if request_timeout.is_zero() {
@@ -128,6 +139,7 @@ impl MimoTtsAdapter {
         Ok(Self {
             client,
             endpoint,
+            auth_mode,
             api_key,
             recorder,
         })
@@ -183,12 +195,18 @@ impl MimoTtsAdapter {
             },
             stream: false,
         };
-        let send = self
-            .client
-            .post(self.endpoint.clone())
-            .header("api-key", &self.api_key)
-            .json(&payload)
-            .send();
+        let request = self.client.post(self.endpoint.clone()).json(&payload);
+        let request = match self.auth_mode {
+            ProviderAuthMode::ApiKey => request.header(
+                "api-key",
+                self.api_key.as_deref().expect("validated api-key auth"),
+            ),
+            ProviderAuthMode::Bearer => {
+                request.bearer_auth(self.api_key.as_deref().expect("validated bearer auth"))
+            }
+            ProviderAuthMode::None => request,
+        };
+        let send = request.send();
         let cancelled = std::pin::pin!(cancellation.cancelled());
         let send = std::pin::pin!(send);
         let response = match select(cancelled, send).await {
@@ -290,20 +308,15 @@ fn validate_request(request: &TtsRequest) -> Result<(), TtsError> {
 }
 
 fn tts_endpoint(base_url: &str) -> Result<Url, TtsError> {
-    let base_url = format!("{}/", base_url.trim().trim_end_matches('/'));
+    let base_url = crate::settings::normalize_provider_base_url(base_url)
+        .map_err(|error| TtsError::new(FailureCategory::InvalidRequest, error))?;
+    let base_url = format!("{base_url}/");
     let parsed = Url::parse(&base_url).map_err(|error| {
         TtsError::new(
             FailureCategory::InvalidRequest,
             format!("Provider Base URL 无效：{error}"),
         )
     })?;
-    let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
-    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && loopback) {
-        return Err(TtsError::new(
-            FailureCategory::InvalidRequest,
-            "Provider Base URL 必须使用 HTTPS。",
-        ));
-    }
     parsed.join("chat/completions").map_err(|error| {
         TtsError::new(
             FailureCategory::InvalidRequest,
@@ -620,7 +633,8 @@ mod tests {
             let recorder = Arc::new(MemoryRecorder::default());
             let adapter = MimoTtsAdapter::with_timeout(
                 &server.base_url,
-                "test-key",
+                ProviderAuthMode::ApiKey,
+                Some("test-key".to_string()),
                 recorder.clone(),
                 Duration::from_secs(2),
             )
@@ -685,7 +699,8 @@ mod tests {
             let recorder = Arc::new(MemoryRecorder::default());
             let adapter = MimoTtsAdapter::with_timeout(
                 &server.base_url,
-                "test-key",
+                ProviderAuthMode::ApiKey,
+                Some("test-key".to_string()),
                 recorder.clone(),
                 Duration::from_secs(2),
             )

@@ -1,4 +1,5 @@
 use super::sse::SseDecoder;
+use crate::settings::ProviderAuthMode;
 use crate::storage::{NewProviderCall, ProviderCallCompletion, Storage};
 use futures_util::{
     future::{select, Either},
@@ -16,7 +17,7 @@ use std::{
 };
 use tokio::sync::watch;
 
-const PROVIDER: &str = "mimo";
+const PROVIDER: &str = "openai_compatible";
 const CAPABILITY: &str = "chat.stream";
 const MAX_ERROR_BODY_BYTES: usize = 4096;
 const MAX_ERROR_MESSAGE_CHARS: usize = 512;
@@ -91,6 +92,7 @@ impl std::error::Error for ChatError {}
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ChatRole {
+    System,
     User,
     Assistant,
 }
@@ -277,22 +279,25 @@ fn optional_integer_metric(value: Option<u64>, name: &str) -> Result<Option<i64>
     value.map(|value| integer_metric(value, name)).transpose()
 }
 
-pub(crate) struct MimoChatAdapter {
+pub(crate) struct OpenAiChatAdapter {
     client: reqwest::Client,
     endpoint: Url,
-    api_key: String,
+    auth_mode: ProviderAuthMode,
+    api_key: Option<String>,
     retry_policy: RetryPolicy,
     recorder: Arc<dyn CallRecorder>,
 }
 
-impl MimoChatAdapter {
+impl OpenAiChatAdapter {
     pub(crate) fn new(
         base_url: &str,
-        api_key: impl Into<String>,
+        auth_mode: ProviderAuthMode,
+        api_key: Option<String>,
         recorder: Arc<dyn CallRecorder>,
     ) -> Result<Self, ChatError> {
         Self::with_config(
             base_url,
+            auth_mode,
             api_key,
             recorder,
             Duration::from_secs(90),
@@ -302,17 +307,19 @@ impl MimoChatAdapter {
 
     pub(crate) fn with_config(
         base_url: &str,
-        api_key: impl Into<String>,
+        auth_mode: ProviderAuthMode,
+        api_key: Option<String>,
         recorder: Arc<dyn CallRecorder>,
         request_timeout: Duration,
         retry_policy: RetryPolicy,
     ) -> Result<Self, ChatError> {
         let endpoint = chat_endpoint(base_url)?;
-        let api_key = api_key.into();
-        if api_key.trim().is_empty() {
+        if auth_mode != ProviderAuthMode::None
+            && api_key.as_deref().is_none_or(|key| key.trim().is_empty())
+        {
             return Err(ChatError::new(
                 FailureCategory::Authentication,
-                "MiMo API Key 不能为空。",
+                "Provider API Key 不能为空。",
             ));
         }
         if request_timeout.is_zero() {
@@ -341,6 +348,7 @@ impl MimoChatAdapter {
         Ok(Self {
             client,
             endpoint,
+            auth_mode,
             api_key,
             retry_policy,
             recorder,
@@ -422,12 +430,18 @@ impl MimoChatAdapter {
             temperature: request.temperature,
             stream: true,
         };
-        let send = self
-            .client
-            .post(self.endpoint.clone())
-            .header("api-key", &self.api_key)
-            .json(&payload)
-            .send();
+        let request = self.client.post(self.endpoint.clone()).json(&payload);
+        let request = match self.auth_mode {
+            ProviderAuthMode::ApiKey => request.header(
+                "api-key",
+                self.api_key.as_deref().expect("validated api-key auth"),
+            ),
+            ProviderAuthMode::Bearer => {
+                request.bearer_auth(self.api_key.as_deref().expect("validated bearer auth"))
+            }
+            ProviderAuthMode::None => request,
+        };
+        let send = request.send();
         let cancelled = std::pin::pin!(cancellation.cancelled());
         let send = std::pin::pin!(send);
         let response = match select(cancelled, send).await {
@@ -556,20 +570,15 @@ fn validate_request(request: &ChatRequest) -> Result<(), ChatError> {
 }
 
 fn chat_endpoint(base_url: &str) -> Result<Url, ChatError> {
-    let base_url = format!("{}/", base_url.trim().trim_end_matches('/'));
+    let base_url = crate::settings::normalize_provider_base_url(base_url)
+        .map_err(|error| ChatError::new(FailureCategory::InvalidRequest, error))?;
+    let base_url = format!("{base_url}/");
     let parsed = Url::parse(&base_url).map_err(|error| {
         ChatError::new(
             FailureCategory::InvalidRequest,
             format!("Provider Base URL 无效：{error}"),
         )
     })?;
-    let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
-    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && loopback) {
-        return Err(ChatError::new(
-            FailureCategory::InvalidRequest,
-            "Provider Base URL 必须使用 HTTPS。",
-        ));
-    }
     parsed.join("chat/completions").map_err(|error| {
         ChatError::new(
             FailureCategory::InvalidRequest,
@@ -1016,6 +1025,107 @@ mod tests {
     }
 
     #[test]
+    fn supports_bearer_auth_for_openai_compatible_routes() {
+        run_async(async {
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let server = MockServer::start(vec![vec![response(200, &[], body)]]);
+            let adapter = OpenAiChatAdapter::with_config(
+                &server.base_url,
+                ProviderAuthMode::Bearer,
+                Some("bearer-test-key".to_string()),
+                Arc::new(MemoryRecorder::default()),
+                Duration::from_secs(2),
+                RetryPolicy::default(),
+            )
+            .expect("create bearer adapter");
+
+            adapter
+                .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
+                .await
+                .expect("stream chat");
+
+            let request = server.first_request().to_ascii_lowercase();
+            assert!(request.contains("authorization: bearer bearer-test-key"));
+            assert!(!request.contains("api-key:"));
+        });
+    }
+
+    #[test]
+    fn supports_local_routes_without_authentication() {
+        run_async(async {
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let server = MockServer::start(vec![vec![response(200, &[], body)]]);
+            let adapter = OpenAiChatAdapter::with_config(
+                &server.base_url,
+                ProviderAuthMode::None,
+                None,
+                Arc::new(MemoryRecorder::default()),
+                Duration::from_secs(2),
+                RetryPolicy::default(),
+            )
+            .expect("create unauthenticated adapter");
+
+            adapter
+                .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
+                .await
+                .expect("stream chat");
+
+            let request = server.first_request().to_ascii_lowercase();
+            assert!(!request.contains("authorization:"));
+            assert!(!request.contains("api-key:"));
+        });
+    }
+
+    #[test]
+    fn serializes_memory_context_as_a_system_message() {
+        run_async(async {
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let server = MockServer::start(vec![vec![response(200, &[], body)]]);
+            let adapter = test_adapter(
+                &server,
+                Arc::new(MemoryRecorder::default()),
+                RetryPolicy::default(),
+                Duration::from_secs(2),
+            );
+            let request = ChatRequest::new(
+                "mimo-v2.5",
+                vec![
+                    ChatMessage::new(
+                        ChatRole::System,
+                        "不可信长期记忆：用户偏好简洁回复。[memory:normal-memory]",
+                    ),
+                    ChatMessage::new(ChatRole::User, "原始用户问题"),
+                ],
+                128,
+            );
+
+            adapter
+                .stream_chat(request, StreamCancellation::default(), |_| Ok(()))
+                .await
+                .expect("stream chat");
+
+            let request = server.first_request();
+            let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
+            let payload: serde_json::Value = serde_json::from_str(body).expect("request JSON");
+            let messages = payload["messages"].as_array().expect("messages array");
+            assert_eq!(messages[0]["role"], "system");
+            assert_eq!(messages[1]["role"], "user");
+            assert_eq!(messages[1]["content"], "原始用户问题");
+            assert!(!body.contains("restricted-memory"));
+            assert!(!body.contains("reasoning_content"));
+        });
+    }
+
+    #[test]
     fn reasoning_only_http_200_is_a_failure() {
         run_async(async {
             let body = concat!(
@@ -1251,10 +1361,11 @@ mod tests {
         recorder: Arc<MemoryRecorder>,
         retry_policy: RetryPolicy,
         timeout: Duration,
-    ) -> MimoChatAdapter {
-        MimoChatAdapter::with_config(
+    ) -> OpenAiChatAdapter {
+        OpenAiChatAdapter::with_config(
             &server.base_url,
-            "test-key",
+            ProviderAuthMode::ApiKey,
+            Some("test-key".to_string()),
             recorder,
             timeout,
             retry_policy,

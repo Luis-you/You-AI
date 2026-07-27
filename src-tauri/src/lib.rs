@@ -3,22 +3,31 @@
 mod storage_poc;
 
 mod conversation;
+#[allow(dead_code)]
+mod embeddings;
 mod local_model;
 mod local_model_protocol;
 mod memory_candidates;
+mod memory_context;
+mod perception;
 mod provider;
 mod settings;
 mod storage;
 
 use provider::chat::{
-    CallRecorder, ChatRequest, ChatStreamEvent, MimoChatAdapter, StreamCancellation,
+    CallRecorder, ChatRequest, ChatStreamEvent, OpenAiChatAdapter, StreamCancellation,
 };
 use provider::tts::{MimoTtsAdapter, TtsRequest};
+use provider::vision::{OpenAiVisionAdapter, VisionRequest};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
+};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{
     menu::{Menu, MenuItem},
@@ -36,8 +45,92 @@ const MIMO_CREDENTIAL_ACCOUNT: &str = "MiMo API Key";
 const MIMO_API_KEY_ENV: &str = "YOU_AI_MIMO_API_KEY";
 const MAX_CHAT_MESSAGE_CHARS: usize = 16_000;
 
+fn unix_time_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
+
 #[derive(Default)]
 struct ClickThroughState(AtomicBool);
+
+#[derive(Default)]
+struct PerceptionRuntimeState(Mutex<PerceptionRuntimeData>);
+
+#[derive(Default)]
+struct PerceptionRuntimeData {
+    session_id: u64,
+    phase: PerceptionRuntimePhase,
+    snapshot: Option<perception::ObservationSnapshot>,
+    understanding: Option<VisionUnderstandingView>,
+    vision_error: Option<String>,
+    cancellation: Option<StreamCancellation>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PerceptionRuntimePhase {
+    #[default]
+    Idle,
+    LocalObservation,
+    VisualUnderstanding,
+}
+
+#[derive(Default)]
+struct ConversationSelectionState(Mutex<ConversationSelection>);
+
+#[derive(Clone, Default)]
+enum ConversationSelection {
+    #[default]
+    Latest,
+    New,
+    Existing(String),
+}
+
+impl ConversationSelectionState {
+    fn resolve(
+        &self,
+        storage: &storage::Storage,
+    ) -> Result<Option<storage::ConversationRecord>, String> {
+        let selection = self.0.lock().expect("conversation selection lock").clone();
+        match selection {
+            ConversationSelection::Latest => {
+                let conversation = storage.latest_conversation()?;
+                let next = conversation
+                    .as_ref()
+                    .map(|conversation| ConversationSelection::Existing(conversation.id.clone()))
+                    .unwrap_or(ConversationSelection::New);
+                *self.0.lock().expect("conversation selection lock") = next;
+                Ok(conversation)
+            }
+            ConversationSelection::New => Ok(None),
+            ConversationSelection::Existing(conversation_id) => storage
+                .get_conversation(&conversation_id)?
+                .ok_or_else(|| "当前会话不存在或已归档。".to_string())
+                .map(Some),
+        }
+    }
+
+    fn select_new(&self) {
+        *self.0.lock().expect("conversation selection lock") = ConversationSelection::New;
+    }
+
+    fn select_existing(&self, conversation_id: String) {
+        *self.0.lock().expect("conversation selection lock") =
+            ConversationSelection::Existing(conversation_id);
+    }
+
+    fn forget_deleted(&self, conversation_id: &str) {
+        let mut selection = self.0.lock().expect("conversation selection lock");
+        if matches!(
+            &*selection,
+            ConversationSelection::Existing(selected_id) if selected_id == conversation_id
+        ) {
+            *selection = ConversationSelection::Latest;
+        }
+    }
+}
 
 /// 存储初始化结果：失败时应用继续运行，聊天等依赖存储的能力保持关闭并报告原因。
 struct StorageState(Result<Arc<storage::Storage>, String>);
@@ -59,6 +152,10 @@ struct ActiveTtsSynthesis {
 }
 
 impl ChatStreamState {
+    fn is_active(&self) -> bool {
+        self.0.lock().expect("chat stream lock").is_some()
+    }
+
     fn begin(&self, request_id: &str) -> Result<StreamCancellation, String> {
         let mut active = self.0.lock().expect("chat stream lock");
         if active.is_some() {
@@ -189,6 +286,114 @@ impl ClickThroughState {
     }
 }
 
+impl PerceptionRuntimeState {
+    fn begin(&self) -> Result<u64, String> {
+        let mut runtime = self.0.lock().expect("perception runtime lock");
+        if runtime.phase != PerceptionRuntimePhase::Idle {
+            return Err("本地观察会话已经开始。".to_string());
+        }
+        runtime.session_id = runtime.session_id.wrapping_add(1).max(1);
+        runtime.phase = PerceptionRuntimePhase::LocalObservation;
+        runtime.snapshot = None;
+        runtime.understanding = None;
+        runtime.vision_error = None;
+        runtime.cancellation = None;
+        Ok(runtime.session_id)
+    }
+
+    fn set_snapshot(&self, session_id: u64, snapshot: perception::ObservationSnapshot) -> bool {
+        let mut runtime = self.0.lock().expect("perception runtime lock");
+        if runtime.session_id != session_id
+            || runtime.phase != PerceptionRuntimePhase::LocalObservation
+        {
+            return false;
+        }
+        runtime.snapshot = Some(snapshot);
+        true
+    }
+
+    fn begin_visual(&self, session_id: u64, cancellation: StreamCancellation) -> bool {
+        let mut runtime = self.0.lock().expect("perception runtime lock");
+        if runtime.session_id != session_id
+            || runtime.phase != PerceptionRuntimePhase::LocalObservation
+        {
+            return false;
+        }
+        runtime.phase = PerceptionRuntimePhase::VisualUnderstanding;
+        runtime.cancellation = Some(cancellation);
+        true
+    }
+
+    fn finish_visual(&self, session_id: u64, understanding: VisionUnderstandingView) -> bool {
+        let mut runtime = self.0.lock().expect("perception runtime lock");
+        if runtime.session_id != session_id
+            || runtime.phase != PerceptionRuntimePhase::VisualUnderstanding
+        {
+            return false;
+        }
+        runtime.phase = PerceptionRuntimePhase::LocalObservation;
+        runtime.understanding = Some(understanding);
+        runtime.vision_error = None;
+        runtime.cancellation = None;
+        true
+    }
+
+    fn fail_visual(&self, session_id: u64, message: String) -> bool {
+        let mut runtime = self.0.lock().expect("perception runtime lock");
+        if runtime.session_id != session_id
+            || runtime.phase != PerceptionRuntimePhase::VisualUnderstanding
+        {
+            return false;
+        }
+        runtime.phase = PerceptionRuntimePhase::LocalObservation;
+        runtime.vision_error = Some(message);
+        runtime.cancellation = None;
+        true
+    }
+
+    fn stop(&self) {
+        let mut runtime = self.0.lock().expect("perception runtime lock");
+        if let Some(cancellation) = runtime.cancellation.take() {
+            cancellation.cancel();
+        }
+        runtime.phase = PerceptionRuntimePhase::Idle;
+        runtime.snapshot = None;
+        runtime.understanding = None;
+        runtime.vision_error = None;
+    }
+
+    #[cfg(test)]
+    fn phase(&self) -> PerceptionRuntimePhase {
+        self.0.lock().expect("perception runtime lock").phase
+    }
+
+    #[cfg(test)]
+    fn snapshot(&self) -> Option<perception::ObservationSnapshot> {
+        self.0
+            .lock()
+            .expect("perception runtime lock")
+            .snapshot
+            .clone()
+    }
+
+    fn view_data(
+        &self,
+    ) -> (
+        PerceptionRuntimePhase,
+        Option<perception::ObservationSnapshot>,
+        Option<VisionUnderstandingView>,
+        Option<String>,
+    ) {
+        let runtime = self.0.lock().expect("perception runtime lock");
+        (
+            runtime.phase,
+            runtime.snapshot.clone(),
+            runtime.understanding.clone(),
+            runtime.vision_error.clone(),
+        )
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CoreStatus {
@@ -200,25 +405,39 @@ struct CoreStatus {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderSettingsView {
+    routes: Vec<ModelRouteView>,
+    persistence_warning: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelRouteView {
+    id: &'static str,
+    label: &'static str,
     base_url: String,
-    chat_model: Option<String>,
-    code_model: Option<String>,
-    vision_model: Option<String>,
-    tts_model: Option<String>,
+    model: Option<String>,
+    auth_mode: settings::ProviderAuthMode,
     has_api_key: bool,
     key_source: Option<&'static str>,
-    persistence_warning: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ProviderSettingsInput {
+struct ModelRouteInput {
+    route_id: String,
     base_url: String,
     api_key: Option<String>,
-    chat_model: Option<String>,
-    code_model: Option<String>,
-    vision_model: Option<String>,
-    tts_model: Option<String>,
+    model: Option<String>,
+    auth_mode: settings::ProviderAuthMode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelListInput {
+    route_id: String,
+    base_url: String,
+    api_key: Option<String>,
+    auth_mode: settings::ProviderAuthMode,
 }
 
 #[derive(Serialize)]
@@ -240,6 +459,48 @@ struct AudioSettingsInput {
     recognition_language: String,
     tts_enabled: bool,
     tts_voice: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PerceptionSettingsView {
+    mode: settings::PerceptionMode,
+    onboarding_completed: bool,
+    persistence_warning: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PerceptionSettingsInput {
+    mode: settings::PerceptionMode,
+    onboarding_completed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum PerceptionRuntimeStatus {
+    Disabled,
+    Idle,
+    LocalObservation,
+    VisualUnderstanding,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PerceptionRuntimeView {
+    status: PerceptionRuntimeStatus,
+    snapshot: Option<perception::ObservationSnapshot>,
+    understanding: Option<VisionUnderstandingView>,
+    vision_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct VisionUnderstandingView {
+    content: String,
+    model: String,
+    completed_at_ms: u64,
+    latency_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -289,6 +550,53 @@ struct ChatHistory {
     messages: Vec<storage::MessageRecord>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SelectChatConversationInput {
+    conversation_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteChatConversationInput {
+    conversation_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CorrectMemoryInput {
+    memory_id: String,
+    subject: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HardDeleteMemoryInput {
+    memory_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryExportDocument {
+    format_version: u8,
+    exported_at_unix_ms: u64,
+    memories: Vec<storage::memory::MemoryRecord>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryExportResult {
+    path: String,
+    memory_count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryIndexRebuildResult {
+    indexed_count: usize,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProviderModel {
@@ -307,9 +615,106 @@ struct ModelListItem {
     owned_by: Option<String>,
 }
 
+struct VisionExecutionConfig {
+    base_url: String,
+    model: String,
+    auth_mode: settings::ProviderAuthMode,
+    api_key: Option<String>,
+    recorder: Arc<dyn CallRecorder>,
+}
+
 enum ApiKeySource {
     Credential,
     Environment,
+    LegacyMiMo,
+}
+
+#[derive(Clone, Copy)]
+enum ModelRouteId {
+    Chat,
+    Memory,
+    Code,
+    Vision,
+    Tts,
+}
+
+impl ModelRouteId {
+    const ALL: [Self; 5] = [
+        Self::Chat,
+        Self::Memory,
+        Self::Code,
+        Self::Vision,
+        Self::Tts,
+    ];
+
+    fn parse(value: &str) -> Result<Self, String> {
+        match value.trim() {
+            "chat" => Ok(Self::Chat),
+            "memory" => Ok(Self::Memory),
+            "code" => Ok(Self::Code),
+            "vision" => Ok(Self::Vision),
+            "tts" => Ok(Self::Tts),
+            _ => Err("未知的模型能力路由。".to_string()),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Memory => "memory",
+            Self::Code => "code",
+            Self::Vision => "vision",
+            Self::Tts => "tts",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Chat => "文本对话",
+            Self::Memory => "记忆提炼",
+            Self::Code => "代码辅助",
+            Self::Vision => "视觉理解",
+            Self::Tts => "语音合成",
+        }
+    }
+
+    fn credential_target(self) -> String {
+        format!("you-ai.provider.{}.api-key", self.id())
+    }
+
+    fn credential_account(self) -> String {
+        format!("You AI {} Provider API Key", self.label())
+    }
+
+    fn environment_variable(self) -> &'static str {
+        match self {
+            Self::Chat => "YOU_AI_CHAT_API_KEY",
+            Self::Memory => "YOU_AI_MEMORY_API_KEY",
+            Self::Code => "YOU_AI_CODE_API_KEY",
+            Self::Vision => "YOU_AI_VISION_API_KEY",
+            Self::Tts => "YOU_AI_TTS_API_KEY",
+        }
+    }
+
+    fn route<'a>(self, routes: &'a settings::ModelRoutes) -> &'a settings::ModelRoute {
+        match self {
+            Self::Chat => &routes.chat,
+            Self::Memory => &routes.memory,
+            Self::Code => &routes.code,
+            Self::Vision => &routes.vision,
+            Self::Tts => &routes.tts,
+        }
+    }
+
+    fn route_mut<'a>(self, routes: &'a mut settings::ModelRoutes) -> &'a mut settings::ModelRoute {
+        match self {
+            Self::Chat => &mut routes.chat,
+            Self::Memory => &mut routes.memory,
+            Self::Code => &mut routes.code,
+            Self::Vision => &mut routes.vision,
+            Self::Tts => &mut routes.tts,
+        }
+    }
 }
 
 #[tauri::command]
@@ -338,16 +743,238 @@ fn load_recent_chat(state: State<'_, StorageState>) -> Result<ChatHistory, Strin
     let conversation = storage
         .latest_conversation()
         .map_err(|error| format!("无法恢复最近会话：{error}"))?;
+    chat_history_for(storage, conversation)
+}
+
+fn chat_history_for(
+    storage: &storage::Storage,
+    conversation: Option<storage::ConversationRecord>,
+) -> Result<ChatHistory, String> {
     let messages = match &conversation {
         Some(conversation) => storage
             .list_messages(&conversation.id)
-            .map_err(|error| format!("无法读取最近会话消息：{error}"))?,
+            .map_err(|error| format!("无法读取会话消息：{error}"))?,
         None => Vec::new(),
     };
 
     Ok(ChatHistory {
         conversation,
         messages,
+    })
+}
+
+#[tauri::command]
+fn load_selected_chat(
+    storage_state: State<'_, StorageState>,
+    selection_state: State<'_, ConversationSelectionState>,
+) -> Result<ChatHistory, String> {
+    let storage = match &storage_state.0 {
+        Ok(storage) => storage,
+        Err(error) => return Err(format!("聊天记录服务不可用：{error}")),
+    };
+    let conversation = selection_state.resolve(storage)?;
+    chat_history_for(storage, conversation)
+}
+
+#[tauri::command]
+fn list_chat_conversations(
+    storage_state: State<'_, StorageState>,
+) -> Result<Vec<storage::ConversationRecord>, String> {
+    let storage = match &storage_state.0 {
+        Ok(storage) => storage,
+        Err(error) => return Err(format!("聊天记录服务不可用：{error}")),
+    };
+    storage.list_conversations(50)
+}
+
+#[tauri::command]
+fn select_chat_conversation(
+    app: tauri::AppHandle,
+    storage_state: State<'_, StorageState>,
+    selection_state: State<'_, ConversationSelectionState>,
+    chat_stream_state: State<'_, ChatStreamState>,
+    input: SelectChatConversationInput,
+) -> Result<ChatHistory, String> {
+    if chat_stream_state.is_active() {
+        return Err("阿洛娜正在回复，完成或停止后再切换对话。".to_string());
+    }
+    let storage = match &storage_state.0 {
+        Ok(storage) => storage,
+        Err(error) => return Err(format!("聊天记录服务不可用：{error}")),
+    };
+    let conversation = match input.conversation_id {
+        Some(conversation_id) => {
+            let conversation_id = conversation_id.trim();
+            if conversation_id.is_empty() || conversation_id.len() > 64 {
+                return Err("会话标识无效。".to_string());
+            }
+            let conversation = storage
+                .get_conversation(conversation_id)?
+                .ok_or_else(|| "该对话不存在或已归档。".to_string())?;
+            selection_state.select_existing(conversation.id.clone());
+            Some(conversation)
+        }
+        None => {
+            selection_state.select_new();
+            None
+        }
+    };
+    let history = chat_history_for(storage, conversation)?;
+    let _ = app.emit("conversation-changed", ());
+    Ok(history)
+}
+
+#[tauri::command]
+fn delete_chat_conversation(
+    app: tauri::AppHandle,
+    storage_state: State<'_, StorageState>,
+    selection_state: State<'_, ConversationSelectionState>,
+    chat_stream_state: State<'_, ChatStreamState>,
+    input: DeleteChatConversationInput,
+) -> Result<ChatHistory, String> {
+    if chat_stream_state.is_active() {
+        return Err("阿洛娜正在回复，完成或停止后再删除对话。".to_string());
+    }
+    let conversation_id = input.conversation_id.trim();
+    if conversation_id.is_empty() || conversation_id.len() > 64 {
+        return Err("会话标识无效。".to_string());
+    }
+    let storage = match &storage_state.0 {
+        Ok(storage) => storage,
+        Err(error) => return Err(format!("聊天记录服务不可用：{error}")),
+    };
+    if !storage.delete_conversation(conversation_id)? {
+        return Err("该对话不存在或已被删除。".to_string());
+    }
+    selection_state.forget_deleted(conversation_id);
+    let conversation = selection_state.resolve(storage)?;
+    let history = chat_history_for(storage, conversation)?;
+    let _ = app.emit("conversation-changed", ());
+    let _ = app.emit("memory-updated", ());
+    Ok(history)
+}
+
+fn memory_storage(state: &StorageState) -> Result<Arc<storage::Storage>, String> {
+    match &state.0 {
+        Ok(storage) => Ok(Arc::clone(storage)),
+        Err(error) => Err(format!("记忆服务不可用：{error}")),
+    }
+}
+
+#[tauri::command]
+fn list_memories(
+    state: State<'_, StorageState>,
+) -> Result<Vec<storage::memory::MemoryRecord>, String> {
+    memory_storage(&state)?.list_active_memories(200)
+}
+
+#[tauri::command]
+fn get_memory_extraction_status(
+    state: State<'_, StorageState>,
+) -> Result<Option<storage::memory::MemoryCandidateAuditSummary>, String> {
+    memory_storage(&state)?.latest_memory_candidate_audit()
+}
+
+#[tauri::command]
+async fn correct_memory(
+    state: State<'_, StorageState>,
+    input: CorrectMemoryInput,
+) -> Result<storage::memory::MemoryRecord, String> {
+    let storage = memory_storage(&state)?;
+    let corrected_storage = Arc::clone(&storage);
+    let corrected = tauri::async_runtime::spawn_blocking(move || {
+        let existing = corrected_storage
+            .get_memory(&input.memory_id)?
+            .ok_or_else(|| "待纠正的记忆不存在。".to_string())?;
+        let replacement = storage::memory::NewMemory {
+            memory_type: &existing.memory_type,
+            content: input.content.trim(),
+            subject: input.subject.trim(),
+            source_event_id: existing.source_event_id.as_deref(),
+            confidence: existing.confidence,
+            importance: existing.importance,
+            sensitivity: &existing.sensitivity,
+            valid_from: Some(&existing.valid_from),
+            valid_to: existing.valid_to.as_deref(),
+        };
+        corrected_storage.supersede_memory(&input.memory_id, replacement, "用户在记忆管理中纠正")
+    })
+    .await
+    .map_err(|error| format!("记忆纠正任务异常退出：{error}"))??;
+
+    let indexing_storage = storage;
+    tauri::async_runtime::spawn(async move {
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            indexing_storage.index_pending_memory_embeddings(8)
+        })
+        .await;
+    });
+
+    Ok(corrected)
+}
+
+#[tauri::command]
+async fn hard_delete_memory(
+    state: State<'_, StorageState>,
+    input: HardDeleteMemoryInput,
+) -> Result<storage::memory::MemoryDeletionReceipt, String> {
+    let storage = memory_storage(&state)?;
+    tauri::async_runtime::spawn_blocking(move || storage.hard_delete_memory_chain(&input.memory_id))
+        .await
+        .map_err(|error| format!("记忆删除任务异常退出：{error}"))?
+}
+
+#[tauri::command]
+async fn rebuild_memory_index(
+    state: State<'_, StorageState>,
+) -> Result<MemoryIndexRebuildResult, String> {
+    let storage = memory_storage(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        storage.rebuild_memory_vector_index()?;
+        let mut indexed_count = 0;
+        loop {
+            let indexed = storage.index_pending_memory_embeddings(200)?;
+            indexed_count += indexed;
+            if indexed < 200 {
+                break;
+            }
+        }
+        Ok(MemoryIndexRebuildResult { indexed_count })
+    })
+    .await
+    .map_err(|error| format!("记忆索引重建任务异常退出：{error}"))?
+}
+
+#[tauri::command]
+fn export_memories(
+    app: tauri::AppHandle,
+    state: State<'_, StorageState>,
+) -> Result<MemoryExportResult, String> {
+    let memories = memory_storage(&state)?.list_active_memories(200)?;
+    let exported_at_unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("系统时间异常，无法导出记忆：{error}"))?
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64;
+    let document = MemoryExportDocument {
+        format_version: 1,
+        exported_at_unix_ms,
+        memories,
+    };
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|error| format!("无法生成记忆导出文件：{error}"))?;
+    let export_dir = app
+        .path()
+        .document_dir()
+        .map_err(|error| format!("无法定位文档目录：{error}"))?
+        .join("You AI Exports");
+    fs::create_dir_all(&export_dir).map_err(|error| format!("无法创建记忆导出目录：{error}"))?;
+    let export_path = export_dir.join(format!("you-ai-memories-{exported_at_unix_ms}.json"));
+    fs::write(&export_path, bytes).map_err(|error| format!("无法写入记忆导出文件：{error}"))?;
+
+    Ok(MemoryExportResult {
+        path: export_path.display().to_string(),
+        memory_count: document.memories.len(),
     })
 }
 
@@ -375,23 +1002,61 @@ fn mimo_api_key() -> Result<(String, ApiKeySource), String> {
     }
 }
 
-fn replace_mimo_api_key(api_key: &str) -> Result<Option<String>, String> {
-    let credential = mimo_credential()?;
+fn route_credential(route: ModelRouteId) -> Result<keyring::Entry, String> {
+    let target = route.credential_target();
+    let account = route.credential_account();
+    keyring::Entry::new_with_target(&target, MIMO_CREDENTIAL_SERVICE, &account)
+        .map_err(|error| format!("无法访问 Windows 凭据管理器：{error}"))
+}
+
+fn route_api_key(
+    route_id: ModelRouteId,
+    route: &settings::ModelRoute,
+) -> Result<(Option<String>, Option<ApiKeySource>), String> {
+    if route.auth_mode == settings::ProviderAuthMode::None {
+        return Ok((None, None));
+    }
+    if let Ok(entry) = route_credential(route_id) {
+        if let Ok(api_key) = entry.get_password() {
+            if !api_key.trim().is_empty() {
+                return Ok((Some(api_key), Some(ApiKeySource::Credential)));
+            }
+        }
+    }
+    if let Ok(api_key) = std::env::var(route_id.environment_variable()) {
+        if !api_key.trim().is_empty() {
+            return Ok((Some(api_key), Some(ApiKeySource::Environment)));
+        }
+    }
+    // 保留 schema v4 的 MiMo 凭据作为只读回退，避免升级后立刻失联。
+    if route.base_url == MIMO_DEFAULT_BASE_URL {
+        if let Ok((api_key, _)) = mimo_api_key() {
+            return Ok((Some(api_key), Some(ApiKeySource::LegacyMiMo)));
+        }
+    }
+    Err(format!(
+        "{}路由尚未配置 API Key，请在模型编队中保存。",
+        route_id.label()
+    ))
+}
+
+fn replace_route_api_key(route: ModelRouteId, api_key: &str) -> Result<Option<String>, String> {
+    let credential = route_credential(route)?;
     let previous = match credential.get_password() {
         Ok(password) => Some(password),
         Err(keyring::Error::NoEntry) => None,
-        Err(error) => return Err(format!("无法读取原 MiMo API Key：{error}")),
+        Err(error) => return Err(format!("无法读取原 API Key：{error}")),
     };
 
     credential
         .set_password(api_key)
-        .map_err(|error| format!("无法保存 MiMo API Key：{error}"))?;
+        .map_err(|error| format!("无法保存 API Key：{error}"))?;
     let verification_error = match credential.get_password() {
         Ok(persisted) if persisted == api_key => return Ok(previous),
-        Ok(_) => "MiMo API Key 保存校验失败。".to_string(),
-        Err(error) => format!("MiMo API Key 保存后无法从 Windows 凭据管理器读取：{error}"),
+        Ok(_) => "API Key 保存校验失败。".to_string(),
+        Err(error) => format!("API Key 保存后无法从 Windows 凭据管理器读取：{error}"),
     };
-    if let Err(rollback_error) = restore_mimo_api_key(previous.as_deref()) {
+    if let Err(rollback_error) = restore_route_api_key(route, previous.as_deref()) {
         return Err(format!(
             "{verification_error} 同时无法恢复原凭据：{rollback_error}"
         ));
@@ -399,15 +1064,15 @@ fn replace_mimo_api_key(api_key: &str) -> Result<Option<String>, String> {
     Err(format!("{verification_error} 原凭据已恢复。"))
 }
 
-fn restore_mimo_api_key(previous: Option<&str>) -> Result<(), String> {
-    let credential = mimo_credential()?;
+fn restore_route_api_key(route: ModelRouteId, previous: Option<&str>) -> Result<(), String> {
+    let credential = route_credential(route)?;
     match previous {
         Some(password) => credential
             .set_password(password)
-            .map_err(|error| format!("恢复原 MiMo API Key 失败：{error}")),
+            .map_err(|error| format!("恢复原 API Key 失败：{error}")),
         None => match credential.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(format!("移除新 MiMo API Key 失败：{error}")),
+            Err(error) => Err(format!("移除新 API Key 失败：{error}")),
         },
     }
 }
@@ -417,6 +1082,40 @@ fn normalize_model(model: Option<String>) -> Option<String> {
         let model = model.trim();
         (!model.is_empty()).then(|| model.to_string())
     })
+}
+
+fn normalize_submitted_api_key(api_key: Option<&str>) -> Option<String> {
+    api_key
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_owned)
+}
+
+fn matches_saved_connection(
+    saved_route: &settings::ModelRoute,
+    base_url: &str,
+    auth_mode: settings::ProviderAuthMode,
+) -> bool {
+    saved_route.base_url == base_url && saved_route.auth_mode == auth_mode
+}
+
+fn api_key_for_model_list(
+    route_id: ModelRouteId,
+    saved_route: &settings::ModelRoute,
+    base_url: &str,
+    auth_mode: settings::ProviderAuthMode,
+    submitted_api_key: Option<String>,
+) -> Result<Option<String>, String> {
+    if auth_mode == settings::ProviderAuthMode::None {
+        return Ok(None);
+    }
+    if let Some(api_key) = submitted_api_key {
+        return Ok(Some(api_key));
+    }
+    if !matches_saved_connection(saved_route, base_url, auth_mode) {
+        return Err("当前 URL 或鉴权方式与已保存连接不同，请输入此连接的 API Key。".to_string());
+    }
+    Ok(route_api_key(route_id, saved_route)?.0)
 }
 
 fn normalize_device_id(device_id: Option<String>) -> Result<Option<String>, String> {
@@ -433,28 +1132,41 @@ fn normalize_device_id(device_id: Option<String>) -> Result<Option<String>, Stri
 }
 
 fn normalize_base_url(base_url: &str) -> Result<String, String> {
-    let normalized = base_url.trim().trim_end_matches('/');
-    if !normalized.starts_with("https://") {
-        return Err("MiMo API Base URL 必须使用 https://。".to_string());
+    settings::normalize_provider_base_url(base_url)
+}
+
+fn api_key_source_name(source: ApiKeySource) -> &'static str {
+    match source {
+        ApiKeySource::Credential => "credential",
+        ApiKeySource::Environment => "environment",
+        ApiKeySource::LegacyMiMo => "legacy_mimo",
     }
-    Ok(normalized.to_string())
 }
 
 #[tauri::command]
 fn get_provider_settings(state: State<'_, ProviderState>) -> ProviderSettingsView {
-    let key_source = mimo_api_key().ok().map(|(_, source)| match source {
-        ApiKeySource::Credential => "credential",
-        ApiKeySource::Environment => "environment",
-    });
     let persisted = state.settings.lock().expect("provider settings lock");
     ProviderSettingsView {
-        base_url: persisted.provider.base_url.clone(),
-        chat_model: persisted.provider.chat_model.clone(),
-        code_model: persisted.provider.code_model.clone(),
-        vision_model: persisted.provider.vision_model.clone(),
-        tts_model: persisted.provider.tts_model.clone(),
-        has_api_key: key_source.is_some(),
-        key_source,
+        routes: ModelRouteId::ALL
+            .into_iter()
+            .map(|route_id| {
+                let route = route_id.route(&persisted.model_routes);
+                let key_source = route_api_key(route_id, route)
+                    .ok()
+                    .and_then(|(_, source)| source)
+                    .map(api_key_source_name);
+                ModelRouteView {
+                    id: route_id.id(),
+                    label: route_id.label(),
+                    base_url: route.base_url.clone(),
+                    model: route.model.clone(),
+                    auth_mode: route.auth_mode,
+                    has_api_key: key_source.is_some()
+                        || route.auth_mode == settings::ProviderAuthMode::None,
+                    key_source,
+                }
+            })
+            .collect(),
         persistence_warning: state
             .load_warning
             .lock()
@@ -463,35 +1175,64 @@ fn get_provider_settings(state: State<'_, ProviderState>) -> ProviderSettingsVie
     }
 }
 
-#[tauri::command]
-fn save_provider_settings(
-    state: State<'_, ProviderState>,
-    settings: ProviderSettingsInput,
-) -> Result<ProviderSettingsView, String> {
-    let base_url = normalize_base_url(&settings.base_url)?;
+fn memory_extraction_config(
+    state: &ProviderState,
+) -> Option<memory_candidates::MemoryExtractionConfig> {
+    let route = state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .model_routes
+        .memory
+        .clone();
+    let model = route.model.clone()?;
+    let api_key = route_api_key(ModelRouteId::Memory, &route).ok()?.0;
+    Some(memory_candidates::MemoryExtractionConfig {
+        base_url: route.base_url,
+        model,
+        auth_mode: route.auth_mode,
+        api_key,
+    })
+}
 
-    let updated = {
+#[tauri::command]
+fn save_model_route(
+    state: State<'_, ProviderState>,
+    input: ModelRouteInput,
+) -> Result<ProviderSettingsView, String> {
+    let route_id = ModelRouteId::parse(&input.route_id)?;
+    let base_url = normalize_base_url(&input.base_url)?;
+    let submitted_api_key = normalize_submitted_api_key(input.api_key.as_deref());
+    if input.auth_mode == settings::ProviderAuthMode::None && submitted_api_key.is_some() {
+        return Err("不使用鉴权时不能保存 API Key。".to_string());
+    }
+
+    let (updated, saved_route) = {
         let persisted = state.settings.lock().expect("provider settings lock");
         let mut persisted = persisted.clone();
-        persisted.provider.base_url = base_url;
-        persisted.provider.chat_model = normalize_model(settings.chat_model);
-        persisted.provider.code_model = normalize_model(settings.code_model);
-        persisted.provider.vision_model = normalize_model(settings.vision_model);
-        persisted.provider.tts_model = normalize_model(settings.tts_model);
-        persisted
+        let saved_route = route_id.route(&persisted.model_routes).clone();
+        let route = route_id.route_mut(&mut persisted.model_routes);
+        route.base_url = base_url.clone();
+        route.model = normalize_model(input.model);
+        route.auth_mode = input.auth_mode;
+        (persisted, saved_route)
     };
 
-    let key_change = settings
-        .api_key
+    if input.auth_mode != settings::ProviderAuthMode::None
+        && submitted_api_key.is_none()
+        && !matches_saved_connection(&saved_route, &base_url, input.auth_mode)
+    {
+        return Err("URL 或鉴权方式已变化，请输入新连接的 API Key 后再保存。".to_string());
+    }
+
+    let key_change = submitted_api_key
         .as_deref()
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(replace_mimo_api_key)
+        .map(|api_key| replace_route_api_key(route_id, api_key))
         .transpose()?;
 
     if let Err(error) = state.persist_settings(updated) {
         if let Some(previous) = key_change {
-            restore_mimo_api_key(previous.as_deref()).map_err(|rollback_error| {
+            restore_route_api_key(route_id, previous.as_deref()).map_err(|rollback_error| {
                 format!("{error}；同时无法回滚 API Key：{rollback_error}")
             })?;
         }
@@ -542,26 +1283,303 @@ fn save_audio_settings(
 }
 
 #[tauri::command]
-fn list_mimo_models(state: State<'_, ProviderState>) -> Result<Vec<ProviderModel>, String> {
-    let base_url = state
+fn get_perception_settings(state: State<'_, ProviderState>) -> PerceptionSettingsView {
+    let persisted = state.settings.lock().expect("perception settings lock");
+    PerceptionSettingsView {
+        mode: persisted.perception.mode,
+        onboarding_completed: persisted.perception.onboarding_completed,
+        persistence_warning: state
+            .load_warning
+            .lock()
+            .expect("provider warning lock")
+            .clone(),
+    }
+}
+
+#[tauri::command]
+fn save_perception_settings(
+    app: tauri::AppHandle,
+    state: State<'_, ProviderState>,
+    runtime: State<'_, PerceptionRuntimeState>,
+    input: PerceptionSettingsInput,
+) -> Result<PerceptionSettingsView, String> {
+    let updated = {
+        let persisted = state.settings.lock().expect("perception settings lock");
+        let mut persisted = persisted.clone();
+        persisted.perception.mode = input.mode;
+        persisted.perception.onboarding_completed = input.onboarding_completed;
+        persisted
+    };
+    state.persist_settings(updated)?;
+    if input.mode == settings::PerceptionMode::Off {
+        runtime.stop();
+    }
+    let view = get_perception_settings(state);
+    let _ = app.emit("perception-settings-changed", view.mode);
+    let _ = app.emit(
+        "perception-runtime-changed",
+        current_perception_view(view.mode, &runtime),
+    );
+    Ok(view)
+}
+
+fn perception_runtime_view(
+    mode: settings::PerceptionMode,
+    phase: PerceptionRuntimePhase,
+    snapshot: Option<perception::ObservationSnapshot>,
+    understanding: Option<VisionUnderstandingView>,
+    vision_error: Option<String>,
+) -> PerceptionRuntimeView {
+    let status = match (mode, phase) {
+        (settings::PerceptionMode::Off, _) => PerceptionRuntimeStatus::Disabled,
+        (settings::PerceptionMode::OnDemand, PerceptionRuntimePhase::Idle) => {
+            PerceptionRuntimeStatus::Idle
+        }
+        (settings::PerceptionMode::OnDemand, PerceptionRuntimePhase::LocalObservation) => {
+            PerceptionRuntimeStatus::LocalObservation
+        }
+        (settings::PerceptionMode::OnDemand, PerceptionRuntimePhase::VisualUnderstanding) => {
+            PerceptionRuntimeStatus::VisualUnderstanding
+        }
+    };
+    let session_visible = matches!(
+        status,
+        PerceptionRuntimeStatus::LocalObservation | PerceptionRuntimeStatus::VisualUnderstanding
+    );
+    PerceptionRuntimeView {
+        snapshot: session_visible.then_some(snapshot).flatten(),
+        understanding: session_visible.then_some(understanding).flatten(),
+        vision_error: session_visible.then_some(vision_error).flatten(),
+        status,
+    }
+}
+
+fn current_perception_view(
+    mode: settings::PerceptionMode,
+    runtime: &PerceptionRuntimeState,
+) -> PerceptionRuntimeView {
+    let (phase, snapshot, understanding, vision_error) = runtime.view_data();
+    perception_runtime_view(mode, phase, snapshot, understanding, vision_error)
+}
+
+#[tauri::command]
+fn get_perception_runtime(
+    settings_state: State<'_, ProviderState>,
+    runtime: State<'_, PerceptionRuntimeState>,
+) -> PerceptionRuntimeView {
+    let mode = settings_state
+        .settings
+        .lock()
+        .expect("perception settings lock")
+        .perception
+        .mode;
+    current_perception_view(mode, &runtime)
+}
+
+#[tauri::command]
+async fn start_perception_session(
+    app: tauri::AppHandle,
+    settings_state: State<'_, ProviderState>,
+    storage_state: State<'_, StorageState>,
+    runtime: State<'_, PerceptionRuntimeState>,
+) -> Result<PerceptionRuntimeView, String> {
+    let (mode, vision_route) = {
+        let settings = settings_state
+            .settings
+            .lock()
+            .expect("perception settings lock");
+        (
+            settings.perception.mode,
+            settings.model_routes.vision.clone(),
+        )
+    };
+    if mode == settings::PerceptionMode::Off {
+        return Err("屏幕感知已关闭，请先在设置中选择“按需”。".to_string());
+    }
+
+    let vision_config = (|| -> Result<VisionExecutionConfig, String> {
+        let storage = match &storage_state.0 {
+            Ok(storage) => Arc::clone(storage),
+            Err(error) => return Err(format!("调用记录服务不可用：{error}")),
+        };
+        let model = vision_route
+            .model
+            .clone()
+            .ok_or_else(|| "尚未选择视觉模型。".to_string())?;
+        let api_key = route_api_key(ModelRouteId::Vision, &vision_route)?.0;
+        Ok(VisionExecutionConfig {
+            base_url: vision_route.base_url.clone(),
+            model,
+            auth_mode: vision_route.auth_mode,
+            api_key,
+            recorder: storage,
+        })
+    })()
+    .ok();
+
+    let session_id = runtime.begin()?;
+    let pending = current_perception_view(mode, &runtime);
+    let _ = app.emit("perception-runtime-changed", pending);
+
+    let provider_connected = vision_config.is_some();
+    let capture = match tauri::async_runtime::spawn_blocking(move || {
+        perception::capture_foreground_window(provider_connected)
+    })
+    .await
+    {
+        Ok(capture) => capture,
+        Err(error) => {
+            runtime.stop();
+            let view = current_perception_view(mode, &runtime);
+            let _ = app.emit("perception-runtime-changed", view);
+            return Err(format!("窗口观察任务异常退出：{error}"));
+        }
+    };
+    let capture = match capture {
+        Ok(capture) => capture,
+        Err(error) => {
+            runtime.stop();
+            let view = current_perception_view(mode, &runtime);
+            let _ = app.emit("perception-runtime-changed", view);
+            return Err(error);
+        }
+    };
+    if !runtime.set_snapshot(session_id, capture.snapshot) {
+        return Ok(current_perception_view(mode, &runtime));
+    }
+    let view = current_perception_view(mode, &runtime);
+    let _ = app.emit("perception-runtime-changed", view.clone());
+
+    let (Some(config), Some(jpeg)) = (vision_config, capture.sanitized_jpeg) else {
+        return Ok(view);
+    };
+    let cancellation = StreamCancellation::default();
+    if !runtime.begin_visual(session_id, cancellation.clone()) {
+        return Ok(current_perception_view(mode, &runtime));
+    }
+    let _ = app.emit(
+        "perception-runtime-changed",
+        current_perception_view(mode, &runtime),
+    );
+    let adapter = match OpenAiVisionAdapter::new(
+        &config.base_url,
+        config.auth_mode,
+        config.api_key,
+        config.recorder,
+    ) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            runtime.fail_visual(session_id, error.message);
+            let view = current_perception_view(mode, &runtime);
+            let _ = app.emit("perception-runtime-changed", view.clone());
+            return Ok(view);
+        }
+    };
+    let model = config.model;
+    match adapter
+        .understand(
+            VisionRequest {
+                model: model.clone(),
+                jpeg,
+            },
+            cancellation,
+        )
+        .await
+    {
+        Ok(result) => {
+            runtime.finish_visual(
+                session_id,
+                VisionUnderstandingView {
+                    content: result.content,
+                    model,
+                    completed_at_ms: unix_time_ms(),
+                    latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
+                },
+            );
+        }
+        Err(error) => {
+            runtime.fail_visual(session_id, error.message);
+        }
+    }
+    let view = current_perception_view(mode, &runtime);
+    let _ = app.emit("perception-runtime-changed", view.clone());
+    Ok(view)
+}
+
+#[tauri::command]
+fn stop_perception_session(
+    app: tauri::AppHandle,
+    settings_state: State<'_, ProviderState>,
+    runtime: State<'_, PerceptionRuntimeState>,
+) -> Result<PerceptionRuntimeView, String> {
+    runtime.stop();
+    let view = get_perception_runtime(settings_state, runtime);
+    let _ = app.emit("perception-runtime-changed", view.clone());
+    Ok(view)
+}
+
+fn apply_blocking_auth(
+    request: reqwest::blocking::RequestBuilder,
+    auth_mode: settings::ProviderAuthMode,
+    api_key: Option<&str>,
+) -> Result<reqwest::blocking::RequestBuilder, String> {
+    match auth_mode {
+        settings::ProviderAuthMode::None => Ok(request),
+        settings::ProviderAuthMode::ApiKey => api_key
+            .filter(|api_key| !api_key.trim().is_empty())
+            .map(|api_key| request.header("api-key", api_key))
+            .ok_or_else(|| "读取模型前请先输入或保存 API Key。".to_string()),
+        settings::ProviderAuthMode::Bearer => api_key
+            .filter(|api_key| !api_key.trim().is_empty())
+            .map(|api_key| request.bearer_auth(api_key))
+            .ok_or_else(|| "读取模型前请先输入或保存 API Key。".to_string()),
+    }
+}
+
+#[tauri::command]
+fn list_provider_models(
+    state: State<'_, ProviderState>,
+    input: ModelListInput,
+) -> Result<Vec<ProviderModel>, String> {
+    let route_id = ModelRouteId::parse(&input.route_id)?;
+    let base_url = normalize_base_url(&input.base_url)?;
+    let saved_route = state
         .settings
         .lock()
         .expect("provider settings lock")
-        .provider
-        .base_url
+        .model_routes
         .clone();
-    let response = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|error| format!("无法创建 MiMo 请求：{error}"))?
-        .get(format!("{base_url}/models"))
-        .header("api-key", mimo_api_key()?.0)
-        .send()
-        .map_err(|error| format!("MiMo 模型列表请求失败：{error}"))?
-        .error_for_status()
-        .map_err(|error| format!("MiMo 模型列表请求被拒绝：{error}"))?
-        .json::<ModelListResponse>()
-        .map_err(|error| format!("MiMo 模型列表响应无法解析：{error}"))?;
+    let saved_route = route_id.route(&saved_route);
+    let api_key = api_key_for_model_list(
+        route_id,
+        saved_route,
+        &base_url,
+        input.auth_mode,
+        normalize_submitted_api_key(input.api_key.as_deref()),
+    )?;
+    fetch_provider_models(&base_url, input.auth_mode, api_key.as_deref())
+}
+
+fn fetch_provider_models(
+    base_url: &str,
+    auth_mode: settings::ProviderAuthMode,
+    api_key: Option<&str>,
+) -> Result<Vec<ProviderModel>, String> {
+    let response = apply_blocking_auth(
+        reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(12))
+            .build()
+            .map_err(|error| format!("无法创建模型列表请求：{error}"))?
+            .get(format!("{base_url}/models")),
+        auth_mode,
+        api_key,
+    )?
+    .send()
+    .map_err(|error| format!("模型列表请求失败：{error}"))?
+    .error_for_status()
+    .map_err(|error| format!("模型列表请求被拒绝：{error}"))?
+    .json::<ModelListResponse>()
+    .map_err(|error| format!("模型列表响应无法解析：{error}"))?;
 
     Ok(response
         .data
@@ -578,6 +1596,7 @@ async fn start_chat_stream(
     app: tauri::AppHandle,
     provider_state: State<'_, ProviderState>,
     storage_state: State<'_, StorageState>,
+    selection_state: State<'_, ConversationSelectionState>,
     chat_stream_state: State<'_, ChatStreamState>,
     input: ChatStreamInput,
 ) -> Result<ChatStreamCompletion, String> {
@@ -600,33 +1619,48 @@ async fn start_chat_stream(
         Ok(storage) => Arc::clone(storage),
         Err(error) => return Err(format!("聊天记录服务不可用：{error}")),
     };
-    let conversation = storage
-        .latest_conversation()
-        .map_err(|error| format!("无法读取当前会话：{error}"))?;
+    let conversation = selection_state.resolve(&storage)?;
     let history = match &conversation {
         Some(conversation) => storage
             .list_messages(&conversation.id)
             .map_err(|error| format!("无法读取当前会话消息：{error}"))?,
         None => Vec::new(),
     };
-    let context = conversation::build_context(&history, message)?;
+    let memory_storage = storage.clone();
+    let memory_query = message.to_string();
+    let memory_context = tauri::async_runtime::spawn_blocking(move || {
+        memory_context::build_context_pack(&memory_storage, &memory_query)
+    })
+    .await
+    .unwrap_or(None);
+    let context = conversation::build_context_with_system(
+        &history,
+        message,
+        memory_context
+            .as_ref()
+            .map(|context| context.content.as_str()),
+    )?;
 
-    let (base_url, model) = {
+    let chat_route = {
         let settings = provider_state
             .settings
             .lock()
             .expect("provider settings lock");
-        let model = settings
-            .provider
-            .chat_model
-            .clone()
-            .ok_or_else(|| "尚未选择聊天模型，请在设置的模型编队中保存。".to_string())?;
-        (settings.provider.base_url.clone(), model)
+        settings.model_routes.chat.clone()
     };
-    let api_key = mimo_api_key()?.0;
+    let model = chat_route
+        .model
+        .clone()
+        .ok_or_else(|| "尚未选择聊天模型，请在设置的模型编队中保存。".to_string())?;
+    let api_key = route_api_key(ModelRouteId::Chat, &chat_route)?.0;
     let recorder: Arc<dyn CallRecorder> = storage.clone();
-    let adapter = MimoChatAdapter::new(&base_url, api_key.clone(), recorder)
-        .map_err(|error| error.message)?;
+    let adapter = OpenAiChatAdapter::new(
+        &chat_route.base_url,
+        chat_route.auth_mode,
+        api_key.clone(),
+        recorder,
+    )
+    .map_err(|error| error.message)?;
     let cancellation = chat_stream_state.begin(request_id)?;
     let event_request_id = request_id.to_string();
     let result = adapter
@@ -676,18 +1710,20 @@ async fn start_chat_stream(
                         assistant_message_id: assistant.id,
                         user_content: message.to_string(),
                     };
-                    let memory_config = memory_candidates::MemoryExtractionConfig {
-                        base_url: base_url.clone(),
-                        model: model.clone(),
-                        api_key: api_key.clone(),
-                    };
+                    let memory_config = memory_extraction_config(&provider_state);
                     let memory_storage = storage.clone();
+                    let memory_app = app.clone();
                     tauri::async_runtime::spawn(async move {
                         memory_candidates::process_completed_turn(
-                            memory_storage,
+                            memory_storage.clone(),
                             memory_config,
                             memory_source,
                         )
+                        .await;
+                        let _ = memory_app.emit("memory-updated", ());
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            memory_storage.index_pending_memory_embeddings(8)
+                        })
                         .await;
                     });
 
@@ -710,6 +1746,15 @@ async fn start_chat_stream(
         })
         .map_err(|error| error.message);
     chat_stream_state.finish(request_id);
+    if let Ok(ChatStreamCompletion {
+        conversation_id: Some(conversation_id),
+        persistence_warning: None,
+        ..
+    }) = &completion
+    {
+        selection_state.select_existing(conversation_id.clone());
+        let _ = app.emit("conversation-changed", ());
+    }
 
     completion
 }
@@ -748,28 +1793,27 @@ async fn synthesize_tts(
         return Err("TTS 请求标识无效，请重试。".to_string());
     }
 
-    let (base_url, model, voice) = {
+    let (tts_route, voice) = {
         let persisted = provider_state.settings.lock().expect("audio settings lock");
         if !persisted.audio.tts_enabled {
             return Err("播放回复已关闭，请先在阿洛娜的房间中启用。".to_string());
         }
-        let model = persisted
-            .provider
-            .tts_model
-            .clone()
-            .ok_or_else(|| "尚未选择 TTS 模型，请在设置的模型编队中保存。".to_string())?;
         (
-            persisted.provider.base_url.clone(),
-            model,
+            persisted.model_routes.tts.clone(),
             persisted.audio.tts_voice.clone(),
         )
     };
+    let model = tts_route
+        .model
+        .clone()
+        .ok_or_else(|| "尚未选择 TTS 模型，请在设置的模型编队中保存。".to_string())?;
+    let api_key = route_api_key(ModelRouteId::Tts, &tts_route)?.0;
     let storage = match &storage_state.0 {
         Ok(storage) => Arc::clone(storage),
         Err(error) => return Err(format!("Provider 调用记录服务不可用：{error}")),
     };
     let recorder: Arc<dyn CallRecorder> = storage;
-    let adapter = MimoTtsAdapter::new(&base_url, mimo_api_key()?.0, recorder)
+    let adapter = MimoTtsAdapter::new(&tts_route.base_url, tts_route.auth_mode, api_key, recorder)
         .map_err(|error| error.message)?;
     let cancellation = tts_state.begin(request_id)?;
     let result = adapter
@@ -874,6 +1918,29 @@ async fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
     show_settings_window(&app)
 }
 
+fn show_chat_window(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("chat") {
+        window.show().map_err(|error| error.to_string())?;
+        window.set_focus().map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+
+    WebviewWindowBuilder::new(app, "chat", WebviewUrl::App("index.html".into()))
+        .title("阿洛娜 · 对话")
+        .inner_size(960.0, 680.0)
+        .min_inner_size(760.0, 560.0)
+        .resizable(true)
+        .center()
+        .build()
+        .map(|_| ())
+        .map_err(|error| format!("无法打开详细聊天窗口：{error}"))
+}
+
+#[tauri::command]
+async fn open_chat_window(app: tauri::AppHandle) -> Result<(), String> {
+    show_chat_window(&app)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shortcut_plugin = tauri_plugin_global_shortcut::Builder::new()
@@ -899,12 +1966,14 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(ClickThroughState::default())
+        .manage(PerceptionRuntimeState::default())
         .manage(ProviderState::initialize())
         .manage(StorageState(
             storage::default_data_dir()
                 .and_then(|dir| storage::Storage::open_in_dir(&dir))
                 .map(Arc::new),
         ))
+        .manage(ConversationSelectionState::default())
         .manage(ChatStreamState::default())
         .manage(TtsSynthesisState::default())
         .manage(local_model::LocalModelState::default())
@@ -949,14 +2018,30 @@ pub fn run() {
             get_core_status,
             get_storage_status,
             load_recent_chat,
+            load_selected_chat,
+            list_chat_conversations,
+            select_chat_conversation,
+            delete_chat_conversation,
+            list_memories,
+            get_memory_extraction_status,
+            correct_memory,
+            hard_delete_memory,
+            rebuild_memory_index,
+            export_memories,
             get_click_through,
             set_click_through,
             open_settings_window,
+            open_chat_window,
             get_provider_settings,
-            save_provider_settings,
+            save_model_route,
             get_audio_settings,
             save_audio_settings,
-            list_mimo_models,
+            get_perception_settings,
+            save_perception_settings,
+            get_perception_runtime,
+            start_perception_session,
+            stop_perception_session,
+            list_provider_models,
             start_chat_stream,
             cancel_chat_stream,
             transcribe_ptt,
@@ -970,6 +2055,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+    };
 
     #[test]
     fn core_status_reports_ready() {
@@ -1020,6 +2111,194 @@ mod tests {
     }
 
     #[test]
+    fn perception_runtime_allows_only_one_local_session() {
+        let runtime = PerceptionRuntimeState::default();
+
+        assert_eq!(runtime.phase(), PerceptionRuntimePhase::Idle);
+        assert!(runtime.begin().is_ok());
+        assert_eq!(runtime.phase(), PerceptionRuntimePhase::LocalObservation);
+        assert!(runtime.begin().is_err());
+
+        runtime.stop();
+        assert_eq!(runtime.phase(), PerceptionRuntimePhase::Idle);
+        assert!(runtime.snapshot().is_none());
+    }
+
+    #[test]
+    fn perception_snapshot_is_kept_only_during_an_active_session() {
+        let runtime = PerceptionRuntimeState::default();
+        let snapshot = perception::ObservationSnapshot {
+            captured_at_ms: 1,
+            frame_width: 1280,
+            frame_height: 720,
+            window_rect: perception::WindowRect {
+                left: 0,
+                top: 0,
+                right: 1280,
+                bottom: 720,
+            },
+            window_dpi: 96,
+            secondary_windows_excluded: true,
+            provider_upload_allowed: false,
+            safety: perception::SafetyAssessment {
+                scene: perception::SensitiveScene::Standard,
+                blocked: true,
+                frame_sanitized: true,
+                password_mask_regions: Vec::new(),
+                upload_block_reasons: vec![
+                    perception::UploadBlockReason::VisualProviderNotConnected,
+                ],
+            },
+            uia: perception::UiaSummary {
+                total_nodes: 3,
+                non_password_nodes_with_bounds: 2,
+                password_controls: 1,
+                password_controls_redacted: true,
+                non_password_control_type_counts: Default::default(),
+            },
+        };
+
+        assert!(!runtime.set_snapshot(1, snapshot.clone()));
+        let session_id = runtime.begin().expect("begin observation");
+        assert!(runtime.set_snapshot(session_id, snapshot.clone()));
+        assert_eq!(runtime.snapshot(), Some(snapshot));
+
+        let cancellation = StreamCancellation::default();
+        assert!(runtime.begin_visual(session_id, cancellation.clone()));
+        assert_eq!(runtime.phase(), PerceptionRuntimePhase::VisualUnderstanding);
+        runtime.stop();
+        assert!(cancellation.is_cancelled());
+        assert!(runtime.snapshot().is_none());
+    }
+
+    #[test]
+    fn disabled_perception_hides_any_runtime_phase() {
+        let view = perception_runtime_view(
+            settings::PerceptionMode::Off,
+            PerceptionRuntimePhase::LocalObservation,
+            None,
+            None,
+            None,
+        );
+
+        assert_eq!(view.status, PerceptionRuntimeStatus::Disabled);
+        assert!(view.snapshot.is_none());
+    }
+
+    #[test]
+    fn model_list_uses_the_current_route_url_and_bearer_key() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind model server");
+        let address = listener.local_addr().expect("read model server address");
+        let (request_sender, request_receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept model request");
+            let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut request = [0_u8; 4_096];
+            let size = socket.read(&mut request).expect("read model request");
+            request_sender
+                .send(String::from_utf8_lossy(&request[..size]).into_owned())
+                .expect("send captured model request");
+            let body = r#"{"data":[{"id":"custom-chat","owned_by":"custom"}]}"#;
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .expect("write model response");
+        });
+
+        let models = fetch_provider_models(
+            &format!("http://{address}/v1"),
+            settings::ProviderAuthMode::Bearer,
+            Some("temporary-key"),
+        )
+        .expect("fetch models from current route");
+
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "custom-chat");
+        assert_eq!(models[0].owned_by.as_deref(), Some("custom"));
+        let request = request_receiver
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("captured model request")
+            .to_ascii_lowercase();
+        assert!(request.starts_with("get /v1/models "));
+        assert!(request.contains("authorization: bearer temporary-key"));
+    }
+
+    #[test]
+    fn model_list_keeps_all_models_returned_by_the_provider() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind model server");
+        let address = listener.local_addr().expect("read model server address");
+        thread::spawn(move || {
+            let (mut socket, _) = listener.accept().expect("accept model request");
+            let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut request = [0_u8; 4_096];
+            let _ = socket.read(&mut request).expect("read model request");
+            let models = (0..55)
+                .map(|index| {
+                    serde_json::json!({
+                        "id": format!("provider-model-{index:02}"),
+                        "owned_by": "custom"
+                    })
+                })
+                .collect::<Vec<_>>();
+            let body = serde_json::json!({ "data": models }).to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .expect("write model response");
+        });
+
+        let models = fetch_provider_models(
+            &format!("http://{address}/v1"),
+            settings::ProviderAuthMode::None,
+            None,
+        )
+        .expect("fetch complete model list");
+
+        assert_eq!(models.len(), 55);
+        assert_eq!(
+            models.first().map(|model| model.id.as_str()),
+            Some("provider-model-00")
+        );
+        assert_eq!(
+            models.last().map(|model| model.id.as_str()),
+            Some("provider-model-54")
+        );
+    }
+
+    #[test]
+    fn changed_connection_cannot_reuse_a_saved_route_key() {
+        let saved_route = settings::ModelRoute::default();
+
+        let error = api_key_for_model_list(
+            ModelRouteId::Vision,
+            &saved_route,
+            "https://vision.example.com/v1",
+            settings::ProviderAuthMode::Bearer,
+            None,
+        )
+        .expect_err("changed connection must require a new key");
+
+        assert!(error.contains("当前 URL 或鉴权方式与已保存连接不同"));
+        assert_eq!(
+            api_key_for_model_list(
+                ModelRouteId::Vision,
+                &saved_route,
+                "https://vision.example.com/v1",
+                settings::ProviderAuthMode::Bearer,
+                Some("new-provider-key".to_string()),
+            )
+            .expect("explicit key is valid"),
+            Some("new-provider-key".to_string())
+        );
+    }
+
+    #[test]
     fn provider_state_changes_only_after_disk_save_succeeds() {
         let root = provider_test_dir("save-failure");
         std::fs::create_dir_all(&root).expect("create test root");
@@ -1032,7 +2311,7 @@ mod tests {
             settings: Mutex::new(original.clone()),
         };
         let mut updated = original.clone();
-        updated.provider.chat_model = Some("mimo-v2.5".to_string());
+        updated.model_routes.chat.model = Some("mimo-v2.5".to_string());
 
         assert!(state.persist_settings(updated).is_err());
         assert_eq!(
@@ -1060,7 +2339,7 @@ mod tests {
             settings: Mutex::new(settings::PersistedSettings::default()),
         };
         let mut updated = settings::PersistedSettings::default();
-        updated.provider.chat_model = Some("mimo-v2.5".to_string());
+        updated.model_routes.chat.model = Some("mimo-v2.5".to_string());
 
         state
             .persist_settings(updated.clone())
