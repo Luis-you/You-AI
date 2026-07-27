@@ -33,7 +33,7 @@ pub(crate) struct EmotionEvent {
 }
 
 impl EmotionEvent {
-    pub(crate) fn new(delta: PadState) -> Result<Self, &'static str> {
+    fn new(delta: PadState) -> Result<Self, &'static str> {
         if !delta.is_finite() {
             return Err("PAD event delta must be finite");
         }
@@ -94,14 +94,44 @@ impl EmotionEngine {
 const MIN_EXPRESSION_HOLD: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum AvatarEmotionExpression {
     #[default]
+    #[serde(rename = "neutral")]
     Neutral,
+    #[serde(rename = "blush")]
     Blush,
+    #[serde(rename = "starEyes")]
     StarEyes,
+    #[serde(rename = "gloomy")]
     Gloomy,
+    #[serde(rename = "angry")]
     Angry,
+}
+
+/// Only locally defined, structured outcomes may mutate PAD state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmotionEventSource {
+    ChatTurnCompleted,
+    RecoverableChatFailure,
+}
+
+impl EmotionEventSource {
+    fn event(self) -> EmotionEvent {
+        let delta = match self {
+            Self::ChatTurnCompleted => PadState {
+                pleasure: 0.06,
+                arousal: 0.02,
+                dominance: 0.01,
+            },
+            Self::RecoverableChatFailure => PadState {
+                pleasure: -0.04,
+                arousal: 0.04,
+                dominance: -0.02,
+            },
+        };
+
+        EmotionEvent::new(delta).expect("structured emotion source must stay within PAD limits")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -160,6 +190,16 @@ fn expression_priority(expression: AvatarEmotionExpression) -> u8 {
 struct EmotionRuntimeData {
     engine: EmotionEngine,
     expression: AvatarExpressionController,
+    last_updated_at: Option<Duration>,
+}
+
+impl EmotionRuntimeData {
+    fn advance_to(&mut self, now: Duration) {
+        if let Some(previous) = self.last_updated_at {
+            self.engine.decay(now.saturating_sub(previous));
+        }
+        self.last_updated_at = Some(now);
+    }
 }
 
 pub(crate) struct EmotionRuntime(Mutex<EmotionRuntimeData>);
@@ -171,11 +211,11 @@ impl Default for EmotionRuntime {
 }
 
 impl EmotionRuntime {
-    pub(crate) fn snapshot(&self) -> PadState {
+    fn snapshot(&self) -> PadState {
         self.0.lock().expect("emotion runtime lock").engine.current
     }
 
-    pub(crate) fn apply(&self, event: EmotionEvent) -> PadState {
+    fn apply(&self, event: EmotionEvent) -> PadState {
         self.0
             .lock()
             .expect("emotion runtime lock")
@@ -183,7 +223,7 @@ impl EmotionRuntime {
             .apply(event)
     }
 
-    pub(crate) fn decay(&self, elapsed: Duration) -> PadState {
+    fn decay(&self, elapsed: Duration) -> PadState {
         self.0
             .lock()
             .expect("emotion runtime lock")
@@ -193,11 +233,18 @@ impl EmotionRuntime {
 
     pub(crate) fn presentation(&self, now: Duration) -> EmotionPresentation {
         let mut runtime = self.0.lock().expect("emotion runtime lock");
+        runtime.advance_to(now);
         let pad = runtime.engine.current;
         EmotionPresentation {
             pad,
             expression: runtime.expression.resolve(pad, now),
         }
+    }
+
+    pub(crate) fn record(&self, source: EmotionEventSource, now: Duration) -> PadState {
+        let mut runtime = self.0.lock().expect("emotion runtime lock");
+        runtime.advance_to(now);
+        runtime.engine.apply(source.event())
     }
 }
 
@@ -357,5 +404,77 @@ mod tests {
             controller.resolve(PadState::default(), Duration::from_secs(7)),
             AvatarEmotionExpression::Neutral
         );
+    }
+
+    #[test]
+    fn expression_ids_serialize_to_avatar_manifest_keys() {
+        assert_eq!(
+            serde_json::to_string(&AvatarEmotionExpression::Neutral).unwrap(),
+            "\"neutral\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AvatarEmotionExpression::Blush).unwrap(),
+            "\"blush\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AvatarEmotionExpression::StarEyes).unwrap(),
+            "\"starEyes\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AvatarEmotionExpression::Gloomy).unwrap(),
+            "\"gloomy\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AvatarEmotionExpression::Angry).unwrap(),
+            "\"angry\""
+        );
+    }
+
+    #[test]
+    fn presentation_reports_star_eyes_when_pleasure_and_arousal_are_high() {
+        let runtime = EmotionRuntime::default();
+        for _ in 0..3 {
+            runtime.apply(event(0.10, 0.07, 0.0));
+        }
+
+        let presentation = runtime.presentation(Duration::from_secs(1));
+        assert_eq!(presentation.expression, AvatarEmotionExpression::StarEyes);
+        assert_eq!(
+            serde_json::to_string(&presentation.expression).unwrap(),
+            "\"starEyes\""
+        );
+    }
+
+    #[test]
+    fn structured_sources_apply_small_predefined_changes() {
+        let runtime = EmotionRuntime::default();
+
+        assert_eq!(
+            runtime.record(EmotionEventSource::ChatTurnCompleted, Duration::ZERO),
+            PadState {
+                pleasure: 0.06,
+                arousal: 0.02,
+                dominance: 0.01,
+            }
+        );
+        assert_eq!(
+            runtime.record(EmotionEventSource::RecoverableChatFailure, Duration::ZERO),
+            PadState {
+                pleasure: 0.02,
+                arousal: 0.06,
+                dominance: -0.01,
+            }
+        );
+    }
+
+    #[test]
+    fn presentation_decays_recorded_events_with_explicit_time() {
+        let runtime = EmotionRuntime::default();
+        runtime.record(EmotionEventSource::ChatTurnCompleted, Duration::ZERO);
+
+        let presentation = runtime.presentation(DECAY_HALF_LIFE);
+        assert_close(presentation.pad.pleasure, 0.03);
+        assert_close(presentation.pad.arousal, 0.01);
+        assert_close(presentation.pad.dominance, 0.005);
     }
 }

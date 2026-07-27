@@ -17,7 +17,8 @@ mod settings;
 mod storage;
 
 use provider::chat::{
-    CallRecorder, ChatRequest, ChatStreamEvent, OpenAiChatAdapter, StreamCancellation,
+    CallRecorder, ChatRequest, ChatStreamEvent, FailureCategory, OpenAiChatAdapter,
+    StreamCancellation,
 };
 use provider::tts::{MimoTtsAdapter, TtsRequest};
 use provider::vision::{OpenAiVisionAdapter, VisionRequest};
@@ -1899,6 +1900,7 @@ async fn start_chat_stream(
     storage_state: State<'_, StorageState>,
     selection_state: State<'_, ConversationSelectionState>,
     chat_stream_state: State<'_, ChatStreamState>,
+    emotion_state: State<'_, emotion::EmotionRuntime>,
     input: ChatStreamInput,
 ) -> Result<ChatStreamCompletion, String> {
     let request_id = input.request_id.trim();
@@ -1981,6 +1983,21 @@ async fn start_chat_stream(
             },
         )
         .await;
+    match &result {
+        Ok(_) => {
+            emotion_state.record(
+                emotion::EmotionEventSource::ChatTurnCompleted,
+                Duration::from_millis(unix_time_ms()),
+            );
+        }
+        Err(error) if is_recoverable_chat_failure(error.category) => {
+            emotion_state.record(
+                emotion::EmotionEventSource::RecoverableChatFailure,
+                Duration::from_millis(unix_time_ms()),
+            );
+        }
+        Err(_) => {}
+    }
     let completion = result
         .map(|result| {
             let title = conversation::conversation_title(message);
@@ -2058,6 +2075,17 @@ async fn start_chat_stream(
     }
 
     completion
+}
+
+fn is_recoverable_chat_failure(category: FailureCategory) -> bool {
+    matches!(
+        category,
+        FailureCategory::RateLimited
+            | FailureCategory::Server
+            | FailureCategory::Provider
+            | FailureCategory::Network
+            | FailureCategory::Timeout
+    )
 }
 
 #[tauri::command]
@@ -2389,6 +2417,31 @@ mod tests {
 
         state.finish("first");
         assert!(state.begin("second").is_ok());
+    }
+
+    #[test]
+    fn only_transient_provider_failures_are_emotion_events() {
+        for category in [
+            FailureCategory::RateLimited,
+            FailureCategory::Server,
+            FailureCategory::Provider,
+            FailureCategory::Network,
+            FailureCategory::Timeout,
+        ] {
+            assert!(is_recoverable_chat_failure(category));
+        }
+
+        for category in [
+            FailureCategory::Authentication,
+            FailureCategory::InvalidRequest,
+            FailureCategory::Cancelled,
+            FailureCategory::Protocol,
+            FailureCategory::NoContent,
+            FailureCategory::Consumer,
+            FailureCategory::Storage,
+        ] {
+            assert!(!is_recoverable_chat_failure(category));
+        }
     }
 
     #[test]
