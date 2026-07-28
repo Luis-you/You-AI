@@ -111,18 +111,12 @@ pub(crate) enum AvatarEmotionExpression {
 /// Only locally defined, structured outcomes may mutate PAD state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EmotionEventSource {
-    ChatTurnCompleted,
     RecoverableChatFailure,
 }
 
 impl EmotionEventSource {
     fn event(self) -> EmotionEvent {
         let delta = match self {
-            Self::ChatTurnCompleted => PadState {
-                pleasure: 0.06,
-                arousal: 0.02,
-                dominance: 0.01,
-            },
             Self::RecoverableChatFailure => PadState {
                 pleasure: -0.04,
                 arousal: 0.04,
@@ -450,19 +444,11 @@ mod tests {
         let runtime = EmotionRuntime::default();
 
         assert_eq!(
-            runtime.record(EmotionEventSource::ChatTurnCompleted, Duration::ZERO),
-            PadState {
-                pleasure: 0.06,
-                arousal: 0.02,
-                dominance: 0.01,
-            }
-        );
-        assert_eq!(
             runtime.record(EmotionEventSource::RecoverableChatFailure, Duration::ZERO),
             PadState {
-                pleasure: 0.02,
-                arousal: 0.06,
-                dominance: -0.01,
+                pleasure: -0.04,
+                arousal: 0.04,
+                dominance: -0.02,
             }
         );
     }
@@ -470,11 +456,11 @@ mod tests {
     #[test]
     fn presentation_decays_recorded_events_with_explicit_time() {
         let runtime = EmotionRuntime::default();
-        runtime.record(EmotionEventSource::ChatTurnCompleted, Duration::ZERO);
+        runtime.record(EmotionEventSource::RecoverableChatFailure, Duration::ZERO);
 
         let presentation = runtime.presentation(DECAY_HALF_LIFE);
-        assert_close(presentation.pad.pleasure, 0.03);
-        assert_close(presentation.pad.arousal, 0.01);
-        assert_close(presentation.pad.dominance, 0.005);
+        assert_close(presentation.pad.pleasure, -0.02);
+        assert_close(presentation.pad.arousal, 0.02);
+        assert_close(presentation.pad.dominance, -0.01);
     }
 }

@@ -1984,12 +1984,7 @@ async fn start_chat_stream(
         )
         .await;
     match &result {
-        Ok(_) => {
-            emotion_state.record(
-                emotion::EmotionEventSource::ChatTurnCompleted,
-                Duration::from_millis(unix_time_ms()),
-            );
-        }
+        Ok(_) => {}
         Err(error) if is_recoverable_chat_failure(error.category) => {
             emotion_state.record(
                 emotion::EmotionEventSource::RecoverableChatFailure,
