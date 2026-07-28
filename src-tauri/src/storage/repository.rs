@@ -20,6 +20,7 @@ pub(crate) struct MessageRecord {
     pub(crate) role: String,
     pub(crate) content: String,
     pub(crate) status: String,
+    pub(crate) kind: String,
     pub(crate) created_at: String,
     pub(crate) model: Option<String>,
 }
@@ -44,6 +45,12 @@ pub(crate) struct CompletedTurn<'a> {
     pub(crate) model: &'a str,
     pub(crate) prompt_tokens: Option<i64>,
     pub(crate) completion_tokens: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct AgentTurn<'a> {
+    pub(crate) completed: CompletedTurn<'a>,
+    pub(crate) activity: &'a str,
 }
 
 #[derive(Debug, Clone)]
@@ -179,7 +186,7 @@ impl Storage {
         let transaction = connection
             .transaction()
             .map_err(|error| format!("无法开启消息事务：{error}"))?;
-        let record = insert_message(&transaction, &id, &message)?;
+        let record = insert_message(&transaction, &id, "chat", &message)?;
         transaction
             .execute(
                 "UPDATE conversations
@@ -197,6 +204,22 @@ impl Storage {
     pub(crate) fn append_completed_turn(
         &self,
         turn: CompletedTurn<'_>,
+    ) -> Result<(ConversationRecord, MessageRecord, MessageRecord), String> {
+        self.append_turn(turn, "chat", None)
+    }
+
+    pub(crate) fn append_agent_turn(
+        &self,
+        turn: AgentTurn<'_>,
+    ) -> Result<(ConversationRecord, MessageRecord, MessageRecord), String> {
+        self.append_turn(turn.completed, "agent_reply", Some(turn.activity))
+    }
+
+    fn append_turn(
+        &self,
+        turn: CompletedTurn<'_>,
+        assistant_kind: &str,
+        agent_activity: Option<&str>,
     ) -> Result<(ConversationRecord, MessageRecord, MessageRecord), String> {
         let user_id = new_record_id()?;
         let assistant_id = new_record_id()?;
@@ -227,6 +250,7 @@ impl Storage {
         let user = insert_message(
             &transaction,
             &user_id,
+            "chat",
             &NewMessage {
                 conversation_id: &conversation_id,
                 role: "user",
@@ -237,9 +261,26 @@ impl Storage {
                 completion_tokens: None,
             },
         )?;
+        if let Some(activity) = agent_activity.filter(|activity| !activity.trim().is_empty()) {
+            insert_message(
+                &transaction,
+                &new_record_id()?,
+                "agent_activity",
+                &NewMessage {
+                    conversation_id: &conversation_id,
+                    role: "system",
+                    content: activity,
+                    status: "completed",
+                    model: None,
+                    prompt_tokens: None,
+                    completion_tokens: None,
+                },
+            )?;
+        }
         let assistant = insert_message(
             &transaction,
             &assistant_id,
+            assistant_kind,
             &NewMessage {
                 conversation_id: &conversation_id,
                 role: "assistant",
@@ -273,7 +314,7 @@ impl Storage {
         let connection = self.connection();
         let mut statement = connection
             .prepare(
-                "SELECT id, conversation_id, role, content, status, created_at, model
+                "SELECT id, conversation_id, role, content, status, kind, created_at, model
                  FROM messages WHERE conversation_id = ?1 ORDER BY sequence",
             )
             .map_err(|error| format!("无法查询消息：{error}"))?;
@@ -366,14 +407,15 @@ fn read_conversation(
 fn insert_message(
     transaction: &Transaction<'_>,
     id: &str,
+    kind: &str,
     message: &NewMessage<'_>,
 ) -> Result<MessageRecord, String> {
     transaction
         .execute(
             "INSERT INTO messages
-                (id, conversation_id, role, content, status, model, prompt_tokens, completion_tokens, sequence)
+                (id, conversation_id, role, content, status, kind, model, prompt_tokens, completion_tokens, sequence)
              VALUES (
-                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
                 COALESCE((SELECT MAX(sequence) + 1 FROM messages WHERE conversation_id = ?2), 0)
              )",
             params![
@@ -382,6 +424,7 @@ fn insert_message(
                 message.role,
                 message.content,
                 message.status,
+                kind,
                 message.model,
                 message.prompt_tokens,
                 message.completion_tokens,
@@ -390,7 +433,7 @@ fn insert_message(
         .map_err(|error| format!("无法写入消息：{error}"))?;
     transaction
         .query_row(
-            "SELECT id, conversation_id, role, content, status, created_at, model
+            "SELECT id, conversation_id, role, content, status, kind, created_at, model
              FROM messages WHERE id = ?1",
             params![id],
             map_message,
@@ -414,8 +457,9 @@ fn map_message(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
         role: row.get(2)?,
         content: row.get(3)?,
         status: row.get(4)?,
-        created_at: row.get(5)?,
-        model: row.get(6)?,
+        kind: row.get(5)?,
+        created_at: row.get(6)?,
+        model: row.get(7)?,
     })
 }
 

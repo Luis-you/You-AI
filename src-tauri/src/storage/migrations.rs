@@ -308,6 +308,32 @@ const MIGRATIONS: &[(i64, &str)] = &[
             ON memory_candidate_audits(conversation_id, created_at DESC);
         ",
     ),
+    (
+        10,
+        "
+        CREATE TABLE relationship_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            trust REAL NOT NULL CHECK (typeof(trust) IN ('real', 'integer') AND trust BETWEEN 0.0 AND 1.0),
+            familiarity REAL NOT NULL CHECK (typeof(familiarity) IN ('real', 'integer') AND familiarity BETWEEN 0.0 AND 1.0),
+            fatigue REAL NOT NULL CHECK (typeof(fatigue) IN ('real', 'integer') AND fatigue BETWEEN 0.0 AND 1.0),
+            curiosity REAL NOT NULL CHECK (typeof(curiosity) IN ('real', 'integer') AND curiosity BETWEEN 0.0 AND 1.0),
+            updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
+            last_source TEXT NOT NULL CHECK (last_source IN (
+                'initial', 'warmth', 'embarrassment', 'delight', 'concern', 'frustration'
+            ))
+        );
+        ",
+    ),
+    (
+        11,
+        "
+        ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat'
+            CHECK (kind IN ('chat', 'agent_activity', 'agent_reply'));
+
+        CREATE INDEX idx_messages_conversation_kind_sequence
+            ON messages(conversation_id, kind, sequence);
+        ",
+    ),
 ];
 
 // 仅测试用于断言迁移全部应用。
@@ -438,6 +464,14 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("read provider_calls columns");
 
+        let message_columns = connection
+            .prepare("PRAGMA table_info(messages)")
+            .expect("prepare messages columns")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query messages columns")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("read messages columns");
+
         let memory_columns = connection
             .prepare("PRAGMA table_info(memory_items)")
             .expect("prepare memory_items columns")
@@ -462,8 +496,17 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("read deletion audit columns");
 
-        assert_eq!(version, 9);
+        let relationship_columns = connection
+            .prepare("PRAGMA table_info(relationship_state)")
+            .expect("prepare relationship_state columns")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query relationship_state columns")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("read relationship_state columns");
+
+        assert_eq!(version, 11);
         assert!(columns.contains(&"model".to_string()));
+        assert!(message_columns.contains(&"kind".to_string()));
         assert!(columns.contains(&"latency_ms".to_string()));
         assert!(columns.contains(&"failure_category".to_string()));
         assert!(memory_columns.contains(&"supersedes_id".to_string()));
@@ -475,6 +518,9 @@ mod tests {
         assert!(deletion_audit_columns.contains(&"deleted_item_count".to_string()));
         assert!(!deletion_audit_columns.contains(&"content".to_string()));
         assert!(!deletion_audit_columns.contains(&"subject".to_string()));
+        assert!(relationship_columns.contains(&"trust".to_string()));
+        assert!(relationship_columns.contains(&"familiarity".to_string()));
+        assert!(relationship_columns.contains(&"last_source".to_string()));
         assert!(connection
             .query_row(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_fts'",

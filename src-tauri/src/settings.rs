@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "settings.json";
-const CURRENT_SCHEMA_VERSION: u32 = 7;
+const CURRENT_SCHEMA_VERSION: u32 = 8;
 const DEFAULT_VISION_MODEL: &str = "mimo-v2.5";
 const DEFAULT_TTS_MODEL: &str = "mimo-v2.5-tts";
 pub(crate) const DEFAULT_TTS_VOICE: &str = "冰糖";
@@ -22,6 +22,7 @@ pub(crate) struct PersistedSettings {
     pub(crate) model_routes: ModelRoutes,
     pub(crate) audio: AudioSettings,
     pub(crate) perception: PerceptionSettings,
+    pub(crate) proactive: ProactiveSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -80,6 +81,14 @@ pub(crate) struct PerceptionSettings {
     pub(crate) onboarding_completed: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct ProactiveSettings {
+    pub(crate) enabled: bool,
+    pub(crate) quiet_start_hour: u8,
+    pub(crate) quiet_end_hour: u8,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PerceptionMode {
@@ -97,6 +106,7 @@ impl Default for PersistedSettings {
             model_routes: ModelRoutes::default(),
             audio: AudioSettings::default(),
             perception: PerceptionSettings::default(),
+            proactive: ProactiveSettings::default(),
         }
     }
 }
@@ -163,6 +173,16 @@ impl Default for PerceptionSettings {
     }
 }
 
+impl Default for ProactiveSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            quiet_start_hour: 23,
+            quiet_end_hour: 8,
+        }
+    }
+}
+
 pub(crate) fn normalize_recognition_language(language: &str) -> Result<String, String> {
     match language.trim().to_ascii_lowercase().as_str() {
         "zh" => Ok("zh".to_string()),
@@ -176,6 +196,16 @@ pub(crate) fn normalize_tts_voice(voice: &str) -> Result<String, String> {
         DEFAULT_TTS_VOICE => Ok(DEFAULT_TTS_VOICE.to_string()),
         _ => Err("当前只支持已验证的预置音色“冰糖”。".to_string()),
     }
+}
+
+pub(crate) fn normalize_quiet_hours(start_hour: u8, end_hour: u8) -> Result<(u8, u8), String> {
+    if start_hour > 23 || end_hour > 23 {
+        return Err("安静时段只能使用 0 至 23 点。".to_string());
+    }
+    if start_hour == end_hour {
+        return Err("安静时段的开始和结束时间不能相同。".to_string());
+    }
+    Ok((start_hour, end_hour))
 }
 
 pub(crate) fn normalize_provider_base_url(base_url: &str) -> Result<String, String> {
@@ -301,6 +331,19 @@ fn upgrade(mut settings: PersistedSettings) -> (PersistedSettings, Option<String
         Err(_) => {
             settings.audio.tts_voice = DEFAULT_TTS_VOICE.to_string();
             warnings.push("播报音色设置无效，已恢复为冰糖。");
+        }
+    }
+    match normalize_quiet_hours(
+        settings.proactive.quiet_start_hour,
+        settings.proactive.quiet_end_hour,
+    ) {
+        Ok((start_hour, end_hour)) => {
+            settings.proactive.quiet_start_hour = start_hour;
+            settings.proactive.quiet_end_hour = end_hour;
+        }
+        Err(_) => {
+            settings.proactive = ProactiveSettings::default();
+            warnings.push("主动交流安静时段无效，已恢复为默认值。");
         }
     }
     settings.schema_version = CURRENT_SCHEMA_VERSION;
@@ -466,6 +509,7 @@ mod tests {
             .starts_with("https://api.xiaomimimo.com"));
         assert_eq!(settings.audio, AudioSettings::default());
         assert_eq!(settings.perception, PerceptionSettings::default());
+        assert_eq!(settings.proactive, ProactiveSettings::default());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -511,6 +555,7 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(settings.perception, PerceptionSettings::default());
+        assert_eq!(settings.proactive, ProactiveSettings::default());
         assert_eq!(
             settings.model_routes.chat.model.as_deref(),
             Some("chat-model")
@@ -615,5 +660,35 @@ mod tests {
             DEFAULT_TTS_VOICE
         );
         assert!(normalize_tts_voice("voice-clone").is_err());
+    }
+
+    #[test]
+    fn proactive_settings_default_to_opt_in_with_valid_quiet_hours() {
+        let settings = ProactiveSettings::default();
+
+        assert!(!settings.enabled);
+        assert_eq!(
+            normalize_quiet_hours(settings.quiet_start_hour, settings.quiet_end_hour),
+            Ok((23, 8))
+        );
+        assert!(normalize_quiet_hours(24, 8).is_err());
+        assert!(normalize_quiet_hours(8, 8).is_err());
+    }
+
+    #[test]
+    fn invalid_persisted_proactive_hours_fall_back_to_defaults() {
+        let dir = temp_dir("invalid-proactive-hours");
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"schemaVersion":8,"proactive":{"enabled":true,"quietStartHour":24,"quietEndHour":8}}"#,
+        )
+        .expect("write invalid proactive settings");
+
+        let (settings, warning) = load(&dir);
+
+        assert_eq!(settings.proactive, ProactiveSettings::default());
+        assert!(warning.is_some());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

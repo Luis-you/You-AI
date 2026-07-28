@@ -3,12 +3,14 @@ mod key;
 #[allow(dead_code)]
 pub(crate) mod memory;
 mod migrations;
+mod relationship;
 mod repository;
 
 #[cfg(test)]
 pub(crate) use repository::NewMessage;
 pub(crate) use repository::{
-    CompletedTurn, ConversationRecord, MessageRecord, NewProviderCall, ProviderCallCompletion,
+    AgentTurn, CompletedTurn, ConversationRecord, MessageRecord, NewProviderCall,
+    ProviderCallCompletion,
 };
 
 use rusqlite::Connection;
@@ -143,7 +145,11 @@ pub(crate) fn default_data_dir() -> Result<PathBuf, String> {
 mod tests {
     use super::memory::{MemoryCandidateAudit, NewMemory};
     use super::*;
-    use crate::embeddings::{BGE_M3_MODEL_ID, EMBEDDING_DIMENSION};
+    use crate::{
+        embeddings::{BGE_M3_MODEL_ID, EMBEDDING_DIMENSION},
+        emotion::EmotionAppraisal,
+        relationship::RelationshipSource,
+    };
 
     fn temp_data_dir(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -395,6 +401,46 @@ mod tests {
         let second = Storage::open_in_dir(&dir).expect("second open");
         assert_eq!(second.schema_version, migrations::latest_version());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relationship_state_persists_only_structured_appraisals_and_can_be_reset() {
+        let dir = temp_data_dir("relationship-state");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let baseline = storage.relationship_state(1_000).expect("read baseline");
+
+        let unchanged = storage
+            .record_relationship_appraisal(EmotionAppraisal::None, 2_000)
+            .expect("ignore none appraisal");
+        assert_eq!(unchanged.last_source, RelationshipSource::Initial);
+
+        let updated = storage
+            .record_relationship_appraisal(EmotionAppraisal::Delight, 2_000)
+            .expect("record structured appraisal");
+        assert_eq!(updated.last_source, RelationshipSource::Delight);
+        assert!(updated.trust > baseline.trust);
+
+        drop(storage);
+        let reopened = Storage::open_in_dir(&dir).expect("reopen storage");
+        assert_eq!(
+            reopened
+                .relationship_state(2_000)
+                .expect("read persisted state")
+                .last_source,
+            RelationshipSource::Delight
+        );
+
+        reopened
+            .reset_relationship_state()
+            .expect("reset relationship state");
+        let reset = reopened
+            .relationship_state(3_000)
+            .expect("read reset state");
+        assert_eq!(reset.last_source, RelationshipSource::Initial);
+        assert_eq!(reset.trust, 0.5);
+
+        drop(reopened);
         let _ = fs::remove_dir_all(&dir);
     }
 

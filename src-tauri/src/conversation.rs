@@ -32,6 +32,9 @@ pub(crate) fn build_context_with_system(
     let mut selected = Vec::new();
 
     for message in history.iter().rev() {
+        if message.kind == "agent_activity" {
+            continue;
+        }
         let Some(role) = stored_role(&message.role) else {
             continue;
         };
@@ -108,6 +111,7 @@ mod tests {
             role: role.to_string(),
             content: content.to_string(),
             status: "completed".to_string(),
+            kind: "chat".to_string(),
             created_at: "2026-07-26T00:00:00.000Z".to_string(),
             model: None,
         }

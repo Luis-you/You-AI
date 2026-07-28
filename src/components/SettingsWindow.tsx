@@ -1,6 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   BookOpen,
+  Bell,
   BrainCircuit,
   Database,
   Eye,
@@ -34,11 +36,45 @@ import {
 
 type SettingsPage = "home" | "models" | "interaction" | "perception" | "voice" | "memory" | "privacy";
 
+type RelationshipSource = "initial" | "warmth" | "embarrassment" | "delight" | "concern" | "frustration";
+
+type RelationshipState = {
+  trust: number;
+  familiarity: number;
+  fatigue: number;
+  curiosity: number;
+  updatedAtMs: number;
+  lastSource: RelationshipSource;
+};
+
+type ProactiveSettings = {
+  enabled: boolean;
+  quietStartHour: number;
+  quietEndHour: number;
+  persistenceWarning: string | null;
+};
+
+const defaultRelationshipState: RelationshipState = {
+  trust: 0.5,
+  familiarity: 0,
+  fatigue: 0,
+  curiosity: 0.25,
+  updatedAtMs: 0,
+  lastSource: "initial",
+};
+
+const defaultProactiveSettings: ProactiveSettings = {
+  enabled: false,
+  quietStartHour: 23,
+  quietEndHour: 8,
+  persistenceWarning: null,
+};
+
 const defaultProviderSettings: ProviderSettings = {
   routes: [
     { id: "chat", label: "文本对话", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "memory", label: "记忆提炼", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
-    { id: "code", label: "代码辅助", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
+    { id: "code", label: "Agent 推理", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "vision", label: "视觉理解", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5", authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "tts", label: "语音合成", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5-tts", authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "emotion", label: "情绪评估", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
@@ -48,13 +84,24 @@ const defaultProviderSettings: ProviderSettings = {
 
 const navigation = [
   { id: "home", label: "阿洛娜", icon: Sparkles },
-  { id: "models", label: "模型编队", icon: BrainCircuit },
+  { id: "models", label: "模型与服务", icon: BrainCircuit },
   { id: "interaction", label: "桌面交互", icon: MousePointer2 },
   { id: "perception", label: "屏幕感知", icon: Eye },
   { id: "voice", label: "声音", icon: Volume2 },
   { id: "memory", label: "长期记忆", icon: Database },
   { id: "privacy", label: "隐私与数据", icon: ShieldCheck },
 ] as const;
+
+function relationshipSourceLabel(source: RelationshipSource) {
+  switch (source) {
+    case "warmth": return "温暖";
+    case "embarrassment": return "害羞";
+    case "delight": return "喜悦";
+    case "concern": return "担忧";
+    case "frustration": return "受挫";
+    default: return "初始基线";
+  }
+}
 
 export function SettingsWindow() {
   const nativeRuntime = isTauri();
@@ -64,6 +111,14 @@ export function SettingsWindow() {
   const [modelSettingsError, setModelSettingsError] = useState<string | null>(null);
   const [interactionMessage, setInteractionMessage] = useState<string | null>(null);
   const [clickThrough, setClickThrough] = useState(false);
+  const [relationship, setRelationship] = useState<RelationshipState>(defaultRelationshipState);
+  const [isRelationshipLoading, setIsRelationshipLoading] = useState(true);
+  const [isRelationshipResetting, setIsRelationshipResetting] = useState(false);
+  const [isRelationshipResetPending, setIsRelationshipResetPending] = useState(false);
+  const [proactiveSettings, setProactiveSettings] = useState<ProactiveSettings>(defaultProactiveSettings);
+  const [isProactiveLoading, setIsProactiveLoading] = useState(true);
+  const [isProactiveSaving, setIsProactiveSaving] = useState(false);
+  const [proactiveMessage, setProactiveMessage] = useState<string | null>(null);
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(defaultAudioSettings);
   const [audioInputs, setAudioInputs] = useState<AudioInputDevice[]>([]);
   const [audioMessage, setAudioMessage] = useState("正在读取声音设置…");
@@ -92,12 +147,30 @@ export function SettingsWindow() {
     }
   }, []);
 
+  const refreshRelationshipState = useCallback(async () => {
+    if (!nativeRuntime) {
+      setIsRelationshipLoading(false);
+      return;
+    }
+
+    try {
+      const state = await invoke<RelationshipState>("get_relationship_state");
+      setRelationship(state);
+    } catch {
+      setInteractionMessage("无法读取关系状态；已按初始状态显示。");
+    } finally {
+      setIsRelationshipLoading(false);
+    }
+  }, [nativeRuntime]);
+
   useEffect(() => {
     if (didLoadProvider.current) return;
     didLoadProvider.current = true;
 
     if (!nativeRuntime) {
       setIsProviderLoading(false);
+      setIsRelationshipLoading(false);
+      setIsProactiveLoading(false);
       return;
     }
 
@@ -112,7 +185,29 @@ export function SettingsWindow() {
         setIsProviderLoading(false);
       });
     void invoke<boolean>("get_click_through").then(setClickThrough);
-  }, [nativeRuntime]);
+    void refreshRelationshipState();
+    void invoke<ProactiveSettings>("get_proactive_settings")
+      .then((settings) => {
+        setProactiveSettings(settings);
+        setProactiveMessage(settings.persistenceWarning);
+      })
+      .catch(() => setProactiveMessage("无法读取主动交流设置，已按关闭状态显示。"))
+      .finally(() => setIsProactiveLoading(false));
+  }, [nativeRuntime, refreshRelationshipState]);
+
+  useEffect(() => {
+    if (!nativeRuntime) return;
+
+    let disposed = false;
+    const unlisten = listen("relationship-updated", () => {
+      if (!disposed) void refreshRelationshipState();
+    });
+
+    return () => {
+      disposed = true;
+      void unlisten.then((stop) => stop());
+    };
+  }, [nativeRuntime, refreshRelationshipState]);
 
   useEffect(() => {
     if (didLoadAudio.current) return;
@@ -160,6 +255,47 @@ export function SettingsWindow() {
       setInteractionMessage(null);
     } catch {
       setInteractionMessage("鼠标穿透切换失败。请使用 Ctrl+Shift+Y 恢复交互。" );
+    }
+  };
+
+  const resetRelationshipState = async () => {
+    if (!nativeRuntime) return;
+
+    setIsRelationshipResetting(true);
+    try {
+      const reset = await invoke<RelationshipState>("reset_relationship_state");
+      setRelationship(reset);
+      setIsRelationshipResetPending(false);
+      setInteractionMessage("关系状态已清除并恢复为初始基线。聊天和长期记忆不受影响。");
+    } catch (error) {
+      setInteractionMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsRelationshipResetting(false);
+    }
+  };
+
+  const saveProactiveSettings = async () => {
+    if (!nativeRuntime) return;
+
+    setIsProactiveSaving(true);
+    try {
+      const saved = await invoke<ProactiveSettings>("save_proactive_settings", {
+        input: {
+          enabled: proactiveSettings.enabled,
+          quietStartHour: proactiveSettings.quietStartHour,
+          quietEndHour: proactiveSettings.quietEndHour,
+        },
+      });
+      setProactiveSettings(saved);
+      setProactiveMessage(
+        saved.enabled
+          ? `已开启主动交流。${saved.quietStartHour}:00 至 ${saved.quietEndHour}:00 保持安静，本次运行最多两次。`
+          : "主动交流已关闭。阿洛娜不会自行显示提醒。",
+      );
+    } catch (error) {
+      setProactiveMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsProactiveSaving(false);
     }
   };
 
@@ -220,10 +356,16 @@ export function SettingsWindow() {
   const visionRoute = routeState("vision");
   const ttsRoute = routeState("tts");
   const emotionRoute = routeState("emotion");
+  const relationshipMetrics = [
+    { label: "信任", value: relationship.trust },
+    { label: "熟悉感", value: relationship.familiarity },
+    { label: "疲劳", value: relationship.fatigue },
+    { label: "好奇", value: relationship.curiosity },
+  ];
   const capabilityRows = [
     { name: "文本对话", ...chatRoute },
     { name: "记忆提炼", ...memoryRoute },
-    { name: "代码辅助", ...codeRoute },
+    { name: "Agent 推理", ...codeRoute },
     { name: "视觉理解", model: visionRoute.model, state: "安全离散单帧", tone: visionRoute.model ? "ready" : "idle" },
     { name: "情绪评估", model: emotionRoute.model, state: emotionRoute.model ? "受控语义评估" : "未配置，保持中性", tone: emotionRoute.model ? "ready" : "idle", icon: Heart },
     {
@@ -253,8 +395,8 @@ export function SettingsWindow() {
         <div className="settings-mark">
           <span className="settings-mark__badge" aria-hidden="true"><Sparkles size={17} /></span>
           <div>
-            <span>ARONA&apos;S ROOM</span>
-            <strong>阿洛娜的房间</strong>
+            <span>设置</span>
+            <strong>阿洛娜</strong>
           </div>
         </div>
         <nav>
@@ -270,27 +412,26 @@ export function SettingsWindow() {
             </button>
           ))}
         </nav>
-        <p className="settings-nav__note">设置会随着能力实际落地逐步开放，不会把未验证功能伪装成可用。</p>
       </aside>
 
       <section className="settings-content">
         {page === "home" && (
           <>
             <header className="room-heading">
-              <span className="room-heading__eyebrow">你好，老师。</span>
-              <h1>这里是阿洛娜的私人房间。</h1>
-              <p>让她在桌面上陪伴你，也让每项能力都清楚地由你决定。</p>
+              <span className="room-heading__eyebrow">阿洛娜</span>
+              <h1>设置</h1>
+              <p>管理桌宠、声音、记忆和隐私。</p>
             </header>
             <div className="companion-card">
               <div className="companion-card__seal" aria-hidden="true"><BookOpen size={20} /></div>
               <div>
                 <span>当前形象</span>
                 <strong>阿洛娜 4.6</strong>
-                <p>Live2D 已就绪 · 本地软注意力已启用</p>
+                <p>Live2D 已就绪</p>
               </div>
-              <button type="button" onClick={() => setPage("models")}>查看能力编队</button>
+              <button type="button" onClick={() => setPage("models")}>能力连接</button>
             </div>
-            <section className="capability-list" aria-label="能力状态">
+            <section className="capability-list" aria-label="阿洛娜能力状态">
               {capabilityRows.map((item) => (
                 <article className="capability-row" key={item.name}>
                   <span className={`capability-row__dot capability-row__dot--${item.tone}`} aria-hidden="true" />
@@ -308,9 +449,9 @@ export function SettingsWindow() {
         {page === "models" && (
           <>
             <header className="room-heading room-heading--compact">
-              <span className="room-heading__eyebrow">模型不是一个开关</span>
-              <h1>为不同能力安排不同模型。</h1>
-              <p>对话、记忆提炼、代码、视觉和语音合成各自拥有独立的地址、鉴权和模型。一条连接不会再强加给所有能力。</p>
+              <span className="room-heading__eyebrow">能力连接</span>
+              <h1>模型与服务</h1>
+              <p>分别配置对话、记忆、感知和语音服务。</p>
             </header>
             {modelSettingsError && <p className="routing-board__error" role="alert">{modelSettingsError}</p>}
             {isProviderLoading
@@ -321,10 +462,65 @@ export function SettingsWindow() {
 
         {page === "interaction" && (
           <>
-            <header className="room-heading room-heading--compact"><span className="room-heading__eyebrow">桌面交互</span><h1>陪伴，但不打扰。</h1><p>桌宠的操作优先级始终低于你的桌面操作。</p></header>
+            <header className="room-heading room-heading--compact"><span className="room-heading__eyebrow">桌面交互</span><h1>交互设置</h1><p>桌宠不会抢占桌面操作。</p></header>
             <section className="preference-card">
               <div><strong>鼠标穿透</strong><p>开启后阿洛娜不会拦截鼠标点击；按 Ctrl+Shift+Y 可立即恢复交互。</p></div>
               <button className={`room-switch${clickThrough ? " room-switch--on" : ""}`} type="button" role="switch" aria-checked={clickThrough} onClick={toggleClickThrough}><span /></button>
+            </section>
+            <section className="relationship-card" aria-label="关系状态">
+              <header>
+                <span className="relationship-card__icon"><Heart size={17} aria-hidden="true" /></span>
+                <div><strong>关系状态</strong><p>只记录受控内部事件，不读取聊天原文；可随时完整清除。</p></div>
+              </header>
+              <div className="relationship-card__metrics">
+                {relationshipMetrics.map(({ label, value }) => (
+                  <div key={label}>
+                    <span>{label}</span><strong>{Math.round(value * 100)}%</strong>
+                  </div>
+                ))}
+              </div>
+              <footer>
+                <p>{isRelationshipLoading ? "正在读取关系状态…" : `最近来源：${relationshipSourceLabel(relationship.lastSource)}。疲劳衰减更快，其余变量缓慢回归基线。`}</p>
+                {isRelationshipResetPending ? (
+                  <div className="relationship-card__actions">
+                    <button className="room-secondary-button" type="button" disabled={isRelationshipResetting} onClick={() => setIsRelationshipResetPending(false)}>取消</button>
+                    <button className="room-danger-button" type="button" disabled={isRelationshipResetting} onClick={() => void resetRelationshipState}>{isRelationshipResetting ? "正在清除…" : "确认清除"}</button>
+                  </div>
+                ) : (
+                  <button className="room-secondary-button" type="button" disabled={isRelationshipLoading} onClick={() => setIsRelationshipResetPending(true)}>清除关系状态</button>
+                )}
+              </footer>
+            </section>
+            <section className="proactive-card" aria-label="主动交流">
+              <header>
+                <span className="proactive-card__icon"><Bell size={17} aria-hidden="true" /></span>
+                <div><strong>主动交流</strong><p>关闭后不会主动提醒。开启后仅在可交互、非安静时段按本地规则提醒。</p></div>
+                <button
+                  className={`room-switch${proactiveSettings.enabled ? " room-switch--on" : ""}`}
+                  type="button"
+                  role="switch"
+                  aria-checked={proactiveSettings.enabled}
+                  disabled={isProactiveLoading || isProactiveSaving}
+                  onClick={() => setProactiveSettings((current) => ({ ...current, enabled: !current.enabled }))}
+                ><span /></button>
+              </header>
+              <div className="proactive-card__hours">
+                <label>安静开始
+                  <select value={proactiveSettings.quietStartHour} disabled={isProactiveLoading || isProactiveSaving} onChange={(event) => setProactiveSettings((current) => ({ ...current, quietStartHour: Number(event.target.value) }))}>
+                    {Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{`${hour}:00`}</option>)}
+                  </select>
+                </label>
+                <span>至</span>
+                <label>安静结束
+                  <select value={proactiveSettings.quietEndHour} disabled={isProactiveLoading || isProactiveSaving} onChange={(event) => setProactiveSettings((current) => ({ ...current, quietEndHour: Number(event.target.value) }))}>
+                    {Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{`${hour}:00`}</option>)}
+                  </select>
+                </label>
+              </div>
+              <footer>
+                <p>{proactiveMessage ?? "连续使用 30 分钟后才可能提示；每次回应后静默 8 小时。提醒只提供“稍后”或进入聊天，不调用模型。"}</p>
+                <button className="room-primary-button" type="button" disabled={isProactiveLoading || isProactiveSaving} onClick={() => void saveProactiveSettings()}>{isProactiveSaving ? "正在保存…" : "保存主动交流"}</button>
+              </footer>
             </section>
             {interactionMessage && <p className="voice-settings-note" role="alert">{interactionMessage}</p>}
           </>
@@ -334,8 +530,8 @@ export function SettingsWindow() {
           <>
             <header className="room-heading room-heading--compact">
               <span className="room-heading__eyebrow">屏幕感知</span>
-              <h1>只有你主动允许，她才会观察。</h1>
-              <p>原图不落盘，只有通过本地安全检查的画面才会发送给视觉路由；辅助模式也不会持续上传视频。</p>
+              <h1>屏幕感知</h1>
+              <p>原图不保存；只有通过本地检查的画面才会发送给视觉服务。</p>
             </header>
             <section className="perception-mode-grid" aria-label="屏幕感知模式">
               <PerceptionModeCard
@@ -364,7 +560,7 @@ export function SettingsWindow() {
               <ShieldCheck size={19} aria-hidden="true" />
               <div>
                 <strong>本地隐私防线</strong>
-                <p>密码区域会在内存中遮罩；凭据、支付、私密聊天、远程桌面、浏览器及无法可靠过滤的窗口禁止上传。</p>
+                <p>密码、支付、私密聊天等窗口不会上传。</p>
               </div>
             </section>
             <div className="perception-settings-actions">
@@ -379,8 +575,8 @@ export function SettingsWindow() {
           <>
             <header className="room-heading room-heading--compact">
               <span className="room-heading__eyebrow">声音</span>
-              <h1>听懂你，也让回复拥有声音。</h1>
-              <p>录音只在按住说话时留在本机内存；回复播报由你主动开启，合成音频不会写入文件。</p>
+              <h1>语音设置</h1>
+              <p>录音和合成音频不会写入文件。</p>
             </header>
             <section className="preference-card">
               <div>
@@ -405,7 +601,7 @@ export function SettingsWindow() {
             <section className="preference-card preference-card--spaced">
               <div>
                 <strong>播放回复</strong>
-                <p>开启后通过语音合成路由使用已验证的预置音色“冰糖”朗读完整回复；发送新消息或按住说话会立即停止。</p>
+                <p>通过语音服务朗读回复；发送消息或按住说话会停止。</p>
               </div>
               <button
                 className={`room-switch${audioSettings.ttsEnabled ? " room-switch--on" : ""}`}
@@ -481,7 +677,7 @@ export function SettingsWindow() {
                 </button>
               </div>
               <p className="voice-settings-note" aria-live="polite">{audioMessage}</p>
-              <p className="voice-settings-footnote">首次授权前，系统可能不会显示设备名称；可先完成一次按住说话，再回来刷新设备。当前回复播报固定使用已验证的预置音色“冰糖”。</p>
+              <p className="voice-settings-footnote">首次使用后可刷新麦克风列表。回复播报使用预置音色“冰糖”。</p>
             </section>
           </>
         )}

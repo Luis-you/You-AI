@@ -1,10 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
+  FolderOpen,
   MessageCircle,
   Mic,
   Plus,
   SendHorizontal,
+  Sparkles,
   Square,
   Trash2,
   VolumeX,
@@ -31,6 +33,7 @@ type StoredChatMessage = {
   role: "user" | "assistant" | "system";
   content: string;
   status: string;
+  kind: "chat" | "agent_activity" | "agent_reply";
 };
 type ConversationRecord = {
   id: string;
@@ -44,9 +47,47 @@ type RecentChat = {
 };
 type ChatMessage = {
   id: string;
-  role: "user" | "assistant" | "error";
+  role: "user" | "assistant" | "agent" | "error";
   content: string;
 };
+type AgentActivity = { label: string; detail: string };
+type AgentPatch = {
+  approvalToken: string;
+  relativePath: string;
+  expectedContent: string;
+  replacement: string;
+};
+type AgentTest = { approvalToken: string; id: string; label: string; timeoutSeconds: number };
+type ChatAgentState = {
+  agent: {
+    taskId: string;
+    goal: string;
+    workspace: string;
+    status: "planning" | "running" | "awaiting_patch_approval" | "awaiting_test_approval" | "completed" | "failed" | "cancelled";
+    plan: string[];
+    summary: string;
+    stepsCompleted: number;
+    executionMode: "review" | "workspace_write";
+    activities: AgentActivity[];
+    historySaved: boolean;
+  };
+  codeTask: {
+    status: "active" | "cancelled";
+    pendingPatch: AgentPatch | null;
+    pendingTest: AgentTest | null;
+  };
+};
+
+const AGENT_WORKSPACE_STORAGE_KEY = "you-ai.agent-workspace";
+
+function loadRememberedAgentWorkspace(): string {
+  try {
+    return window.localStorage.getItem(AGENT_WORKSPACE_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
 type ChatPanelProps = {
   variant?: "quick" | "detail";
   clickThrough?: boolean;
@@ -69,11 +110,15 @@ function toChatMessages(storedMessages: StoredChatMessage[]): ChatMessage[] {
     .filter(
       (message) =>
         message.status === "completed" &&
-        (message.role === "user" || message.role === "assistant"),
+        (message.role === "user" || message.role === "assistant" || message.kind === "agent_activity"),
     )
     .map((message) => ({
       id: message.id,
-      role: message.role === "user" ? "user" : "assistant",
+      role: message.kind === "agent_activity"
+        ? "agent"
+        : message.role === "user"
+          ? "user"
+          : "assistant",
       content: message.content,
     }));
 }
@@ -106,6 +151,12 @@ export function ChatPanel({
   const [conversationToDelete, setConversationToDelete] = useState<ConversationRecord | null>(null);
   const [isDeletingConversation, setIsDeletingConversation] = useState(false);
   const [deleteConversationError, setDeleteConversationError] = useState<string | null>(null);
+  const [agentMode, setAgentMode] = useState(false);
+  const [agentWorkspace, setAgentWorkspace] = useState(loadRememberedAgentWorkspace);
+  const [isSelectingAgentWorkspace, setIsSelectingAgentWorkspace] = useState(false);
+  const [agentState, setAgentState] = useState<ChatAgentState | null>(null);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [agentError, setAgentError] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const activeRequestIdRef = useRef<string | null>(null);
   const activeReplyTextRef = useRef("");
@@ -116,6 +167,8 @@ export function ChatPanel({
   const pttTimeoutRef = useRef<number | null>(null);
   const nativeRuntime = isTauri();
   const isStreaming = activeRequestId !== null;
+  const isAgentRunning = agentBusy || agentState?.agent.status === "planning" || agentState?.agent.status === "running";
+  const isAgentAwaitingApproval = agentState?.agent.status === "awaiting_patch_approval" || agentState?.agent.status === "awaiting_test_approval";
   const isChatUnavailable = clickThrough || isHistoryLoading || historyError !== null;
 
   const loadSelectedChat = useCallback(async () => {
@@ -178,6 +231,23 @@ export function ChatPanel({
       stopListening?.();
     };
   }, [loadSelectedChat, nativeRuntime, refreshConversations]);
+
+  useEffect(() => {
+    if (!nativeRuntime) return;
+    void invoke<ChatAgentState | null>("get_chat_agent")
+      .then((state) => setAgentState(state))
+      .catch(() => setAgentState(null));
+  }, [nativeRuntime]);
+
+  useEffect(() => {
+    const workspace = agentWorkspace.trim();
+    if (!workspace) return;
+    try {
+      window.localStorage.setItem(AGENT_WORKSPACE_STORAGE_KEY, workspace);
+    } catch {
+      // 工作区路径只是本机便利设置；浏览器存储不可用时不影响 Agent。
+    }
+  }, [agentWorkspace]);
 
   useEffect(() => {
     if (!nativeRuntime) return;
@@ -297,7 +367,7 @@ export function ChatPanel({
   };
 
   const selectConversation = async (conversationId: string | null) => {
-    if (!nativeRuntime || isStreaming) return;
+    if (!nativeRuntime || isStreaming || isAgentRunning || isAgentAwaitingApproval) return;
 
     stopSpeech();
     try {
@@ -330,7 +400,7 @@ export function ChatPanel({
   };
 
   const deleteConversation = async () => {
-    if (!nativeRuntime || !conversationToDelete || isStreaming) return;
+    if (!nativeRuntime || !conversationToDelete || isStreaming || isAgentRunning || isAgentAwaitingApproval) return;
 
     setIsDeletingConversation(true);
     setDeleteConversationError(null);
@@ -353,9 +423,142 @@ export function ChatPanel({
     }
   };
 
+  const persistCompletedAgentTurn = async (state: ChatAgentState) => {
+    if (state.agent.status !== "completed" || state.agent.historySaved) return false;
+    const history = await invoke<RecentChat>("persist_chat_agent_turn", {
+      input: { taskId: state.agent.taskId },
+    });
+    setMessages(toChatMessages(history.messages));
+    setActiveConversationId(history.conversation?.id ?? null);
+    setAgentState(null);
+    void refreshConversations();
+    return true;
+  };
+
+  const startAgent = async () => {
+    const goal = draft.trim();
+    if (!goal || !nativeRuntime || isStreaming || agentBusy) return;
+    if (!agentWorkspace.trim()) {
+      setAgentError("请先选择工作区。");
+      return;
+    }
+
+    const requestId = createRequestId();
+    setAgentBusy(true);
+    setAgentError(null);
+    stopSpeech();
+    setDraft("");
+    onAvatarCueChange("thinking");
+    setMessages((current) => [
+      ...current,
+      { id: "user-agent-" + requestId, role: "user", content: goal },
+      { id: "agent-pending-" + requestId, role: "agent", content: "正在处理任务…" },
+    ]);
+    try {
+      const state = await invoke<ChatAgentState>("start_chat_agent", {
+        input: {
+          goal,
+          workspace: agentWorkspace.replace(/\\/g, "/"),
+          executionMode: "workspace_write",
+        },
+      });
+      setAgentState(state);
+      if (await persistCompletedAgentTurn(state)) {
+        void speakReply(state.agent.summary);
+      }
+      setAgentMode(false);
+    } catch (error) {
+      setMessages((current) =>
+        current.map((message) =>
+          message.id === "agent-pending-" + requestId
+            ? { ...message, role: "error", content: describeFailure(error) }
+            : message,
+        ),
+      );
+      setAgentError(describeFailure(error));
+    } finally {
+      setAgentBusy(false);
+      onAvatarCueChange("idle");
+    }
+  };
+
+  const selectAgentWorkspace = async () => {
+    if (!nativeRuntime || isSelectingAgentWorkspace || isAgentRunning || isAgentAwaitingApproval) return;
+
+    setIsSelectingAgentWorkspace(true);
+    setAgentError(null);
+    try {
+      const selected = await invoke<string | null>("select_agent_workspace_folder");
+      if (typeof selected === "string") {
+        setAgentWorkspace(selected.replace(/\\/g, "/"));
+      }
+    } catch (error) {
+      setAgentError("无法打开文件夹选择器：" + describeFailure(error));
+    } finally {
+      setIsSelectingAgentWorkspace(false);
+    }
+  };
+
+  const confirmAgentPatch = async () => {
+    const patch = agentState?.codeTask.pendingPatch;
+    if (!agentState || !patch || agentBusy) return;
+    setAgentBusy(true);
+    setAgentError(null);
+    try {
+      const state = await invoke<ChatAgentState>("confirm_chat_agent_patch", {
+        input: { taskId: agentState.agent.taskId, approvalToken: patch.approvalToken },
+      });
+      setAgentState(state);
+      if (await persistCompletedAgentTurn(state)) {
+        void speakReply(state.agent.summary);
+      }
+    } catch (error) {
+      setAgentError(describeFailure(error));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const confirmAgentTest = async () => {
+    const test = agentState?.codeTask.pendingTest;
+    if (!agentState || !test || agentBusy) return;
+    setAgentBusy(true);
+    setAgentError(null);
+    try {
+      const state = await invoke<ChatAgentState>("confirm_chat_agent_test", {
+        input: { taskId: agentState.agent.taskId, approvalToken: test.approvalToken },
+      });
+      setAgentState(state);
+      if (await persistCompletedAgentTurn(state)) {
+        void speakReply(state.agent.summary);
+      }
+    } catch (error) {
+      setAgentError(describeFailure(error));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const cancelAgent = async () => {
+    if (!agentState || agentBusy) return;
+    setAgentBusy(true);
+    setAgentError(null);
+    try {
+      setAgentState(await invoke<ChatAgentState>("cancel_chat_agent", { taskId: agentState.agent.taskId }));
+    } catch (error) {
+      setAgentError(describeFailure(error));
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
   const send = async () => {
     const message = draft.trim();
-    if (!message || isStreaming || isChatUnavailable) return;
+    if (!message || isStreaming || isChatUnavailable || isAgentRunning || isAgentAwaitingApproval) return;
+    if (agentMode) {
+      await startAgent();
+      return;
+    }
     if (!nativeRuntime) {
       setMessages((current) => [
         ...current,
@@ -548,26 +751,97 @@ export function ChatPanel({
       return <p className="chat-empty">聊天记录暂时不可用：{historyError}</p>;
     }
     if (messages.length === 0) {
-      return <p className="chat-empty">新的对话已经准备好，想从哪里开始？</p>;
+      return <p className="chat-empty">开始新的对话。</p>;
     }
-    return messages.map((message) => (
-      <p
-        key={message.id}
-        className={[
-          "chat-bubble",
-          "chat-bubble--" + message.role,
-          message.role === "assistant" && !message.content ? "chat-bubble--waiting" : "",
-        ]
-          .filter(Boolean)
-          .join(" ")}
-      >
-        {message.content || "正在组织语言…"}
-      </p>
-    ));
+    return messages.map((message) => {
+      if (message.role === "agent") {
+        const lines = message.content
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean);
+        const heading = lines[0] === "本次 Agent 活动" ? lines.shift() : "任务执行中";
+        return (
+          <article key={message.id} className="chat-agent-message" aria-label="Agent 活动">
+            <header><Sparkles size={14} aria-hidden="true" /><strong>{heading}</strong></header>
+            {lines.length > 0 ? <ul>{lines.map((line, index) => <li key={`${message.id}-${index}`}>{line.replace(/^-\s*/, "")}</li>)}</ul> : <p>{message.content}</p>}
+          </article>
+        );
+      }
+      return (
+        <p
+          key={message.id}
+          className={[
+            "chat-bubble",
+            "chat-bubble--" + message.role,
+            message.role === "assistant" && !message.content ? "chat-bubble--waiting" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        >
+          {message.content || "正在组织语言…"}
+        </p>
+      );
+    });
+  };
+
+  const renderAgentCard = () => {
+    if (!agentState || agentState.agent.historySaved) return null;
+    const patch = agentState.codeTask.pendingPatch;
+    const test = agentState.codeTask.pendingTest;
+    const status = agentState.agent.status;
+    return (
+      <section className="chat-agent-card" aria-label="Agent 执行过程">
+        <header>
+          <div>
+            <span>任务执行</span>
+            <strong>{agentState.agent.goal}</strong>
+            <small>{agentState.agent.workspace}</small>
+          </div>
+          {!["completed", "failed", "cancelled"].includes(status) && (
+            <button type="button" disabled={agentBusy} onClick={() => void cancelAgent()}>停止</button>
+          )}
+        </header>
+        {agentState.agent.plan.length > 0 && (
+          <ol>
+            {agentState.agent.plan.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}
+          </ol>
+        )}
+        {agentState.agent.activities.length > 0 && (
+          <ul className="chat-agent-card__activity">
+            {agentState.agent.activities.map((activity, index) => <li key={`${index}-${activity.label}`}><strong>{activity.label}</strong><span>{activity.detail}</span></li>)}
+          </ul>
+        )}
+        <p className={`chat-agent-card__summary chat-agent-card__summary--${status}`}>{agentBusy || isAgentRunning ? "正在处理当前工作区…" : agentState.agent.summary}</p>
+        <p className="chat-agent-card__meta">已完成 {agentState.agent.stepsCompleted} 个受限步骤；只会在当前工作区内操作。</p>
+        {patch && (
+          <div className="chat-agent-approval">
+            <strong>等待写入确认 · {patch.relativePath}</strong>
+            <p>说明：{agentState.agent.summary}</p>
+            <div className="chat-agent-diff"><pre>{patch.expectedContent}</pre><pre>{patch.replacement}</pre></div>
+            <button type="button" disabled={agentBusy} onClick={() => void confirmAgentPatch()}>确认写入补丁</button>
+          </div>
+        )}
+        {test && (
+          <div className="chat-agent-approval">
+            <strong>等待测试确认 · {test.label}</strong>
+            <p>测试上限 {test.timeoutSeconds} 秒，只会运行仓库声明的测试。</p>
+            <button type="button" disabled={agentBusy} onClick={() => void confirmAgentTest()}>确认运行测试</button>
+          </div>
+        )}
+        {agentError && <p className="chat-agent-card__error" role="alert">{agentError}</p>}
+      </section>
+    );
   };
 
   const renderComposer = (compact = false) => (
     <form className={`chat-composer${compact ? " chat-composer--quick" : ""}`} onSubmit={submit}>
+      {!compact && agentMode && (
+        <div className="chat-agent-context" role="status">
+          <div className="chat-agent-context__header"><Sparkles size={15} aria-hidden="true" /><strong>任务模式</strong><span>操作步骤会显示在对话中。</span></div>
+          <div className="chat-agent-context__workspace"><span>当前工作区</span><code title={agentWorkspace}>{agentWorkspace || "尚未设置"}</code><button type="button" disabled={!nativeRuntime || isSelectingAgentWorkspace || isAgentRunning || isAgentAwaitingApproval} onClick={() => void selectAgentWorkspace()}><FolderOpen size={14} aria-hidden="true" />{isSelectingAgentWorkspace ? "正在打开…" : agentWorkspace ? "更换文件夹" : "选择文件夹"}</button></div>
+          <p>读取、修改和测试仅限当前工作区。工作区外路径、网络、Shell 和 Git 不可用。</p>
+        </div>
+      )}
       <textarea
         value={draft}
         rows={compact ? 1 : 3}
@@ -581,14 +855,17 @@ export function ChatPanel({
                 ? "正在打开对话…"
                 : compact
                   ? "和阿洛娜说点什么…"
-                  : "把想法交给阿洛娜…"
+                  : agentMode
+                    ? "描述任务…"
+                    : "输入消息…"
         }
-        disabled={isChatUnavailable || isStreaming || voiceState === "transcribing"}
+        disabled={isChatUnavailable || isStreaming || isAgentRunning || isAgentAwaitingApproval || voiceState === "transcribing"}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={handleKeyDown}
       />
       {compact ? (
         <>
+          <button className="chat-agent-toggle" type="button" title="在详细聊天中使用 Agent" aria-label="在详细聊天中使用 Agent" disabled={isChatUnavailable || isStreaming || isAgentRunning || isAgentAwaitingApproval} onClick={() => void openDetailedChat()}><Sparkles size={14} aria-hidden="true" /></button>
           {renderPttButton(true)}
           {isStreaming ? (
             <button
@@ -623,6 +900,18 @@ export function ChatPanel({
         </button>
       ) : (
         <div className="chat-actions">
+          <button
+            className={`chat-agent-toggle${agentMode ? " chat-agent-toggle--active" : ""}`}
+            type="button"
+            disabled={isChatUnavailable || isStreaming || isAgentRunning || isAgentAwaitingApproval}
+            onClick={() => {
+              setAgentMode((current) => !current);
+              setAgentError(null);
+            }}
+          >
+            <Sparkles size={15} aria-hidden="true" />
+            <span>{agentMode ? "任务模式" : "任务"}</span>
+          </button>
           {renderPttButton()}
           <button
             className="chat-send"
@@ -644,20 +933,20 @@ export function ChatPanel({
           <aside className="chat-sidebar" aria-label="历史对话">
           <div className="chat-sidebar__heading">
             <div>
-              <span className="eyebrow">ARONA / TALKS</span>
-              <h1>对话</h1>
+              <span className="eyebrow">对话</span>
+              <h1>历史记录</h1>
             </div>
             <button
               className="chat-session-new"
               type="button"
-              disabled={isStreaming}
+              disabled={isStreaming || isAgentRunning || isAgentAwaitingApproval}
               onClick={() => void selectConversation(null)}
             >
               <Plus size={15} aria-hidden="true" />
               <span>新建</span>
             </button>
           </div>
-          <p className="chat-sidebar__hint">会话保存在本机；长期记忆仍可跨会话使用。</p>
+          <p className="chat-sidebar__hint">对话保存在本机；长期记忆可跨对话使用。</p>
           <div className="chat-session-list">
             {conversations.length === 0 ? (
               <p className="chat-session-empty">还没有已保存的对话。</p>
@@ -667,7 +956,7 @@ export function ChatPanel({
                   <button
                     className={"chat-session" + (conversation.id === activeConversationId ? " chat-session--active" : "")}
                     type="button"
-                    disabled={isStreaming}
+                    disabled={isStreaming || isAgentRunning || isAgentAwaitingApproval}
                     onClick={() => void selectConversation(conversation.id)}
                   >
                     <span>{conversationTitle(conversation)}</span>
@@ -678,7 +967,7 @@ export function ChatPanel({
                     type="button"
                     title={`删除“${conversationTitle(conversation)}”`}
                     aria-label={`删除“${conversationTitle(conversation)}”`}
-                    disabled={isStreaming}
+                    disabled={isStreaming || isAgentRunning || isAgentAwaitingApproval}
                     onClick={() => {
                       setDeleteConversationError(null);
                       setConversationToDelete(conversation);
@@ -695,7 +984,7 @@ export function ChatPanel({
           <section className="chat-detail">
           <header className="chat-detail__header">
             <div>
-              <span className="eyebrow">CURRENT THREAD</span>
+              <span className="eyebrow">当前对话</span>
               <h2>{activeConversation ? conversationTitle(activeConversation) : "新对话"}</h2>
             </div>
             {ttsState !== "idle" && (
@@ -712,11 +1001,12 @@ export function ChatPanel({
               </button>
             )}
           </header>
-          <div ref={feedRef} className="chat-feed chat-feed--detail" aria-live="polite" aria-label="聊天记录">
-            {renderMessages()}
-          </div>
-          {renderComposer()}
-          <p className="chat-hint">按住说话仅本机转写，松开后回填 · Enter 发送 · 完整对话会加密保存在本机</p>
+           <div ref={feedRef} className="chat-feed chat-feed--detail" aria-live="polite" aria-label="聊天记录">
+             {renderMessages()}
+           </div>
+           {renderAgentCard()}
+           {renderComposer()}
+           <p className="chat-hint">本机语音转写 · Enter 发送 · 任务仅在当前工作区内运行</p>
           {voiceError && <p className="chat-voice-error" role="alert">{voiceError}</p>}
           {ttsError && <p className="chat-voice-error" role="alert">回复播报失败：{ttsError}</p>}
           </section>
@@ -733,11 +1023,11 @@ export function ChatPanel({
               <div className="chat-delete-dialog__icon" aria-hidden="true">
                 <Trash2 size={18} />
               </div>
-              <p className="chat-delete-dialog__eyebrow">DELETE LOCAL TALK</p>
+              <p className="chat-delete-dialog__eyebrow">删除对话</p>
               <h2 id="chat-delete-title">删除这段对话？</h2>
               <p id="chat-delete-description">
-                “{conversationTitle(conversationToDelete)}”及其中的全部消息会从本机永久删除。
-                已形成的长期记忆会保留，可在“设置 → 长期记忆”中单独管理。
+                “{conversationTitle(conversationToDelete)}”及其中的消息会从本机永久删除。
+                长期记忆不受影响，可在“设置 → 长期记忆”中管理。
               </p>
               {deleteConversationError && (
                 <p className="chat-delete-dialog__error" role="alert">

@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "local-model-worker"
 path = "src/bin/local_model_worker.rs"
 
+[[bin]]
+name = "code-tool-worker"
+path = "src/bin/code_tool_worker.rs"
+
 [[example]]
 name = "p0_008_perception_poc"
 path = "src/bin/p0_008_perception_poc.rs"
@@ -50,9 +54,14 @@ windows-capture = "2.0.0"
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_System_Com",
+  "Win32_System_JobObjects",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
   "Win32_UI_Accessibility",
+  "Win32_UI_Shell",
   "Win32_UI_HiDpi",
   "Win32_UI_WindowsAndMessaging",
 ] }

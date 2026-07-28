@@ -31,6 +31,12 @@ import {
 } from "./perception/perceptionSettings";
 import "./App.css";
 
+type ProactivePrompt = {
+  id: string;
+  reasonCode: "session_check_in";
+  message: string;
+};
+
 function App() {
   if (!isTauri()) {
     return <PetWindow />;
@@ -80,6 +86,7 @@ function PetWindow() {
     visionError: null,
   });
   const [isChangingPerception, setIsChangingPerception] = useState(false);
+  const [proactivePrompt, setProactivePrompt] = useState<ProactivePrompt | null>(null);
   const nativeRuntime = isTauri();
   const live2dStatusLabel =
     live2dStatus === "ready"
@@ -150,6 +157,27 @@ function PetWindow() {
     return () => {
       disposed = true;
       unlisten?.();
+    };
+  }, [nativeRuntime]);
+
+  useEffect(() => {
+    if (!nativeRuntime) return;
+
+    let disposed = false;
+    const poll = () => {
+      void invoke<ProactivePrompt | null>("poll_proactive_prompt")
+        .then((prompt) => {
+          if (!disposed && prompt) setProactivePrompt(prompt);
+        })
+        .catch(() => {
+          // 主动交流不可用时静默降级，不能影响桌宠主窗口。
+        });
+    };
+    poll();
+    const timer = window.setInterval(poll, 60_000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
     };
   }, [nativeRuntime]);
 
@@ -278,6 +306,13 @@ function PetWindow() {
         enabled: !clickThrough,
       });
       setClickThrough(enabled);
+      if (enabled && proactivePrompt) {
+        void invoke<boolean>("respond_to_proactive_prompt", {
+          promptId: proactivePrompt.id,
+          feedback: "dismiss",
+        });
+        setProactivePrompt(null);
+      }
       setWindowError(null);
     } catch {
       setWindowError("鼠标穿透切换失败");
@@ -288,6 +323,25 @@ function PetWindow() {
 
   const openSettings = () => {
     invoke("open_settings_window").catch(() => setWindowError("无法打开设置窗口"));
+  };
+
+  const respondToProactivePrompt = async (feedback: "dismiss" | "open_chat") => {
+    const prompt = proactivePrompt;
+    if (!prompt) return;
+
+    try {
+      const accepted = await invoke<boolean>("respond_to_proactive_prompt", {
+        promptId: prompt.id,
+        feedback,
+      });
+      setProactivePrompt(null);
+      if (accepted && feedback === "open_chat") {
+        await invoke("open_chat_window");
+      }
+    } catch {
+      setProactivePrompt(null);
+      setWindowError("无法处理主动提醒，已保持安静。");
+    }
   };
 
   const completePerceptionOnboarding = async (mode: PerceptionMode) => {
@@ -422,6 +476,17 @@ function PetWindow() {
             <small>{perceptionStatusLabel}</small>
           </span>
         </button>
+
+        {proactivePrompt && (
+          <section className="proactive-prompt" role="status" aria-live="polite">
+            <span>阿洛娜的小提醒</span>
+            <p>{proactivePrompt.message}</p>
+            <footer>
+              <button type="button" onClick={() => void respondToProactivePrompt("dismiss")}>稍后</button>
+              <button type="button" onClick={() => void respondToProactivePrompt("open_chat")}>去聊天</button>
+            </footer>
+          </section>
+        )}
 
         <div className="avatar-canvas-wrap">
           <Live2DCanvas

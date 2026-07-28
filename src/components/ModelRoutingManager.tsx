@@ -49,12 +49,12 @@ type RouteDefinition = {
 };
 
 const routeDefinitions: RouteDefinition[] = [
-  { id: "chat", detail: "负责日常对话与流式回复。", icon: BotMessageSquare, state: "已接入" },
-  { id: "memory", detail: "只提炼明确、长期且非敏感的事实。", icon: Sparkles, state: "已接入" },
-  { id: "code", detail: "为代码辅助预先指定专属模型。", icon: Braces, state: "待接入" },
-  { id: "vision", detail: "负责经过本地过滤的按需单帧理解。", icon: ScanSearch, state: "已接入" },
-  { id: "tts", detail: "回复播报使用独立模型与连接。", icon: Mic2, state: "已接入" },
-  { id: "emotion", detail: "后台评估阿洛娜自身回复；只接受受控情绪枚举。", icon: Heart, state: "已接入" },
+  { id: "chat", detail: "日常对话。", icon: BotMessageSquare, state: "已接入" },
+  { id: "memory", detail: "提炼长期记忆。", icon: Sparkles, state: "已接入" },
+  { id: "code", detail: "任务执行与代码修改。", icon: Braces, state: "已接入" },
+  { id: "vision", detail: "按需理解经过本地过滤的画面。", icon: ScanSearch, state: "已接入" },
+  { id: "tts", detail: "回复播报。", icon: Mic2, state: "已接入" },
+  { id: "emotion", detail: "评估回复情绪。", icon: Heart, state: "已接入" },
 ];
 
 function createDraft(route: ModelRoute): RouteDraft {
@@ -73,13 +73,13 @@ function messageFrom(error: unknown) {
 function credentialHint(route: ModelRoute) {
   switch (route.keySource) {
     case "credential":
-      return "已安全保存；留空则不修改";
+      return "已保存；留空不修改";
     case "environment":
-      return "当前来自环境变量；输入后可保存到此设备";
+      return "来自环境变量；输入后保存至本机";
     case "legacy_mimo":
-      return "正在使用原 MiMo 凭据；保存后将迁移到此路由";
+      return "使用 MiMo 凭据；保存后迁移至当前路由";
     default:
-      return "输入此能力专用 API Key";
+      return "输入 API Key";
   }
 }
 
@@ -188,10 +188,10 @@ export function ModelRoutingManager({
     <section className="routing-board" aria-label="能力模型路由">
       <header className="routing-board__intro">
         <div>
-          <span>能力接线板</span>
-          <h2>每项能力，走自己的路。</h2>
+          <span>服务配置</span>
+          <h2>模型路由</h2>
         </div>
-        <p>填写 OpenAI 兼容 API Base URL。读取模型会使用当前卡片中的未保存输入；列表不可用时，直接填写模型 ID 也能保存。</p>
+        <p>读取模型列表，或直接填写模型 ID。</p>
       </header>
 
       <div className="routing-board__routes">
@@ -312,7 +312,7 @@ export function ModelRoutingManager({
                         </button>
                       );
                     }) : (
-                      <p className="routing-model-browser__empty">没有匹配的模型，清空搜索词后可查看全部。</p>
+                      <p className="routing-model-browser__empty">没有匹配的模型。</p>
                     )}
                   </div>
                 </section>
