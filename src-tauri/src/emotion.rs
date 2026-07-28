@@ -112,19 +112,70 @@ pub(crate) enum AvatarEmotionExpression {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EmotionEventSource {
     RecoverableChatFailure,
+    SemanticAppraisal(EmotionAppraisal),
 }
 
 impl EmotionEventSource {
-    fn event(self) -> EmotionEvent {
+    fn event(self) -> Option<EmotionEvent> {
         let delta = match self {
             Self::RecoverableChatFailure => PadState {
                 pleasure: -0.04,
                 arousal: 0.04,
                 dominance: -0.02,
             },
+            Self::SemanticAppraisal(appraisal) => return appraisal.event(),
         };
 
-        EmotionEvent::new(delta).expect("structured emotion source must stay within PAD limits")
+        Some(
+            EmotionEvent::new(delta)
+                .expect("structured emotion source must stay within PAD limits"),
+        )
+    }
+}
+
+/// The only semantic outcomes the local emotion engine accepts from an evaluator.
+/// The evaluator never supplies PAD values, expression names, or free-form reasons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EmotionAppraisal {
+    None,
+    Warmth,
+    Embarrassment,
+    Delight,
+    Concern,
+    Frustration,
+}
+
+impl EmotionAppraisal {
+    fn event(self) -> Option<EmotionEvent> {
+        let delta = match self {
+            Self::None => return None,
+            Self::Warmth => PadState {
+                pleasure: 0.02,
+                arousal: 0.01,
+                dominance: 0.01,
+            },
+            Self::Embarrassment => PadState {
+                pleasure: 0.12,
+                arousal: 0.03,
+                dominance: -0.04,
+            },
+            Self::Delight => PadState {
+                pleasure: 0.09,
+                arousal: 0.12,
+                dominance: 0.03,
+            },
+            Self::Concern => PadState {
+                pleasure: -0.06,
+                arousal: 0.04,
+                dominance: -0.04,
+            },
+            Self::Frustration => PadState {
+                pleasure: -0.08,
+                arousal: 0.08,
+                dominance: -0.02,
+            },
+        };
+        Some(EmotionEvent::new(delta).expect("semantic appraisal must stay within PAD limits"))
     }
 }
 
@@ -164,7 +215,7 @@ fn expression_for(pad: PadState) -> AvatarEmotionExpression {
         AvatarEmotionExpression::Gloomy
     } else if pad.pleasure >= 0.30 && pad.arousal >= 0.18 {
         AvatarEmotionExpression::StarEyes
-    } else if pad.pleasure >= 0.16 {
+    } else if pad.pleasure >= 0.10 {
         AvatarEmotionExpression::Blush
     } else {
         AvatarEmotionExpression::Neutral
@@ -238,7 +289,10 @@ impl EmotionRuntime {
     pub(crate) fn record(&self, source: EmotionEventSource, now: Duration) -> PadState {
         let mut runtime = self.0.lock().expect("emotion runtime lock");
         runtime.advance_to(now);
-        runtime.engine.apply(source.event())
+        source
+            .event()
+            .map(|event| runtime.engine.apply(event))
+            .unwrap_or(runtime.engine.current)
     }
 }
 
@@ -450,6 +504,40 @@ mod tests {
                 arousal: 0.04,
                 dominance: -0.02,
             }
+        );
+    }
+
+    #[test]
+    fn semantic_appraisals_have_fixed_bounded_effects() {
+        let runtime = EmotionRuntime::default();
+
+        assert_eq!(
+            runtime.record(
+                EmotionEventSource::SemanticAppraisal(EmotionAppraisal::Embarrassment),
+                Duration::ZERO,
+            ),
+            PadState {
+                pleasure: 0.12,
+                arousal: 0.03,
+                dominance: -0.04,
+            }
+        );
+        assert_eq!(
+            runtime.presentation(Duration::from_secs(1)).expression,
+            AvatarEmotionExpression::Blush
+        );
+    }
+
+    #[test]
+    fn none_appraisal_never_changes_pad() {
+        let runtime = EmotionRuntime::default();
+
+        assert_eq!(
+            runtime.record(
+                EmotionEventSource::SemanticAppraisal(EmotionAppraisal::None),
+                Duration::ZERO,
+            ),
+            PadState::default()
         );
     }
 

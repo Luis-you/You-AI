@@ -7,6 +7,7 @@ mod conversation;
 mod embeddings;
 #[allow(dead_code)]
 mod emotion;
+mod emotion_appraisal;
 mod local_model;
 mod local_model_protocol;
 mod memory_candidates;
@@ -765,6 +766,13 @@ struct VisionExecutionConfig {
     recorder: Arc<dyn CallRecorder>,
 }
 
+struct EmotionAppraisalConfig {
+    base_url: String,
+    model: String,
+    auth_mode: settings::ProviderAuthMode,
+    api_key: Option<String>,
+}
+
 enum ApiKeySource {
     Credential,
     Environment,
@@ -778,15 +786,17 @@ enum ModelRouteId {
     Code,
     Vision,
     Tts,
+    Emotion,
 }
 
 impl ModelRouteId {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Chat,
         Self::Memory,
         Self::Code,
         Self::Vision,
         Self::Tts,
+        Self::Emotion,
     ];
 
     fn parse(value: &str) -> Result<Self, String> {
@@ -796,6 +806,7 @@ impl ModelRouteId {
             "code" => Ok(Self::Code),
             "vision" => Ok(Self::Vision),
             "tts" => Ok(Self::Tts),
+            "emotion" => Ok(Self::Emotion),
             _ => Err("未知的模型能力路由。".to_string()),
         }
     }
@@ -807,6 +818,7 @@ impl ModelRouteId {
             Self::Code => "code",
             Self::Vision => "vision",
             Self::Tts => "tts",
+            Self::Emotion => "emotion",
         }
     }
 
@@ -817,6 +829,7 @@ impl ModelRouteId {
             Self::Code => "代码辅助",
             Self::Vision => "视觉理解",
             Self::Tts => "语音合成",
+            Self::Emotion => "情绪评估",
         }
     }
 
@@ -835,6 +848,7 @@ impl ModelRouteId {
             Self::Code => "YOU_AI_CODE_API_KEY",
             Self::Vision => "YOU_AI_VISION_API_KEY",
             Self::Tts => "YOU_AI_TTS_API_KEY",
+            Self::Emotion => "YOU_AI_EMOTION_API_KEY",
         }
     }
 
@@ -845,6 +859,7 @@ impl ModelRouteId {
             Self::Code => &routes.code,
             Self::Vision => &routes.vision,
             Self::Tts => &routes.tts,
+            Self::Emotion => &routes.emotion,
         }
     }
 
@@ -855,6 +870,7 @@ impl ModelRouteId {
             Self::Code => &mut routes.code,
             Self::Vision => &mut routes.vision,
             Self::Tts => &mut routes.tts,
+            Self::Emotion => &mut routes.emotion,
         }
     }
 }
@@ -1337,6 +1353,24 @@ fn memory_extraction_config(
     let model = route.model.clone()?;
     let api_key = route_api_key(ModelRouteId::Memory, &route).ok()?.0;
     Some(memory_candidates::MemoryExtractionConfig {
+        base_url: route.base_url,
+        model,
+        auth_mode: route.auth_mode,
+        api_key,
+    })
+}
+
+fn emotion_appraisal_config(state: &ProviderState) -> Option<EmotionAppraisalConfig> {
+    let route = state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .model_routes
+        .emotion
+        .clone();
+    let model = route.model.clone()?;
+    let api_key = route_api_key(ModelRouteId::Emotion, &route).ok()?.0;
+    Some(EmotionAppraisalConfig {
         base_url: route.base_url,
         model,
         auth_mode: route.auth_mode,
@@ -1984,7 +2018,22 @@ async fn start_chat_stream(
         )
         .await;
     match &result {
-        Ok(_) => {}
+        Ok(result) => {
+            if let Some(config) = emotion_appraisal_config(&provider_state) {
+                let appraisal_app = app.clone();
+                let appraisal_storage = storage.clone();
+                let assistant_reply = result.content.clone();
+                tauri::async_runtime::spawn(async move {
+                    run_emotion_appraisal(
+                        appraisal_app,
+                        appraisal_storage,
+                        config,
+                        assistant_reply,
+                    )
+                    .await;
+                });
+            }
+        }
         Err(error) if is_recoverable_chat_failure(error.category) => {
             emotion_state.record(
                 emotion::EmotionEventSource::RecoverableChatFailure,
@@ -2081,6 +2130,49 @@ fn is_recoverable_chat_failure(category: FailureCategory) -> bool {
             | FailureCategory::Network
             | FailureCategory::Timeout
     )
+}
+
+async fn run_emotion_appraisal(
+    app: tauri::AppHandle,
+    storage: Arc<storage::Storage>,
+    config: EmotionAppraisalConfig,
+    assistant_reply: String,
+) {
+    let recorder: Arc<dyn CallRecorder> = storage;
+    let Ok(adapter) = OpenAiChatAdapter::new_with_capability(
+        &config.base_url,
+        config.auth_mode,
+        config.api_key,
+        recorder,
+        "emotion.appraisal",
+    ) else {
+        return;
+    };
+    let mut request = ChatRequest::new(
+        config.model,
+        emotion_appraisal::request_messages(&assistant_reply),
+        48,
+    );
+    request.temperature = Some(0.0);
+    let mut response = String::new();
+    let result = adapter
+        .stream_chat(request, StreamCancellation::default(), |event| {
+            let ChatStreamEvent::ContentDelta(content) = event;
+            response.push_str(&content);
+            Ok(())
+        })
+        .await;
+    let Some(appraisal) = result
+        .ok()
+        .and_then(|_| emotion_appraisal::parse(&response))
+    else {
+        return;
+    };
+
+    app.state::<emotion::EmotionRuntime>().record(
+        emotion::EmotionEventSource::SemanticAppraisal(appraisal),
+        Duration::from_millis(unix_time_ms()),
+    );
 }
 
 #[tauri::command]

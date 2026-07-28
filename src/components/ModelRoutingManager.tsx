@@ -4,6 +4,7 @@ import {
   Braces,
   Check,
   Eye,
+  Heart,
   KeyRound,
   Mic2,
   RefreshCw,
@@ -14,7 +15,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 export type ProviderAuthMode = "api_key" | "bearer" | "none";
-export type ModelRouteId = "chat" | "memory" | "code" | "vision" | "tts";
+export type ModelRouteId = "chat" | "memory" | "code" | "vision" | "tts" | "emotion";
 
 export type ModelRoute = {
   id: ModelRouteId;
@@ -53,6 +54,7 @@ const routeDefinitions: RouteDefinition[] = [
   { id: "code", detail: "为代码辅助预先指定专属模型。", icon: Braces, state: "待接入" },
   { id: "vision", detail: "负责经过本地过滤的按需单帧理解。", icon: ScanSearch, state: "已接入" },
   { id: "tts", detail: "回复播报使用独立模型与连接。", icon: Mic2, state: "已接入" },
+  { id: "emotion", detail: "后台评估阿洛娜自身回复；只接受受控情绪枚举。", icon: Heart, state: "已接入" },
 ];
 
 function createDraft(route: ModelRoute): RouteDraft {
@@ -335,7 +337,7 @@ export function ModelRoutingManager({
         })}
       </div>
 
-      <p className="routing-board__note"><Eye size={14} aria-hidden="true" /> 视觉路由只接收通过本地安全检查的按需单帧；代码执行链路尚未开放。语音合成目前要求兼容 MiMo 的音频聊天响应格式。</p>
+      <p className="routing-board__note"><Eye size={14} aria-hidden="true" /> 视觉路由只接收通过本地安全检查的按需单帧；情绪评估只读取阿洛娜已生成的回复，未配置时保持中性。代码执行链路尚未开放，语音合成目前要求兼容 MiMo 的音频聊天响应格式。</p>
     </section>
   );
 }

@@ -4,6 +4,7 @@ import {
   BrainCircuit,
   Database,
   Eye,
+  Heart,
   Mic2,
   MousePointer2,
   RefreshCw,
@@ -40,6 +41,7 @@ const defaultProviderSettings: ProviderSettings = {
     { id: "code", label: "代码辅助", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "vision", label: "视觉理解", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5", authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "tts", label: "语音合成", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5-tts", authMode: "api_key", hasApiKey: false, keySource: null },
+    { id: "emotion", label: "情绪评估", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
   ],
   persistenceWarning: null,
 };
@@ -206,7 +208,7 @@ export function SettingsWindow() {
   };
 
   const routeById = new Map(provider.routes.map((route) => [route.id, route]));
-  const routeState = (routeId: "chat" | "memory" | "code" | "vision" | "tts") => {
+  const routeState = (routeId: "chat" | "memory" | "code" | "vision" | "tts" | "emotion") => {
     const route = routeById.get(routeId);
     return route?.model && route.hasApiKey
       ? { model: route.model, state: "路由已选择", tone: "pending" }
@@ -217,11 +219,13 @@ export function SettingsWindow() {
   const codeRoute = routeState("code");
   const visionRoute = routeState("vision");
   const ttsRoute = routeState("tts");
+  const emotionRoute = routeState("emotion");
   const capabilityRows = [
     { name: "文本对话", ...chatRoute },
     { name: "记忆提炼", ...memoryRoute },
     { name: "代码辅助", ...codeRoute },
     { name: "视觉理解", model: visionRoute.model, state: "安全离散单帧", tone: visionRoute.model ? "ready" : "idle" },
+    { name: "情绪评估", model: emotionRoute.model, state: emotionRoute.model ? "受控语义评估" : "未配置，保持中性", tone: emotionRoute.model ? "ready" : "idle", icon: Heart },
     {
       name: "语音合成",
       model: ttsRoute.model,

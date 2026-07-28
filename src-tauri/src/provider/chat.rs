@@ -18,7 +18,7 @@ use std::{
 use tokio::sync::watch;
 
 const PROVIDER: &str = "openai_compatible";
-const CAPABILITY: &str = "chat.stream";
+const DEFAULT_CAPABILITY: &str = "chat.stream";
 const MAX_ERROR_BODY_BYTES: usize = 4096;
 const MAX_ERROR_MESSAGE_CHARS: usize = 512;
 
@@ -286,6 +286,7 @@ pub(crate) struct OpenAiChatAdapter {
     api_key: Option<String>,
     retry_policy: RetryPolicy,
     recorder: Arc<dyn CallRecorder>,
+    capability: &'static str,
 }
 
 impl OpenAiChatAdapter {
@@ -305,6 +306,24 @@ impl OpenAiChatAdapter {
         )
     }
 
+    pub(crate) fn new_with_capability(
+        base_url: &str,
+        auth_mode: ProviderAuthMode,
+        api_key: Option<String>,
+        recorder: Arc<dyn CallRecorder>,
+        capability: &'static str,
+    ) -> Result<Self, ChatError> {
+        Self::with_config_and_capability(
+            base_url,
+            auth_mode,
+            api_key,
+            recorder,
+            Duration::from_secs(90),
+            RetryPolicy::default(),
+            capability,
+        )
+    }
+
     pub(crate) fn with_config(
         base_url: &str,
         auth_mode: ProviderAuthMode,
@@ -312,6 +331,26 @@ impl OpenAiChatAdapter {
         recorder: Arc<dyn CallRecorder>,
         request_timeout: Duration,
         retry_policy: RetryPolicy,
+    ) -> Result<Self, ChatError> {
+        Self::with_config_and_capability(
+            base_url,
+            auth_mode,
+            api_key,
+            recorder,
+            request_timeout,
+            retry_policy,
+            DEFAULT_CAPABILITY,
+        )
+    }
+
+    fn with_config_and_capability(
+        base_url: &str,
+        auth_mode: ProviderAuthMode,
+        api_key: Option<String>,
+        recorder: Arc<dyn CallRecorder>,
+        request_timeout: Duration,
+        retry_policy: RetryPolicy,
+        capability: &'static str,
     ) -> Result<Self, ChatError> {
         let endpoint = chat_endpoint(base_url)?;
         if auth_mode != ProviderAuthMode::None
@@ -334,6 +373,12 @@ impl OpenAiChatAdapter {
                 "Provider 最大尝试次数必须大于零。",
             ));
         }
+        if capability.trim().is_empty() {
+            return Err(ChatError::new(
+                FailureCategory::InvalidRequest,
+                "Provider 能力标识不能为空。",
+            ));
+        }
 
         let client = reqwest::Client::builder()
             .connect_timeout(request_timeout.min(Duration::from_secs(10)))
@@ -352,6 +397,7 @@ impl OpenAiChatAdapter {
             api_key,
             retry_policy,
             recorder,
+            capability,
         })
     }
 
@@ -369,7 +415,7 @@ impl OpenAiChatAdapter {
             .recorder
             .begin(&CallStart {
                 provider: PROVIDER,
-                capability: CAPABILITY,
+                capability: self.capability,
                 model: request.model.clone(),
             })
             .map_err(storage_error)?;
@@ -1021,6 +1067,36 @@ mod tests {
             let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
             assert!(body.contains("\"stream\":true"));
             assert!(!body.contains("test-key"));
+        });
+    }
+
+    #[test]
+    fn custom_capability_is_recorded_without_changing_the_protocol() {
+        run_async(async {
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let server = MockServer::start(vec![vec![response(200, &[], body)]]);
+            let recorder = Arc::new(MemoryRecorder::default());
+            let adapter = OpenAiChatAdapter::new_with_capability(
+                &server.base_url,
+                ProviderAuthMode::ApiKey,
+                Some("test-key".to_string()),
+                recorder.clone(),
+                "emotion.appraisal",
+            )
+            .expect("create emotion appraisal adapter");
+
+            adapter
+                .stream_chat(test_request(), StreamCancellation::default(), |_| Ok(()))
+                .await
+                .expect("stream appraisal");
+
+            assert_eq!(
+                recorder.starts.lock().expect("starts")[0].capability,
+                "emotion.appraisal"
+            );
         });
     }
 

@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "settings.json";
-const CURRENT_SCHEMA_VERSION: u32 = 6;
+const CURRENT_SCHEMA_VERSION: u32 = 7;
 const DEFAULT_VISION_MODEL: &str = "mimo-v2.5";
 const DEFAULT_TTS_MODEL: &str = "mimo-v2.5-tts";
 pub(crate) const DEFAULT_TTS_VOICE: &str = "冰糖";
@@ -43,6 +43,8 @@ pub(crate) struct ModelRoutes {
     pub(crate) code: ModelRoute,
     pub(crate) vision: ModelRoute,
     pub(crate) tts: ModelRoute,
+    /// 独立于聊天的受控语义情绪评估；默认未配置，不会自动复用聊天模型。
+    pub(crate) emotion: ModelRoute,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -135,6 +137,7 @@ impl Default for ModelRoutes {
                 model: Some(DEFAULT_TTS_MODEL.to_string()),
                 ..ModelRoute::default()
             },
+            emotion: ModelRoute::default(),
         }
     }
 }
@@ -279,6 +282,7 @@ fn upgrade(mut settings: PersistedSettings) -> (PersistedSettings, Option<String
                 model: settings.provider.tts_model.clone(),
                 auth_mode: ProviderAuthMode::ApiKey,
             },
+            emotion: ModelRoute::default(),
         };
         settings.provider = LegacyProviderSettings::default();
     }
@@ -454,6 +458,7 @@ mod tests {
             settings.model_routes.tts.model.as_deref(),
             Some(DEFAULT_TTS_MODEL)
         );
+        assert_eq!(settings.model_routes.emotion, ModelRoute::default());
         assert!(settings
             .model_routes
             .memory
@@ -493,19 +498,24 @@ mod tests {
     }
 
     #[test]
-    fn schema_five_settings_migrate_to_safe_perception_defaults() {
-        let dir = temp_dir("schema-five-perception");
+    fn schema_six_settings_add_an_unconfigured_emotion_route() {
+        let dir = temp_dir("schema-six-emotion-route");
         fs::write(
             dir.join(SETTINGS_FILE),
-            r#"{"schemaVersion":5,"audio":{"microphoneEnabled":true,"recognitionLanguage":"zh","ttsEnabled":false,"ttsVoice":"冰糖"}}"#,
+            r#"{"schemaVersion":6,"modelRoutes":{"chat":{"baseUrl":"https://chat.example.com/v1","model":"chat-model","authMode":"bearer"}},"audio":{"microphoneEnabled":true,"recognitionLanguage":"zh","ttsEnabled":false,"ttsVoice":"冰糖"}}"#,
         )
-        .expect("write schema five settings");
+        .expect("write schema six settings");
 
         let (settings, warning) = load(&dir);
 
         assert!(warning.is_none());
         assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(settings.perception, PerceptionSettings::default());
+        assert_eq!(
+            settings.model_routes.chat.model.as_deref(),
+            Some("chat-model")
+        );
+        assert_eq!(settings.model_routes.emotion, ModelRoute::default());
 
         let _ = fs::remove_dir_all(&dir);
     }

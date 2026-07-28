@@ -1,7 +1,7 @@
 # You AI 技术方案
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v2.18，阶段 0、阶段 1、阶段 2 与阶段 4 已完成；阶段 3 的 P3-001 至 P3-006 已完成事实存储、受控候选、中文关键词检索、本地向量索引、受控 Context Pack 与记忆管理/彻底删除；阶段 5 的 P5-001 至 P5-004 已完成 PAD 情绪核心、情绪到 Avatar 表情的受控映射、可恢复 Provider 故障输入和普通聊天中性策略；下一项阶段 5 任务待定义。
+> 当前状态：v2.19，阶段 0、阶段 1、阶段 2 与阶段 4 已完成；阶段 3 的 P3-001 至 P3-006 已完成事实存储、受控候选、中文关键词检索、本地向量索引、受控 Context Pack 与记忆管理/彻底删除；阶段 5 的 P5-001 至 P5-005 已完成 PAD 情绪核心、受控表情映射、可恢复 Provider 故障输入、普通聊天中性策略与可选语义情绪评估；关系变量与主动性尚未实现。
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
@@ -149,7 +149,7 @@ flowchart TB
 
 Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。当前 `chat.stream` 采用异步 SSE Adapter，支持有界重试和 `Retry-After`；`memory.extract` 采用独立的非流式 JSON Adapter，只接收通过本地预过滤的单条用户原文。领域层按 `chat.stream`、`memory.extract`、`code.assist`、`vision.analyze`、`tts.stream`、`stt.transcribe`、`embed`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
 
-设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音和嵌入。当前 schema v5 由聊天、记忆提炼、代码辅助、视觉理解和语音合成五条独立路由组成；每条路由各自保存 Base URL、模型、`bearer` / `api-key` / 无鉴权方式及专用 API Key。模型列表从当前卡片的未保存 URL、鉴权和 Key 读取 OpenAI 兼容的 `GET /models`，完整保留服务返回的模型并支持搜索、选择或手填；URL 或鉴权发生变化时，必须重新输入 Key，禁止把旧 Provider 凭据发送给新地址。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 的 PTT Worker、首版 TTS WAV 播放链路及 BGE-M3 的本地索引 Worker 已接入，代码链路仍未接入。BGE-M3 不属于云 Provider：它维护本地索引，并且只在已有当前向量时为受控 Context Pack 生成查询向量；会话编排器不会获得原始向量或绕过记忆过滤。API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。非敏感设置持久化在运行时数据目录的 schema v5 `settings.json`；旧 schema v4 的单一 Provider 配置会自动迁移到五条能力路由。保存必须先成功落盘再更新内存，成功保存清除旧损坏警告；API Key 更新若随后落盘失败，必须恢复原凭据。
+设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音、嵌入和情绪评估。当前 schema v7 由聊天、记忆提炼、代码辅助、视觉理解、语音合成和情绪评估六条独立路由组成；每条路由各自保存 Base URL、模型、`bearer` / `api-key` / 无鉴权方式及专用 API Key。旧 schema v6 自动增加未配置的情绪路由，绝不自动复用聊天模型或 Key。模型列表从当前卡片的未保存 URL、鉴权和 Key 读取 OpenAI 兼容的 `GET /models`，完整保留服务返回的模型并支持搜索、选择或手填；URL 或鉴权发生变化时，必须重新输入 Key，禁止把旧 Provider 凭据发送给新地址。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 的 PTT Worker、首版 TTS WAV 播放链路及 BGE-M3 的本地索引 Worker 已接入，代码链路仍未接入。BGE-M3 不属于云 Provider：它维护本地索引，并且只在已有当前向量时为受控 Context Pack 生成查询向量；会话编排器不会获得原始向量或绕过记忆过滤。API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。保存必须先成功落盘再更新内存，成功保存清除旧损坏警告；API Key 更新若随后落盘失败，必须恢复原凭据。
 
 MiMo 文本适配器必须使用 `api-key` 请求头。`mimo-v2.5` 的响应和 SSE 事件可能同时包含 `reasoning_content` 与最终 `content`；UI、记忆、日志、诊断导出和工具输入只能使用 `content`，不得显示、持久化或转发 `reasoning_content`。流式调用需支持连接关闭式取消；输出预算必须覆盖模型的推理与最终文本，不能把“HTTP 200 但没有 content”误判为成功回复。
 
@@ -395,7 +395,7 @@ FTS5 使用 `unicode61`，中文基线不依赖它自行分词：写入时把连
 
 ### Emotion Engine
 
-内部使用 PAD 加少量长期变量：信任、亲密、疲劳、好奇。LLM 只能提出带原因的 `EmotionAppraisalProposed`，引擎负责：
+内部使用 PAD 加少量长期变量：信任、亲密、疲劳、好奇。P5-005 的可选情绪路由只接收阿洛娜自己的已生成回复，且必须把它作为不可信数据处理；它只能返回严格 JSON 中的 `none`、`warmth`、`embarrassment`、`delight`、`concern` 或 `frustration`。本地解析器拒绝额外字段、Markdown、自由文本、PAD 数值和表情名，未配置、取消、超时、错误或解析失败均等同 `none`。引擎负责：
 
 - 校验来源，阻止模型自我循环放大。
 - 限制单次变化幅度。
@@ -617,7 +617,7 @@ F:\you_ai\
 
 ### 阶段 5：情绪与主动性
 
-实现 PAD、关系变量、Avatar Cue、衰减、主动阈值、安静时段和反馈控制。P5-001 已实现进程内 PAD 基线、每轴最大 0.12 的单次输入限制、15 分钟半衰期和确定性测试；不持久化状态，也不把 LLM、屏幕或用户文本直接接入状态机。P5-002 已将受控输出映射为 Avatar 表情：`expression_for` 把 PAD 映射到 neutral/blush/starEyes/gloomy/angry 五种语义表情，经 `expression_priority` 优先级与 4 秒 `MIN_EXPRESSION_HOLD` 最短保持决定当前表情，无映射或冲突回退 neutral；`AvatarEmotionExpression` 的 serde ID 显式对齐前端 Manifest，`get_emotion_presentation` 每秒驱动 Live2D。P5-003 保留可恢复 Provider 故障的固定小幅输入，并在记录事件及读取呈现时用调用方提供的显式时间推进衰减。P5-004 明确普通聊天成功不产生 PAD 事件；脸红等角色化表情必须等待后续受控语义评估的内部情绪意图，不能由聊天次数、用户原文、LLM 自由文本、屏幕、网页、取消或不可恢复故障触发。表情文件名、模型输出或外部内容均不直接决定表情。下一项阶段 5 任务须先定义范围与安全边界。退出条件是状态迁移可重复测试，单次输入不会导致极端跳变。
+实现 PAD、关系变量、Avatar Cue、衰减、主动阈值、安静时段和反馈控制。P5-001 已实现进程内 PAD 基线、每轴最大 0.12 的单次输入限制、15 分钟半衰期和确定性测试；不持久化状态，也不把 LLM、屏幕或用户文本直接接入状态机。P5-002 已将受控输出映射为 Avatar 表情：`expression_for` 把 PAD 映射到 neutral/blush/starEyes/gloomy/angry 五种语义表情，经 `expression_priority` 优先级与 4 秒 `MIN_EXPRESSION_HOLD` 最短保持决定当前表情，无映射或冲突回退 neutral；`AvatarEmotionExpression` 的 serde ID 显式对齐前端 Manifest，`get_emotion_presentation` 每秒驱动 Live2D。P5-003 保留可恢复 Provider 故障的固定小幅输入，并在记录事件及读取呈现时用调用方提供的显式时间推进衰减。P5-004 明确普通聊天成功不产生 PAD 事件。P5-005 增加默认未配置的独立情绪路由；聊天成功后仅后台评估阿洛娜自身的已生成回复，固定 JSON 枚举再经本地小幅映射进入 PAD。该调用不阻塞聊天，不保存评估输入或原始输出，并以 `emotion.appraisal` 记录既有调用元数据。表情文件名、用户输入、LLM 自由文本、屏幕、网页或任意外部内容均不直接决定表情。关系变量、主动阈值、安静时段和反馈控制仍须另行定义。退出条件是状态迁移可重复测试，单次输入不会导致极端跳变。
 
 ### 阶段 6：代码代理
 
