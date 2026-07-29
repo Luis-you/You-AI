@@ -319,7 +319,7 @@ impl HermesRuntime {
         method: &str,
         body: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, String> {
-        if !path.starts_with("/api/") || path.contains('?') || path.contains('#') {
+        if !path.starts_with("/api/") || path.contains('#') {
             return Err("Hermes 控制请求地址无效。".into());
         }
         let method = match method {

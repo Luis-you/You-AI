@@ -18,6 +18,20 @@ export type HermesMcpServer = {
   enabled: boolean;
 };
 
+export type HermesCronJob = {
+  id: string;
+  name?: string;
+  prompt?: string;
+  schedule?: string | { expr?: string; run_at?: string; display?: string };
+  schedule_display?: string;
+  state?: "enabled" | "scheduled" | "paused" | "error" | "completed" | string;
+  enabled?: boolean;
+  next_run_at?: string;
+  next_run?: string;
+  last_run_at?: string;
+  last_run?: string;
+};
+
 type DashboardRequestOptions = {
   method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: unknown;
@@ -66,4 +80,31 @@ export async function setHermesMcpEnabled(name: string, enabled: boolean) {
 
 export async function removeHermesMcpServer(name: string) {
   return dashboardRequest(`/api/mcp/servers/${encodeURIComponent(name)}`, { method: "DELETE" });
+}
+
+export async function listHermesCronJobs() {
+  return dashboardRequest<HermesCronJob[]>("/api/cron/jobs?profile=default");
+}
+
+export async function createHermesCronJob(input: { name?: string; prompt: string; schedule: string }) {
+  return dashboardRequest<HermesCronJob>("/api/cron/jobs?profile=default", {
+    method: "POST",
+    body: { ...input, deliver: "local" },
+  });
+}
+
+export async function setHermesCronJobPaused(id: string, paused: boolean) {
+  return dashboardRequest(`/api/cron/jobs/${encodeURIComponent(id)}/${paused ? "pause" : "resume"}?profile=default`, {
+    method: "POST",
+  });
+}
+
+export async function triggerHermesCronJob(id: string) {
+  return dashboardRequest(`/api/cron/jobs/${encodeURIComponent(id)}/trigger?profile=default`, {
+    method: "POST",
+  });
+}
+
+export async function removeHermesCronJob(id: string) {
+  return dashboardRequest(`/api/cron/jobs/${encodeURIComponent(id)}?profile=default`, { method: "DELETE" });
 }

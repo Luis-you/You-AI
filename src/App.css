@@ -3613,12 +3613,12 @@ h1 {
 .agent-choice { display: inline-flex; align-items: center; gap: 5px; min-height: 31px; padding: 0 10px; border: 1px solid #d3e3eb; border-radius: 8px; background: rgb(255 255 255 / 58%); color: #6b899b; font-size: 11px; }
 .agent-choice--active { border-color: #83bbd6; background: #e8f6fc; color: #34789b; }
 .agent-choice--danger.agent-choice--active { border-color: #dcaa9f; background: #fff3f0; color: #a25b51; }
-.agent-skill-list,.agent-mcp-list { display: grid; gap: 7px; margin-top: 13px; }
-.agent-skill-row,.agent-mcp-row { display: flex; align-items: center; gap: 10px; min-height: 43px; padding: 7px 9px; border: 1px solid #e0ecf2; border-radius: 10px; background: rgb(255 255 255 / 52%); }
+.agent-skill-list,.agent-mcp-list,.agent-cron-list { display: grid; gap: 7px; margin-top: 13px; }
+.agent-skill-row,.agent-mcp-row,.agent-cron-row { display: flex; align-items: center; gap: 10px; min-height: 43px; padding: 7px 9px; border: 1px solid #e0ecf2; border-radius: 10px; background: rgb(255 255 255 / 52%); }
 .agent-skill-row input { width: 15px; height: 15px; accent-color: #5d9fc5; }
-.agent-skill-row span,.agent-mcp-row > div { min-width: 0; flex: 1; }
-.agent-skill-row strong,.agent-mcp-row strong { display: block; overflow: hidden; color: #42667c; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.agent-skill-row small,.agent-mcp-row small { display: block; overflow: hidden; margin-top: 2px; color: #8aa2b0; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.agent-skill-row span,.agent-mcp-row > div,.agent-cron-row > div { min-width: 0; flex: 1; }
+.agent-skill-row strong,.agent-mcp-row strong,.agent-cron-row strong { display: block; overflow: hidden; color: #42667c; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.agent-skill-row small,.agent-mcp-row small,.agent-cron-row small { display: block; overflow: hidden; margin-top: 2px; color: #8aa2b0; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .agent-mcp-status { width: 7px; height: 7px; border-radius: 50%; background: #73bc9c; box-shadow: 0 0 0 3px rgb(115 188 156 / 15%); }
 .agent-mcp-status--off { background: #bac8d0; box-shadow: none; }
 .agent-switch { position: relative; width: 30px; height: 18px; flex: 0 0 auto; }
@@ -3629,12 +3629,16 @@ h1 {
 .agent-switch input:checked + span::after { transform: translateX(12px); }
 .agent-mcp-delete { display: grid; width: 27px; height: 27px; place-items: center; border: 0; border-radius: 7px; background: transparent; color: #95a9b4; }
 .agent-mcp-delete:hover:not(:disabled) { background: #fff0ef; color: #ae645c; }
+.agent-cron-run { display: grid; width: 27px; height: 27px; place-items: center; border: 0; border-radius: 7px; background: transparent; color: #6e9ab1; }
+.agent-cron-run:hover:not(:disabled) { background: #e8f5fa; color: #397d9e; }
 .agent-mcp-add { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; padding: 9px 11px; }
 .agent-mcp-add svg:last-child { margin-left: 2px; }
 .agent-mcp-editor { display: grid; gap: 8px; margin-top: 10px; padding: 11px; border: 1px solid #cbe4ef; border-radius: 11px; background: #f8fcfe; }
 .agent-mcp-editor input,.agent-mcp-editor textarea { min-width: 0; padding: 9px 10px; border: 1px solid #d2e4ed; border-radius: 8px; background: white; color: #42667c; font: 11px "Cascadia Mono", "Microsoft YaHei UI", sans-serif; }
 .agent-mcp-editor textarea { resize: vertical; line-height: 1.5; }
 .agent-mcp-editor input:focus,.agent-mcp-editor textarea:focus { border-color: #76b5d5; outline: 2px solid rgb(118 181 213 / 18%); }
+.agent-cron-hint { margin: -1px 0 1px; color: #849eac; font-size: 10px; line-height: 1.55; }
+.agent-cron-hint code { color: #5b8da6; font: inherit; }
 .agent-mcp-save { justify-self: start; padding: 9px 12px; }
 .agent-settings-notice { margin: 0 25px 12px; padding: 9px 11px; border: 1px solid #b8dce9; border-radius: 9px; background: #eef9fd; color: #4b7d95; font-size: 11px; }
 .agent-settings-notice--error { border-color: #e5b4ad; background: #fff5f3; color: #a05f58; }
