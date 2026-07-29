@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "settings.json";
-const CURRENT_SCHEMA_VERSION: u32 = 8;
+const CURRENT_SCHEMA_VERSION: u32 = 11;
 const DEFAULT_VISION_MODEL: &str = "mimo-v2.5";
 const DEFAULT_TTS_MODEL: &str = "mimo-v2.5-tts";
 pub(crate) const DEFAULT_TTS_VOICE: &str = "冰糖";
@@ -23,6 +23,8 @@ pub(crate) struct PersistedSettings {
     pub(crate) audio: AudioSettings,
     pub(crate) perception: PerceptionSettings,
     pub(crate) proactive: ProactiveSettings,
+    pub(crate) agent_permissions: AgentPermissionsSettings,
+    pub(crate) web_search: WebSearchSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -89,6 +91,30 @@ pub(crate) struct ProactiveSettings {
     pub(crate) quiet_end_hour: u8,
 }
 
+/// Agent 具有行动能力时的默认确认方式。它只决定是否跳过常规确认，
+/// 不能绕过策略层的硬性禁止规则。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AgentPermissionMode {
+    #[default]
+    Ask,
+    Yolo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct AgentPermissionsSettings {
+    pub(crate) command_mode: AgentPermissionMode,
+    pub(crate) default_directory: Option<String>,
+}
+
+/// 独立于模型路由的网页搜索连接。首发使用 SearXNG JSON API，避免把搜索伪装成 LLM。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct WebSearchSettings {
+    pub(crate) base_url: String,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PerceptionMode {
@@ -107,6 +133,8 @@ impl Default for PersistedSettings {
             audio: AudioSettings::default(),
             perception: PerceptionSettings::default(),
             proactive: ProactiveSettings::default(),
+            agent_permissions: AgentPermissionsSettings::default(),
+            web_search: WebSearchSettings::default(),
         }
     }
 }
@@ -179,6 +207,23 @@ impl Default for ProactiveSettings {
             enabled: false,
             quiet_start_hour: 23,
             quiet_end_hour: 8,
+        }
+    }
+}
+
+impl Default for AgentPermissionsSettings {
+    fn default() -> Self {
+        Self {
+            command_mode: AgentPermissionMode::Ask,
+            default_directory: None,
+        }
+    }
+}
+
+impl Default for WebSearchSettings {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
         }
     }
 }
@@ -421,6 +466,7 @@ mod tests {
         settings.audio.tts_enabled = true;
         settings.perception.mode = PerceptionMode::OnDemand;
         settings.perception.onboarding_completed = true;
+        settings.agent_permissions.command_mode = AgentPermissionMode::Yolo;
 
         save(&dir, &settings).expect("save settings");
         let (loaded, warning) = load(&dir);
@@ -690,5 +736,39 @@ mod tests {
         assert!(warning.is_some());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_eight_settings_default_to_command_approval() {
+        let dir = temp_dir("schema-eight-agent-permissions");
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"schemaVersion":8,"proactive":{"enabled":false,"quietStartHour":23,"quietEndHour":8}}"#,
+        )
+        .expect("write schema eight settings");
+
+        let (settings, warning) = load(&dir);
+
+        assert!(warning.is_none());
+        assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(
+            settings.agent_permissions,
+            AgentPermissionsSettings::default()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agent_permission_modes_use_stable_snake_case_values() {
+        assert_eq!(
+            serde_json::to_string(&AgentPermissionMode::Ask).expect("serialize ask"),
+            r#""ask""#
+        );
+        assert_eq!(
+            serde_json::from_str::<AgentPermissionMode>(r#""yolo""#).expect("deserialize yolo"),
+            AgentPermissionMode::Yolo
+        );
+        assert!(serde_json::from_str::<AgentPermissionMode>(r#""allow_all""#).is_err());
     }
 }

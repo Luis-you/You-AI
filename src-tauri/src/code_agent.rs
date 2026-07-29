@@ -38,6 +38,7 @@ pub enum ReadOnlyTool {
     ReadFile,
     SearchText,
     ApplyPatch,
+    CreateFile,
     RestorePatch,
     GitStatus,
     GitDiff,
@@ -584,6 +585,53 @@ impl CodeAgentRuntime {
         Ok(backup)
     }
 
+    pub fn create_file_automatically(
+        &self,
+        task_id: &str,
+        relative_path: String,
+        content: String,
+    ) -> Result<String, String> {
+        if relative_path.trim().is_empty() {
+            return Err("新文件必须指定工作区内的相对路径。".to_string());
+        }
+        if content.len() > MAX_FILE_BYTES as usize {
+            return Err("新文件内容不能超过 512 KiB。".to_string());
+        }
+        let (workspace, cancel_signal) = {
+            let task = self.0.lock().expect("code task lock");
+            let context = task
+                .as_ref()
+                .ok_or_else(|| "尚未创建代码任务，请先授权一个工作区。".to_string())?;
+            if context.id != task_id || context.status != CodeTaskStatus::Active {
+                return Err("代码任务不存在、已过期或已经取消。".to_string());
+            }
+            (
+                context.workspace.clone(),
+                Arc::clone(&context.cancel_signal),
+            )
+        };
+        let response = run_worker(
+            &workspace,
+            &ReadOnlyToolRequest::CreateFile {
+                relative_path: relative_path.clone(),
+                content,
+            },
+            Some(&cancel_signal),
+        )?;
+        let WorkerResponse::FileCreated { relative_path } = response else {
+            return Err("Tool Worker 返回了错误的创建文件结果。".to_string());
+        };
+        let mut task = self.0.lock().expect("code task lock");
+        let context = matching_task(&mut task, task_id)?;
+        context.audit(
+            ReadOnlyTool::CreateFile,
+            Some(relative_path.clone()),
+            CodeAuditOutcome::Allowed,
+            "已按当前工作区策略创建文件。",
+        );
+        Ok(relative_path)
+    }
+
     pub fn apply_patch(&self, task_id: &str, approval_token: &str) -> Result<BackupView, String> {
         let (workspace, operation, cancel_signal) = {
             let mut task = self.0.lock().expect("code task lock");
@@ -883,6 +931,10 @@ pub enum ReadOnlyToolRequest {
         replacement: String,
         backup_path: String,
     },
+    CreateFile {
+        relative_path: String,
+        content: String,
+    },
     GitStatus {
         git_executable: String,
     },
@@ -901,6 +953,7 @@ impl ReadOnlyToolRequest {
             Self::ReadFile { .. } => ReadOnlyTool::ReadFile,
             Self::SearchText { .. } => ReadOnlyTool::SearchText,
             Self::ApplyPatch { .. } => ReadOnlyTool::ApplyPatch,
+            Self::CreateFile { .. } => ReadOnlyTool::CreateFile,
             Self::GitStatus { .. } => ReadOnlyTool::GitStatus,
             Self::GitDiff { .. } => ReadOnlyTool::GitDiff,
             Self::RunTest { .. } => ReadOnlyTool::RunTest,
@@ -913,7 +966,9 @@ impl ReadOnlyToolRequest {
                 relative_path.clone()
             }
             Self::ReadFile { relative_path } => Some(relative_path.clone()),
-            Self::ApplyPatch { relative_path, .. } => Some(relative_path.clone()),
+            Self::ApplyPatch { relative_path, .. } | Self::CreateFile { relative_path, .. } => {
+                Some(relative_path.clone())
+            }
             Self::GitStatus { .. } | Self::GitDiff { .. } => None,
             Self::RunTest { .. } => None,
         }
@@ -947,6 +1002,9 @@ pub enum WorkerResponse {
     PatchApplied {
         relative_path: String,
         backup_path: String,
+    },
+    FileCreated {
+        relative_path: String,
     },
     GitOutput {
         output: String,
@@ -982,6 +1040,7 @@ impl WorkerResponse {
                 }
             ),
             Self::PatchApplied { relative_path, .. } => format!("已写入 {relative_path}。"),
+            Self::FileCreated { relative_path } => format!("已创建 {relative_path}。"),
             Self::GitOutput { truncated, .. } => {
                 if *truncated {
                     "已读取 Git 信息（输出已截断）。".to_string()
@@ -1249,6 +1308,20 @@ pub fn execute_read_only(
             Ok(WorkerResponse::PatchApplied {
                 relative_path: display_relative(&workspace, &path)?,
                 backup_path: backup_path.display().to_string(),
+            })
+        }
+        ReadOnlyToolRequest::CreateFile {
+            relative_path,
+            content,
+        } => {
+            if content.len() > MAX_FILE_BYTES as usize {
+                return Err("新文件内容不能超过 512 KiB。".to_string());
+            }
+            let path = resolve_new_file_inside_workspace(&workspace, &relative_path)?;
+            reject_sensitive_path(&path)?;
+            fs::write(&path, content).map_err(|error| format!("无法创建文件：{error}"))?;
+            Ok(WorkerResponse::FileCreated {
+                relative_path: display_relative(&workspace, &path)?,
             })
         }
         ReadOnlyToolRequest::GitStatus { git_executable } => {
@@ -1644,6 +1717,45 @@ fn resolve_inside_workspace(
     Ok(canonical)
 }
 
+fn resolve_new_file_inside_workspace(workspace: &Path, relative: &str) -> Result<PathBuf, String> {
+    let relative_path = Path::new(relative);
+    if relative_path.is_absolute() {
+        return Err("拒绝绝对路径访问。".to_string());
+    }
+    let mut candidate = workspace.to_path_buf();
+    let mut has_component = false;
+    for component in relative_path.components() {
+        match component {
+            Component::Normal(component) => {
+                has_component = true;
+                candidate.push(component);
+                reject_reparse_point(&candidate)?;
+            }
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => {
+                return Err("拒绝包含 .、.. 或根目录前缀的路径。".to_string());
+            }
+        }
+    }
+    if !has_component {
+        return Err("需要提供工作区内的相对文件路径。".to_string());
+    }
+    if candidate.exists() {
+        return Err("目标文件已存在，不能覆盖创建。".to_string());
+    }
+    let parent = candidate
+        .parent()
+        .ok_or_else(|| "无法确定新文件的父目录。".to_string())?
+        .canonicalize()
+        .map_err(|error| format!("无法访问新文件所在目录：{error}"))?;
+    if !parent.starts_with(workspace) || !parent.is_dir() {
+        return Err("拒绝工作区外访问。".to_string());
+    }
+    Ok(candidate)
+}
+
 fn reject_reparse_components(path: &Path) -> Result<(), String> {
     let mut current = PathBuf::new();
     for component in path.components() {
@@ -1686,8 +1798,16 @@ fn list_files(workspace: &Path, root: &Path) -> Result<(Vec<FileEntry>, bool), S
     let mut queue = VecDeque::from([root.to_path_buf()]);
     let mut truncated = false;
     while let Some(directory) = queue.pop_front() {
-        for entry in fs::read_dir(&directory).map_err(|error| format!("无法列出目录：{error}"))?
-        {
+        let directory_entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error)
+                if directory != root && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                continue;
+            }
+            Err(error) => return Err(format!("无法列出目录：{error}")),
+        };
+        for entry in directory_entries {
             let entry = entry.map_err(|error| format!("无法读取目录项：{error}"))?;
             let path = entry.path();
             reject_reparse_point(&path)?;
@@ -1723,8 +1843,16 @@ fn search_text(
     let mut matches = Vec::new();
     let mut queue = VecDeque::from([root.to_path_buf()]);
     while let Some(directory) = queue.pop_front() {
-        for entry in fs::read_dir(&directory).map_err(|error| format!("无法列出目录：{error}"))?
-        {
+        let directory_entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error)
+                if directory != root && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                continue;
+            }
+            Err(error) => return Err(format!("无法列出目录：{error}")),
+        };
+        for entry in directory_entries {
             let entry = entry.map_err(|error| format!("无法读取目录项：{error}"))?;
             let path = entry.path();
             reject_reparse_point(&path)?;
@@ -1833,6 +1961,45 @@ mod tests {
             },
         );
         assert!(escaped.unwrap_err().contains("拒绝"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_file_stays_inside_workspace_and_never_overwrites() {
+        let root = temp_workspace("create-file");
+        let created = execute_read_only(
+            &root,
+            ReadOnlyToolRequest::CreateFile {
+                relative_path: "notes.txt".to_string(),
+                content: "hello".to_string(),
+            },
+        )
+        .expect("create file");
+        assert!(
+            matches!(created, WorkerResponse::FileCreated { relative_path } if relative_path == "notes.txt")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("notes.txt")).expect("read file"),
+            "hello"
+        );
+        assert!(execute_read_only(
+            &root,
+            ReadOnlyToolRequest::CreateFile {
+                relative_path: "notes.txt".to_string(),
+                content: "replace".to_string(),
+            },
+        )
+        .unwrap_err()
+        .contains("已存在"));
+        assert!(execute_read_only(
+            &root,
+            ReadOnlyToolRequest::CreateFile {
+                relative_path: "../outside.txt".to_string(),
+                content: "no".to_string(),
+            },
+        )
+        .unwrap_err()
+        .contains("拒绝"));
         let _ = fs::remove_dir_all(root);
     }
 

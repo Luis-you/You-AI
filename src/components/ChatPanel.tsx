@@ -1,11 +1,11 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  FolderOpen,
   MessageCircle,
   Mic,
   Plus,
   SendHorizontal,
+  Settings2,
   Sparkles,
   Square,
   Trash2,
@@ -23,71 +23,30 @@ import {
 import { type AudioSettings, describeMicrophoneError } from "../audio/audioSettings";
 import { MAX_PTT_DURATION_MS, PttRecorder } from "../audio/pttRecorder";
 import { TtsPlayer, type TtsPlaybackState } from "../audio/ttsPlayer";
+import { hermesGateway, type HermesHistoryMessage, type HermesSessionSummary } from "../hermes/gateway";
+import { AgentSettingsDialog } from "./AgentSettingsDialog";
 import type { AvatarCue } from "./Live2DCanvas";
 
-type ChatStreamDelta = { requestId: string; content: string };
-type ChatStreamCompletion = { persistenceWarning?: string };
 type PttTranscription = { content: string };
-type StoredChatMessage = {
-  id: string;
-  role: "user" | "assistant" | "system";
-  content: string;
-  status: string;
-  kind: "chat" | "agent_activity" | "agent_reply";
+type AssistantToolApproval = {
+  token: string;
+  toolName: string;
+  action: string;
+  detail: string;
 };
 type ConversationRecord = {
   id: string;
-  title: string | null;
-  createdAt: string;
-  updatedAt: string;
-};
-type RecentChat = {
-  conversation: ConversationRecord | null;
-  messages: StoredChatMessage[];
+  title: string;
+  preview: string;
+  startedAt: number;
+  messageCount: number;
 };
 type ChatMessage = {
   id: string;
-  role: "user" | "assistant" | "agent" | "error";
+  role: "user" | "assistant" | "agent" | "approval" | "error";
   content: string;
+  approval?: AssistantToolApproval;
 };
-type AgentActivity = { label: string; detail: string };
-type AgentPatch = {
-  approvalToken: string;
-  relativePath: string;
-  expectedContent: string;
-  replacement: string;
-};
-type AgentTest = { approvalToken: string; id: string; label: string; timeoutSeconds: number };
-type ChatAgentState = {
-  agent: {
-    taskId: string;
-    goal: string;
-    workspace: string;
-    status: "planning" | "running" | "awaiting_patch_approval" | "awaiting_test_approval" | "completed" | "failed" | "cancelled";
-    plan: string[];
-    summary: string;
-    stepsCompleted: number;
-    executionMode: "review" | "workspace_write";
-    activities: AgentActivity[];
-    historySaved: boolean;
-  };
-  codeTask: {
-    status: "active" | "cancelled";
-    pendingPatch: AgentPatch | null;
-    pendingTest: AgentTest | null;
-  };
-};
-
-const AGENT_WORKSPACE_STORAGE_KEY = "you-ai.agent-workspace";
-
-function loadRememberedAgentWorkspace(): string {
-  try {
-    return window.localStorage.getItem(AGENT_WORKSPACE_STORAGE_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
 type ChatPanelProps = {
   variant?: "quick" | "detail";
   clickThrough?: boolean;
@@ -105,30 +64,38 @@ function describeFailure(error: unknown): string {
   return message || "这次没有顺利收到回复，请检查网络或模型设置后再试。";
 }
 
-function toChatMessages(storedMessages: StoredChatMessage[]): ChatMessage[] {
-  return storedMessages
-    .filter(
-      (message) =>
-        message.status === "completed" &&
-        (message.role === "user" || message.role === "assistant" || message.kind === "agent_activity"),
-    )
-    .map((message) => ({
-      id: message.id,
-      role: message.kind === "agent_activity"
-        ? "agent"
-        : message.role === "user"
-          ? "user"
-          : "assistant",
-      content: message.content,
-    }));
+function asConversation(record: HermesSessionSummary): ConversationRecord {
+  return {
+    id: record.id,
+    title: record.title,
+    preview: record.preview,
+    startedAt: record.started_at,
+    messageCount: record.message_count,
+  };
+}
+
+function toChatMessages(history: HermesHistoryMessage[]): ChatMessage[] {
+  return history.flatMap((message, index) => {
+    const content = String(message.text ?? "").trim();
+    if (!content) return [];
+    const role = message.role === "user"
+      ? "user"
+      : message.role === "assistant"
+        ? "assistant"
+        : "agent";
+    return [{ id: `history-${index}`, role, content }];
+  });
 }
 
 function conversationTitle(conversation: ConversationRecord): string {
-  return conversation.title?.trim() || "未命名对话";
+  return conversation.title.trim() || conversation.preview.trim() || "未命名对话";
 }
 
-function conversationTime(isoTime: string): string {
-  return isoTime.length >= 16 ? isoTime.slice(5, 16).replace("T", " ") : "";
+function conversationTime(timestamp: number): string {
+  if (!timestamp) return "";
+  const date = new Date(timestamp * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 export function ChatPanel({
@@ -151,15 +118,13 @@ export function ChatPanel({
   const [conversationToDelete, setConversationToDelete] = useState<ConversationRecord | null>(null);
   const [isDeletingConversation, setIsDeletingConversation] = useState(false);
   const [deleteConversationError, setDeleteConversationError] = useState<string | null>(null);
-  const [agentMode, setAgentMode] = useState(false);
-  const [agentWorkspace, setAgentWorkspace] = useState(loadRememberedAgentWorkspace);
-  const [isSelectingAgentWorkspace, setIsSelectingAgentWorkspace] = useState(false);
-  const [agentState, setAgentState] = useState<ChatAgentState | null>(null);
-  const [agentBusy, setAgentBusy] = useState(false);
-  const [agentError, setAgentError] = useState<string | null>(null);
+  const [quickApproval, setQuickApproval] = useState<AssistantToolApproval | null>(null);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
   const feedRef = useRef<HTMLDivElement>(null);
   const activeRequestIdRef = useRef<string | null>(null);
   const activeReplyTextRef = useRef("");
+  const hermesSessionKeyRef = useRef(`chat-${createRequestId()}`);
   const recorderRef = useRef<PttRecorder | null>(null);
   const ttsPlayerRef = useRef<TtsPlayer | null>(null);
   const speechGenerationRef = useRef(0);
@@ -167,31 +132,7 @@ export function ChatPanel({
   const pttTimeoutRef = useRef<number | null>(null);
   const nativeRuntime = isTauri();
   const isStreaming = activeRequestId !== null;
-  const isAgentRunning = agentBusy || agentState?.agent.status === "planning" || agentState?.agent.status === "running";
-  const isAgentAwaitingApproval = agentState?.agent.status === "awaiting_patch_approval" || agentState?.agent.status === "awaiting_test_approval";
   const isChatUnavailable = clickThrough || isHistoryLoading || historyError !== null;
-
-  const loadSelectedChat = useCallback(async () => {
-    if (!nativeRuntime) {
-      setMessages([]);
-      setActiveConversationId(null);
-      setHistoryError(null);
-      setIsHistoryLoading(false);
-      return;
-    }
-
-    setIsHistoryLoading(true);
-    try {
-      const history = await invoke<RecentChat>("load_selected_chat");
-      setMessages(toChatMessages(history.messages));
-      setActiveConversationId(history.conversation?.id ?? null);
-      setHistoryError(null);
-    } catch (error) {
-      setHistoryError(describeFailure(error));
-    } finally {
-      setIsHistoryLoading(false);
-    }
-  }, [nativeRuntime]);
 
   const refreshConversations = useCallback(async () => {
     if (!nativeRuntime) {
@@ -199,55 +140,40 @@ export function ChatPanel({
       return;
     }
     try {
-      setConversations(await invoke<ConversationRecord[]>("list_chat_conversations"));
-    } catch {
+      setConversations((await hermesGateway.listSessions()).map(asConversation));
+      setHistoryError(null);
+    } catch (error) {
       setConversations([]);
+      setHistoryError(describeFailure(error));
     }
   }, [nativeRuntime]);
 
   useEffect(() => {
+    if (!nativeRuntime) {
+      setIsHistoryLoading(false);
+      return;
+    }
+    setIsHistoryLoading(true);
+    void refreshConversations().finally(() => setIsHistoryLoading(false));
+  }, [nativeRuntime, refreshConversations]);
+
+  useEffect(() => {
+    if (!nativeRuntime) return;
     let disposed = false;
     let stopListening: (() => void) | undefined;
-    void loadSelectedChat();
-    void refreshConversations();
-
-    if (nativeRuntime) {
-      void listen("conversation-changed", () => {
-        if (!disposed) {
-          void loadSelectedChat();
-          void refreshConversations();
-        }
-      }).then((unlisten) => {
-        if (disposed) {
-          unlisten();
-        } else {
-          stopListening = unlisten;
-        }
-      });
-    }
-
+    void listen<{ phase?: string }>("hermes-runtime-status", ({ payload }) => {
+      if (!disposed && payload.phase === "ready") {
+        void refreshConversations();
+      }
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stopListening = unlisten;
+    });
     return () => {
       disposed = true;
       stopListening?.();
     };
-  }, [loadSelectedChat, nativeRuntime, refreshConversations]);
-
-  useEffect(() => {
-    if (!nativeRuntime) return;
-    void invoke<ChatAgentState | null>("get_chat_agent")
-      .then((state) => setAgentState(state))
-      .catch(() => setAgentState(null));
-  }, [nativeRuntime]);
-
-  useEffect(() => {
-    const workspace = agentWorkspace.trim();
-    if (!workspace) return;
-    try {
-      window.localStorage.setItem(AGENT_WORKSPACE_STORAGE_KEY, workspace);
-    } catch {
-      // 工作区路径只是本机便利设置；浏览器存储不可用时不影响 Agent。
-    }
-  }, [agentWorkspace]);
+  }, [nativeRuntime, refreshConversations]);
 
   useEffect(() => {
     if (!nativeRuntime) return;
@@ -277,32 +203,67 @@ export function ChatPanel({
   useEffect(() => {
     if (!nativeRuntime) return;
 
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen<ChatStreamDelta>("chat-stream-delta", ({ payload }) => {
-      if (payload.requestId !== activeRequestIdRef.current) return;
-      activeReplyTextRef.current += payload.content;
-      onAvatarCueChange("speaking");
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === "assistant-" + payload.requestId
-            ? { ...message, content: message.content + payload.content }
-            : message,
-        ),
-      );
-    }).then((stopListening) => {
-      if (disposed) {
-        stopListening();
-      } else {
-        unlisten = stopListening;
+    return hermesGateway.onEvent((event) => {
+      if (activeRequestIdRef.current === null) return;
+      const requestId = activeRequestIdRef.current;
+      if (event.type === "message.delta") {
+        const content = String(event.payload.delta ?? event.payload.content ?? event.payload.text ?? "");
+        if (!content) return;
+        activeReplyTextRef.current += content;
+        onAvatarCueChange("speaking");
+        setMessages((current) => current.map((message) =>
+          message.id === "assistant-" + requestId ? { ...message, content: message.content + content } : message,
+        ));
+        return;
+      }
+      if (event.type === "message.complete") {
+        // Hermes may intentionally suppress token deltas for short answers and
+        // deliver the entire reply in the terminal event.
+        const content = String(event.payload.text ?? event.payload.content ?? event.payload.message ?? "");
+        if (!content || activeReplyTextRef.current) return;
+        activeReplyTextRef.current = content;
+        onAvatarCueChange("speaking");
+        setMessages((current) => current.map((message) =>
+          message.id === "assistant-" + requestId ? { ...message, content } : message,
+        ));
+        return;
+      }
+      if (event.type.startsWith("tool.")) {
+        const detail = String(event.payload.label ?? event.payload.message ?? event.payload.name ?? "正在执行工具");
+        setMessages((current) => [...current, {
+          id: `tool-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          role: "agent",
+          content: detail,
+        }]);
+        return;
+      }
+      if (event.type === "approval.request") {
+        const token = String(event.payload.approval_id ?? event.payload.id ?? event.payload.token ?? "");
+        if (!token) return;
+        const action = String(event.payload.action ?? event.payload.title ?? "需要确认的操作");
+        const detail = String(event.payload.detail ?? event.payload.description ?? "");
+        const approval = { token, toolName: String(event.payload.tool_name ?? "tool"), action, detail };
+        setMessages((current) => [...current, { id: `approval-${token}`, role: "approval", content: action, approval }]);
+        setQuickApproval(approval);
       }
     });
-
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
   }, [nativeRuntime, onAvatarCueChange]);
+
+  const respondToToolApproval = useCallback(async (approval: AssistantToolApproval, approved: boolean) => {
+    setApprovalError(null);
+    setQuickApproval((current) => current?.token === approval.token ? null : current);
+    setMessages((current) => current.map((message) =>
+      message.approval?.token === approval.token
+        ? { ...message, role: "agent", approval: undefined, content: approved ? `已允许：${approval.action}` : `已拒绝：${approval.action}` }
+        : message,
+    ));
+    try {
+      await hermesGateway.respondApproval(hermesSessionKeyRef.current, approval.token, approved);
+    } catch (error) {
+      setApprovalError(describeFailure(error));
+    }
+  }, []);
+
 
   const stopPtt = useCallback(async () => {
     if (pttTimeoutRef.current !== null) {
@@ -367,21 +328,31 @@ export function ChatPanel({
   };
 
   const selectConversation = async (conversationId: string | null) => {
-    if (!nativeRuntime || isStreaming || isAgentRunning || isAgentAwaitingApproval) return;
+    if (!nativeRuntime || isStreaming) return;
 
     stopSpeech();
+    await hermesGateway.closeSession(hermesSessionKeyRef.current);
+    hermesGateway.forgetSession(hermesSessionKeyRef.current);
+    hermesSessionKeyRef.current = `chat-${createRequestId()}`;
+    setIsHistoryLoading(true);
     try {
-      const history = await invoke<RecentChat>("select_chat_conversation", {
-        input: { conversationId },
-      });
-      setMessages(toChatMessages(history.messages));
-      setActiveConversationId(history.conversation?.id ?? null);
+      if (conversationId) {
+        const persistentId = await hermesGateway.resumeSession(hermesSessionKeyRef.current, conversationId);
+        const history = await hermesGateway.getHistory(hermesSessionKeyRef.current);
+        setMessages(toChatMessages(history));
+        setActiveConversationId(persistentId);
+      } else {
+        setMessages([]);
+        setActiveConversationId(null);
+      }
       setDraft("");
       setHistoryError(null);
       onAvatarCueChange("idle");
       void refreshConversations();
     } catch (error) {
       setHistoryError(describeFailure(error));
+    } finally {
+      setIsHistoryLoading(false);
     }
   };
 
@@ -400,17 +371,22 @@ export function ChatPanel({
   };
 
   const deleteConversation = async () => {
-    if (!nativeRuntime || !conversationToDelete || isStreaming || isAgentRunning || isAgentAwaitingApproval) return;
+    if (!nativeRuntime || !conversationToDelete || isStreaming) return;
 
     setIsDeletingConversation(true);
     setDeleteConversationError(null);
     stopSpeech();
     try {
-      const history = await invoke<RecentChat>("delete_chat_conversation", {
-        input: { conversationId: conversationToDelete.id },
-      });
-      setMessages(toChatMessages(history.messages));
-      setActiveConversationId(history.conversation?.id ?? null);
+      if (conversationToDelete.id === activeConversationId) {
+        await hermesGateway.closeSession(hermesSessionKeyRef.current);
+        hermesGateway.forgetSession(hermesSessionKeyRef.current);
+      }
+      await hermesGateway.deleteSession(conversationToDelete.id);
+      if (conversationToDelete.id === activeConversationId) {
+        hermesSessionKeyRef.current = `chat-${createRequestId()}`;
+        setMessages([]);
+        setActiveConversationId(null);
+      }
       setDraft("");
       setHistoryError(null);
       setConversationToDelete(null);
@@ -423,142 +399,9 @@ export function ChatPanel({
     }
   };
 
-  const persistCompletedAgentTurn = async (state: ChatAgentState) => {
-    if (state.agent.status !== "completed" || state.agent.historySaved) return false;
-    const history = await invoke<RecentChat>("persist_chat_agent_turn", {
-      input: { taskId: state.agent.taskId },
-    });
-    setMessages(toChatMessages(history.messages));
-    setActiveConversationId(history.conversation?.id ?? null);
-    setAgentState(null);
-    void refreshConversations();
-    return true;
-  };
-
-  const startAgent = async () => {
-    const goal = draft.trim();
-    if (!goal || !nativeRuntime || isStreaming || agentBusy) return;
-    if (!agentWorkspace.trim()) {
-      setAgentError("请先选择工作区。");
-      return;
-    }
-
-    const requestId = createRequestId();
-    setAgentBusy(true);
-    setAgentError(null);
-    stopSpeech();
-    setDraft("");
-    onAvatarCueChange("thinking");
-    setMessages((current) => [
-      ...current,
-      { id: "user-agent-" + requestId, role: "user", content: goal },
-      { id: "agent-pending-" + requestId, role: "agent", content: "正在处理任务…" },
-    ]);
-    try {
-      const state = await invoke<ChatAgentState>("start_chat_agent", {
-        input: {
-          goal,
-          workspace: agentWorkspace.replace(/\\/g, "/"),
-          executionMode: "workspace_write",
-        },
-      });
-      setAgentState(state);
-      if (await persistCompletedAgentTurn(state)) {
-        void speakReply(state.agent.summary);
-      }
-      setAgentMode(false);
-    } catch (error) {
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === "agent-pending-" + requestId
-            ? { ...message, role: "error", content: describeFailure(error) }
-            : message,
-        ),
-      );
-      setAgentError(describeFailure(error));
-    } finally {
-      setAgentBusy(false);
-      onAvatarCueChange("idle");
-    }
-  };
-
-  const selectAgentWorkspace = async () => {
-    if (!nativeRuntime || isSelectingAgentWorkspace || isAgentRunning || isAgentAwaitingApproval) return;
-
-    setIsSelectingAgentWorkspace(true);
-    setAgentError(null);
-    try {
-      const selected = await invoke<string | null>("select_agent_workspace_folder");
-      if (typeof selected === "string") {
-        setAgentWorkspace(selected.replace(/\\/g, "/"));
-      }
-    } catch (error) {
-      setAgentError("无法打开文件夹选择器：" + describeFailure(error));
-    } finally {
-      setIsSelectingAgentWorkspace(false);
-    }
-  };
-
-  const confirmAgentPatch = async () => {
-    const patch = agentState?.codeTask.pendingPatch;
-    if (!agentState || !patch || agentBusy) return;
-    setAgentBusy(true);
-    setAgentError(null);
-    try {
-      const state = await invoke<ChatAgentState>("confirm_chat_agent_patch", {
-        input: { taskId: agentState.agent.taskId, approvalToken: patch.approvalToken },
-      });
-      setAgentState(state);
-      if (await persistCompletedAgentTurn(state)) {
-        void speakReply(state.agent.summary);
-      }
-    } catch (error) {
-      setAgentError(describeFailure(error));
-    } finally {
-      setAgentBusy(false);
-    }
-  };
-
-  const confirmAgentTest = async () => {
-    const test = agentState?.codeTask.pendingTest;
-    if (!agentState || !test || agentBusy) return;
-    setAgentBusy(true);
-    setAgentError(null);
-    try {
-      const state = await invoke<ChatAgentState>("confirm_chat_agent_test", {
-        input: { taskId: agentState.agent.taskId, approvalToken: test.approvalToken },
-      });
-      setAgentState(state);
-      if (await persistCompletedAgentTurn(state)) {
-        void speakReply(state.agent.summary);
-      }
-    } catch (error) {
-      setAgentError(describeFailure(error));
-    } finally {
-      setAgentBusy(false);
-    }
-  };
-
-  const cancelAgent = async () => {
-    if (!agentState || agentBusy) return;
-    setAgentBusy(true);
-    setAgentError(null);
-    try {
-      setAgentState(await invoke<ChatAgentState>("cancel_chat_agent", { taskId: agentState.agent.taskId }));
-    } catch (error) {
-      setAgentError(describeFailure(error));
-    } finally {
-      setAgentBusy(false);
-    }
-  };
-
   const send = async () => {
     const message = draft.trim();
-    if (!message || isStreaming || isChatUnavailable || isAgentRunning || isAgentAwaitingApproval) return;
-    if (agentMode) {
-      await startAgent();
-      return;
-    }
+    if (!message || isStreaming || isChatUnavailable) return;
     if (!nativeRuntime) {
       setMessages((current) => [
         ...current,
@@ -586,9 +429,9 @@ export function ChatPanel({
     ]);
 
     try {
-      const completion = await invoke<ChatStreamCompletion>("start_chat_stream", {
-        input: { requestId, message },
-      });
+      const persistentSessionId = await hermesGateway.submit(hermesSessionKeyRef.current, message);
+      setActiveConversationId(persistentSessionId);
+      void refreshConversations();
       setMessages((current) =>
         current.map((item) =>
           item.id === "assistant-" + requestId && !item.content
@@ -596,17 +439,6 @@ export function ChatPanel({
             : item,
         ),
       );
-      const persistenceWarning = completion.persistenceWarning;
-      if (persistenceWarning) {
-        setMessages((current) => [
-          ...current,
-          {
-            id: "persistence-" + requestId,
-            role: "error",
-            content: persistenceWarning,
-          },
-        ]);
-      }
       const reply = activeReplyTextRef.current.trim();
       if (reply) {
         void speakReply(reply);
@@ -631,7 +463,7 @@ export function ChatPanel({
   const cancel = async () => {
     if (!activeRequestId || !nativeRuntime) return;
     try {
-      await invoke("cancel_chat_stream", { requestId: activeRequestId });
+      await hermesGateway.interrupt(hermesSessionKeyRef.current);
     } catch (error) {
       setMessages((current) => [
         ...current,
@@ -754,12 +586,15 @@ export function ChatPanel({
       return <p className="chat-empty">开始新的对话。</p>;
     }
     return messages.map((message) => {
+      if (message.role === "approval" && message.approval) {
+        return renderApprovalCard(message.approval, message.id);
+      }
       if (message.role === "agent") {
         const lines = message.content
           .split("\n")
           .map((line) => line.trim())
           .filter(Boolean);
-        const heading = lines[0] === "本次 Agent 活动" ? lines.shift() : "任务执行中";
+        const heading = lines[0] === "本次 Agent 活动" ? lines.shift() : "正在处理";
         return (
           <article key={message.id} className="chat-agent-message" aria-label="Agent 活动">
             <header><Sparkles size={14} aria-hidden="true" /><strong>{heading}</strong></header>
@@ -784,64 +619,20 @@ export function ChatPanel({
     });
   };
 
-  const renderAgentCard = () => {
-    if (!agentState || agentState.agent.historySaved) return null;
-    const patch = agentState.codeTask.pendingPatch;
-    const test = agentState.codeTask.pendingTest;
-    const status = agentState.agent.status;
-    return (
-      <section className="chat-agent-card" aria-label="Agent 执行过程">
-        <header>
-          <div>
-            <span>任务执行</span>
-            <strong>{agentState.agent.goal}</strong>
-            <small>{agentState.agent.workspace}</small>
-          </div>
-          {!["completed", "failed", "cancelled"].includes(status) && (
-            <button type="button" disabled={agentBusy} onClick={() => void cancelAgent()}>停止</button>
-          )}
-        </header>
-        {agentState.agent.plan.length > 0 && (
-          <ol>
-            {agentState.agent.plan.map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}
-          </ol>
-        )}
-        {agentState.agent.activities.length > 0 && (
-          <ul className="chat-agent-card__activity">
-            {agentState.agent.activities.map((activity, index) => <li key={`${index}-${activity.label}`}><strong>{activity.label}</strong><span>{activity.detail}</span></li>)}
-          </ul>
-        )}
-        <p className={`chat-agent-card__summary chat-agent-card__summary--${status}`}>{agentBusy || isAgentRunning ? "正在处理当前工作区…" : agentState.agent.summary}</p>
-        <p className="chat-agent-card__meta">已完成 {agentState.agent.stepsCompleted} 个受限步骤；只会在当前工作区内操作。</p>
-        {patch && (
-          <div className="chat-agent-approval">
-            <strong>等待写入确认 · {patch.relativePath}</strong>
-            <p>说明：{agentState.agent.summary}</p>
-            <div className="chat-agent-diff"><pre>{patch.expectedContent}</pre><pre>{patch.replacement}</pre></div>
-            <button type="button" disabled={agentBusy} onClick={() => void confirmAgentPatch()}>确认写入补丁</button>
-          </div>
-        )}
-        {test && (
-          <div className="chat-agent-approval">
-            <strong>等待测试确认 · {test.label}</strong>
-            <p>测试上限 {test.timeoutSeconds} 秒，只会运行仓库声明的测试。</p>
-            <button type="button" disabled={agentBusy} onClick={() => void confirmAgentTest()}>确认运行测试</button>
-          </div>
-        )}
-        {agentError && <p className="chat-agent-card__error" role="alert">{agentError}</p>}
-      </section>
-    );
-  };
+  const renderApprovalCard = (approval: AssistantToolApproval, key = approval.token) => (
+    <article key={key} className="assistant-tool-approval" aria-label={`${approval.action}确认`}>
+      <header><Sparkles size={14} aria-hidden="true" /><strong>需要确认</strong></header>
+      <p>{approval.action}</p>
+      <code title={approval.detail}>{approval.detail}</code>
+      <footer>
+        <button type="button" onClick={() => void respondToToolApproval(approval, false)}>拒绝</button>
+        <button className="assistant-tool-approval__allow" type="button" onClick={() => void respondToToolApproval(approval, true)}>允许一次</button>
+      </footer>
+    </article>
+  );
 
   const renderComposer = (compact = false) => (
     <form className={`chat-composer${compact ? " chat-composer--quick" : ""}`} onSubmit={submit}>
-      {!compact && agentMode && (
-        <div className="chat-agent-context" role="status">
-          <div className="chat-agent-context__header"><Sparkles size={15} aria-hidden="true" /><strong>任务模式</strong><span>操作步骤会显示在对话中。</span></div>
-          <div className="chat-agent-context__workspace"><span>当前工作区</span><code title={agentWorkspace}>{agentWorkspace || "尚未设置"}</code><button type="button" disabled={!nativeRuntime || isSelectingAgentWorkspace || isAgentRunning || isAgentAwaitingApproval} onClick={() => void selectAgentWorkspace()}><FolderOpen size={14} aria-hidden="true" />{isSelectingAgentWorkspace ? "正在打开…" : agentWorkspace ? "更换文件夹" : "选择文件夹"}</button></div>
-          <p>读取、修改和测试仅限当前工作区。工作区外路径、网络、Shell 和 Git 不可用。</p>
-        </div>
-      )}
       <textarea
         value={draft}
         rows={compact ? 1 : 3}
@@ -855,17 +646,14 @@ export function ChatPanel({
                 ? "正在打开对话…"
                 : compact
                   ? "和阿洛娜说点什么…"
-                  : agentMode
-                    ? "描述任务…"
-                    : "输入消息…"
+                  : "输入消息…"
         }
-        disabled={isChatUnavailable || isStreaming || isAgentRunning || isAgentAwaitingApproval || voiceState === "transcribing"}
+        disabled={isChatUnavailable || isStreaming || voiceState === "transcribing"}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={handleKeyDown}
       />
       {compact ? (
         <>
-          <button className="chat-agent-toggle" type="button" title="在详细聊天中使用 Agent" aria-label="在详细聊天中使用 Agent" disabled={isChatUnavailable || isStreaming || isAgentRunning || isAgentAwaitingApproval} onClick={() => void openDetailedChat()}><Sparkles size={14} aria-hidden="true" /></button>
           {renderPttButton(true)}
           {isStreaming ? (
             <button
@@ -900,18 +688,6 @@ export function ChatPanel({
         </button>
       ) : (
         <div className="chat-actions">
-          <button
-            className={`chat-agent-toggle${agentMode ? " chat-agent-toggle--active" : ""}`}
-            type="button"
-            disabled={isChatUnavailable || isStreaming || isAgentRunning || isAgentAwaitingApproval}
-            onClick={() => {
-              setAgentMode((current) => !current);
-              setAgentError(null);
-            }}
-          >
-            <Sparkles size={15} aria-hidden="true" />
-            <span>{agentMode ? "任务模式" : "任务"}</span>
-          </button>
           {renderPttButton()}
           <button
             className="chat-send"
@@ -939,7 +715,7 @@ export function ChatPanel({
             <button
               className="chat-session-new"
               type="button"
-              disabled={isStreaming || isAgentRunning || isAgentAwaitingApproval}
+              disabled={isStreaming}
               onClick={() => void selectConversation(null)}
             >
               <Plus size={15} aria-hidden="true" />
@@ -956,18 +732,18 @@ export function ChatPanel({
                   <button
                     className={"chat-session" + (conversation.id === activeConversationId ? " chat-session--active" : "")}
                     type="button"
-                    disabled={isStreaming || isAgentRunning || isAgentAwaitingApproval}
+                    disabled={isStreaming}
                     onClick={() => void selectConversation(conversation.id)}
                   >
                     <span>{conversationTitle(conversation)}</span>
-                    <small>{conversationTime(conversation.updatedAt)}</small>
+                    <small>{conversationTime(conversation.startedAt)}</small>
                   </button>
                   <button
                     className="chat-session-delete"
                     type="button"
                     title={`删除“${conversationTitle(conversation)}”`}
                     aria-label={`删除“${conversationTitle(conversation)}”`}
-                    disabled={isStreaming || isAgentRunning || isAgentAwaitingApproval}
+                    disabled={isStreaming}
                     onClick={() => {
                       setDeleteConversationError(null);
                       setConversationToDelete(conversation);
@@ -1000,15 +776,26 @@ export function ChatPanel({
                 <span>停止朗读</span>
               </button>
             )}
+            <button
+              type="button"
+              className="chat-agent-settings"
+              onClick={() => setAgentSettingsOpen(true)}
+            >
+              <Settings2 size={15} aria-hidden="true" />
+              <span>Agent 设置</span>
+            </button>
           </header>
            <div ref={feedRef} className="chat-feed chat-feed--detail" aria-live="polite" aria-label="聊天记录">
              {renderMessages()}
            </div>
-           {renderAgentCard()}
-           {renderComposer()}
-           <p className="chat-hint">本机语音转写 · Enter 发送 · 任务仅在当前工作区内运行</p>
-          {voiceError && <p className="chat-voice-error" role="alert">{voiceError}</p>}
-          {ttsError && <p className="chat-voice-error" role="alert">回复播报失败：{ttsError}</p>}
+           <div className="chat-detail__composer-area">
+             {renderComposer()}
+             <div className="chat-detail__composer-meta">
+               <p className="chat-hint">本机语音转写 · Enter 发送</p>
+               {voiceError && <p className="chat-voice-error" role="alert">{voiceError}</p>}
+               {ttsError && <p className="chat-voice-error" role="alert">回复播报失败：{ttsError}</p>}
+             </div>
+           </div>
           </section>
         </main>
         {conversationToDelete && (
@@ -1057,12 +844,18 @@ export function ChatPanel({
             </section>
           </div>
         )}
+        <AgentSettingsDialog open={agentSettingsOpen} onClose={() => setAgentSettingsOpen(false)} />
       </>
     );
   }
 
   return (
     <>
+      {quickApproval && (
+        <div className="assistant-tool-approval-popover">
+          {renderApprovalCard(quickApproval, `quick-${quickApproval.token}`)}
+        </div>
+      )}
       <div className="quick-actions" aria-label="聊天操作">
         <button className="chat-toggle" type="button" onClick={() => void openDetailedChat()}>
           <MessageCircle size={15} aria-hidden="true" />
@@ -1081,6 +874,7 @@ export function ChatPanel({
       <section className="companion-panel companion-panel--quick" aria-label="阿洛娜快捷输入">
         {renderComposer(true)}
       </section>
+      {approvalError && <p className="assistant-tool-approval-error" role="alert">{approvalError}</p>}
     </>
   );
 }

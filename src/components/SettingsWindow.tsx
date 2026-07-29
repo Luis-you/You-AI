@@ -9,6 +9,7 @@ import {
   Heart,
   Mic2,
   MousePointer2,
+  TerminalSquare,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -34,7 +35,7 @@ import {
   type PerceptionSettings,
 } from "../perception/perceptionSettings";
 
-type SettingsPage = "home" | "models" | "interaction" | "perception" | "voice" | "memory" | "privacy";
+type SettingsPage = "home" | "models" | "agent" | "interaction" | "perception" | "voice" | "memory" | "privacy";
 
 type RelationshipSource = "initial" | "warmth" | "embarrassment" | "delight" | "concern" | "frustration";
 
@@ -54,6 +55,30 @@ type ProactiveSettings = {
   persistenceWarning: string | null;
 };
 
+type AgentPermissionMode = "ask" | "yolo";
+
+type AgentPermissions = {
+  commandMode: AgentPermissionMode;
+  persistenceWarning: string | null;
+};
+
+type WebSearchSettings = {
+  baseUrl: string;
+  persistenceWarning: string | null;
+};
+
+type ActionDirectory = {
+  directory: string | null;
+  persistenceWarning: string | null;
+};
+
+type HermesRuntimeStatus = {
+  phase: "idle" | "installing" | "starting" | "ready" | "error";
+  message: string;
+  installed: boolean;
+  running: boolean;
+};
+
 const defaultRelationshipState: RelationshipState = {
   trust: 0.5,
   familiarity: 0,
@@ -67,6 +92,21 @@ const defaultProactiveSettings: ProactiveSettings = {
   enabled: false,
   quietStartHour: 23,
   quietEndHour: 8,
+  persistenceWarning: null,
+};
+
+const defaultAgentPermissions: AgentPermissions = {
+  commandMode: "ask",
+  persistenceWarning: null,
+};
+
+const defaultWebSearchSettings: WebSearchSettings = {
+  baseUrl: "",
+  persistenceWarning: null,
+};
+
+const defaultActionDirectory: ActionDirectory = {
+  directory: null,
   persistenceWarning: null,
 };
 
@@ -85,6 +125,7 @@ const defaultProviderSettings: ProviderSettings = {
 const navigation = [
   { id: "home", label: "阿洛娜", icon: Sparkles },
   { id: "models", label: "模型与服务", icon: BrainCircuit },
+  { id: "agent", label: "行动与权限", icon: TerminalSquare },
   { id: "interaction", label: "桌面交互", icon: MousePointer2 },
   { id: "perception", label: "屏幕感知", icon: Eye },
   { id: "voice", label: "声音", icon: Volume2 },
@@ -119,6 +160,20 @@ export function SettingsWindow() {
   const [isProactiveLoading, setIsProactiveLoading] = useState(true);
   const [isProactiveSaving, setIsProactiveSaving] = useState(false);
   const [proactiveMessage, setProactiveMessage] = useState<string | null>(null);
+  const [agentPermissions, setAgentPermissions] = useState<AgentPermissions>(defaultAgentPermissions);
+  const [isAgentPermissionsLoading, setIsAgentPermissionsLoading] = useState(true);
+  const [isAgentPermissionsSaving, setIsAgentPermissionsSaving] = useState(false);
+  const [agentPermissionsMessage, setAgentPermissionsMessage] = useState<string | null>(null);
+  const [isYoloConfirming, setIsYoloConfirming] = useState(false);
+  const [webSearch, setWebSearch] = useState<WebSearchSettings>(defaultWebSearchSettings);
+  const [webSearchDraft, setWebSearchDraft] = useState("");
+  const [isWebSearchSaving, setIsWebSearchSaving] = useState(false);
+  const [webSearchMessage, setWebSearchMessage] = useState<string | null>(null);
+  const [actionDirectory, setActionDirectory] = useState<ActionDirectory>(defaultActionDirectory);
+  const [actionDirectoryDraft, setActionDirectoryDraft] = useState("");
+  const [isActionDirectorySaving, setIsActionDirectorySaving] = useState(false);
+  const [actionDirectoryMessage, setActionDirectoryMessage] = useState<string | null>(null);
+  const [hermesRuntime, setHermesRuntime] = useState<HermesRuntimeStatus>({ phase: "idle", message: "正在检查 Hermes Agent 内核…", installed: false, running: false });
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(defaultAudioSettings);
   const [audioInputs, setAudioInputs] = useState<AudioInputDevice[]>([]);
   const [audioMessage, setAudioMessage] = useState("正在读取声音设置…");
@@ -193,7 +248,37 @@ export function SettingsWindow() {
       })
       .catch(() => setProactiveMessage("无法读取主动交流设置，已按关闭状态显示。"))
       .finally(() => setIsProactiveLoading(false));
+    void invoke<AgentPermissions>("get_agent_permissions")
+      .then((settings) => {
+        setAgentPermissions(settings);
+        setAgentPermissionsMessage(settings.persistenceWarning);
+      })
+      .catch(() => setAgentPermissionsMessage("无法读取行动权限设置，已按命令审批显示。"))
+      .finally(() => setIsAgentPermissionsLoading(false));
+    void invoke<WebSearchSettings>("get_web_search_settings")
+      .then((settings) => {
+        setWebSearch(settings);
+        setWebSearchDraft(settings.baseUrl);
+        setWebSearchMessage(settings.persistenceWarning);
+      })
+      .catch(() => setWebSearchMessage("无法读取网页搜索设置。"));
+    void invoke<ActionDirectory>("get_action_directory")
+      .then((directory) => {
+        setActionDirectory(directory);
+        setActionDirectoryDraft(directory.directory ?? "");
+        setActionDirectoryMessage(directory.persistenceWarning);
+      })
+      .catch(() => setActionDirectoryMessage("无法读取默认行动目录。"));
+    void invoke<HermesRuntimeStatus>("get_hermes_runtime_status")
+      .then(setHermesRuntime)
+      .catch(() => setHermesRuntime((current) => ({ ...current, phase: "error", message: "无法读取 Hermes 内核状态。" })));
   }, [nativeRuntime, refreshRelationshipState]);
+
+  useEffect(() => {
+    if (!nativeRuntime) return;
+    const unlisten = listen<HermesRuntimeStatus>("hermes-runtime-status", ({ payload }) => setHermesRuntime(payload));
+    return () => { void unlisten.then((stop) => stop()); };
+  }, [nativeRuntime]);
 
   useEffect(() => {
     if (!nativeRuntime) return;
@@ -343,6 +428,73 @@ export function SettingsWindow() {
     }
   };
 
+  const saveAgentPermissionMode = async (commandMode: AgentPermissionMode) => {
+    if (!nativeRuntime) return;
+
+    setIsAgentPermissionsSaving(true);
+    try {
+      const saved = await invoke<AgentPermissions>("save_agent_permissions", {
+        input: { commandMode },
+      });
+      await invoke("set_hermes_yolo_mode", { input: { enabled: saved.commandMode === "yolo" } });
+      setAgentPermissions(saved);
+      setIsYoloConfirming(false);
+      setAgentPermissionsMessage(
+        saved.commandMode === "yolo"
+          ? "全部允许已开启。不可恢复的系统操作仍会被拦截。"
+          : "命令审批已开启。执行可能改动文件或系统的操作前会询问。",
+      );
+    } catch (error) {
+      setAgentPermissionsMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsAgentPermissionsSaving(false);
+    }
+  };
+
+  const saveWebSearch = async () => {
+    if (!nativeRuntime) return;
+    setIsWebSearchSaving(true);
+    try {
+      const saved = await invoke<WebSearchSettings>("save_web_search_settings", {
+        input: { baseUrl: webSearchDraft },
+      });
+      setWebSearch(saved);
+      setWebSearchDraft(saved.baseUrl);
+      setWebSearchMessage(saved.baseUrl ? "网页搜索已保存。" : "网页搜索已关闭。");
+    } catch (error) {
+      setWebSearchMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsWebSearchSaving(false);
+    }
+  };
+
+  const chooseActionDirectory = async () => {
+    if (!nativeRuntime) return;
+    try {
+      const selected = await invoke<string | null>("select_agent_workspace_folder");
+      if (selected) setActionDirectoryDraft(selected);
+    } catch (error) {
+      setActionDirectoryMessage(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const saveActionDirectory = async () => {
+    if (!nativeRuntime) return;
+    setIsActionDirectorySaving(true);
+    try {
+      const saved = await invoke<ActionDirectory>("save_action_directory", {
+        input: { directory: actionDirectoryDraft },
+      });
+      setActionDirectory(saved);
+      setActionDirectoryDraft(saved.directory ?? "");
+      setActionDirectoryMessage(saved.directory ? "默认行动目录已保存。" : "未设置默认行动目录。");
+    } catch (error) {
+      setActionDirectoryMessage(error instanceof Error ? error.message : String(error));
+    } finally {
+      setIsActionDirectorySaving(false);
+    }
+  };
+
   const routeById = new Map(provider.routes.map((route) => [route.id, route]));
   const routeState = (routeId: "chat" | "memory" | "code" | "vision" | "tts" | "emotion") => {
     const route = routeById.get(routeId);
@@ -457,6 +609,74 @@ export function SettingsWindow() {
             {isProviderLoading
               ? <p className="routing-board__error" aria-live="polite">正在读取模型路由…</p>
               : <ModelRoutingManager settings={provider} onSaved={(saved) => { setProvider(saved); setModelSettingsError(saved.persistenceWarning); }} />}
+          </>
+        )}
+
+        {page === "agent" && (
+          <>
+            <header className="room-heading room-heading--compact">
+              <span className="room-heading__eyebrow">行动与权限</span>
+              <h1>阿洛娜如何行动</h1>
+              <p>聊天中的工具由模型选择；这里决定遇到可能改动环境的操作时怎么处理。</p>
+            </header>
+            <section className="agent-search-settings" aria-label="Hermes Agent 内核">
+              <div><strong>Hermes Agent 内核</strong><p>{hermesRuntime.message}</p></div>
+              <footer>
+                <span>{hermesRuntime.phase === "ready" ? "已连接" : hermesRuntime.phase === "error" ? "需要重试" : "正在准备"}</span>
+                {hermesRuntime.phase !== "ready" && <button className="room-secondary-button" type="button" onClick={() => void invoke("start_hermes_runtime")}>重试启动</button>}
+              </footer>
+            </section>
+            <section className="agent-permission-grid" aria-label="命令审批方式">
+              <button
+                className={`agent-permission-card${agentPermissions.commandMode === "ask" ? " agent-permission-card--selected" : ""}`}
+                type="button"
+                disabled={isAgentPermissionsLoading || isAgentPermissionsSaving}
+                onClick={() => void saveAgentPermissionMode("ask")}
+              >
+                <span className="agent-permission-card__mark" aria-hidden="true"><ShieldCheck size={18} /></span>
+                <strong>命令审批</strong>
+                <p>执行可能修改文件或系统的操作前询问。</p>
+              </button>
+              <button
+                className={`agent-permission-card${agentPermissions.commandMode === "yolo" ? " agent-permission-card--selected" : ""}`}
+                type="button"
+                disabled={isAgentPermissionsLoading || isAgentPermissionsSaving}
+                onClick={() => setIsYoloConfirming(true)}
+              >
+                <span className="agent-permission-card__mark agent-permission-card__mark--warm" aria-hidden="true"><TerminalSquare size={18} /></span>
+                <strong>全部允许</strong>
+                <p>已启用的行动自动执行，不再逐项确认。</p>
+              </button>
+            </section>
+            {isYoloConfirming && (
+              <section className="agent-yolo-confirm" role="alert">
+                <div>
+                  <strong>确认开启全部允许？</strong>
+                  <p>阿洛娜会自动执行已启用的行动。格式化磁盘、裸设备写入、关机和重启等不可恢复操作始终禁止。</p>
+                </div>
+                <div className="agent-yolo-confirm__actions">
+                  <button className="room-secondary-button" type="button" disabled={isAgentPermissionsSaving} onClick={() => setIsYoloConfirming(false)}>取消</button>
+                  <button className="room-danger-button" type="button" disabled={isAgentPermissionsSaving} onClick={() => void saveAgentPermissionMode("yolo")}>{isAgentPermissionsSaving ? "正在保存…" : "确认开启"}</button>
+                </div>
+              </section>
+            )}
+            <section className="agent-permission-note">
+              <ShieldCheck size={18} aria-hidden="true" />
+              <div><strong>始终保留的边界</strong><p>全部允许不会开放未启用的能力，也不能绕过不可恢复操作的硬性禁止规则。</p></div>
+            </section>
+            <section className="agent-search-settings" aria-label="默认行动目录">
+              <div><strong>默认行动目录</strong><p>终端未指定目录时从这里开始；阿洛娜仍可按你的要求使用其他绝对路径，不会被锁在此处。</p></div>
+              <label><span>文件夹</span><div className="agent-search-settings__path"><input value={actionDirectoryDraft} placeholder="未设置" onChange={(event) => setActionDirectoryDraft(event.target.value)} /><button className="room-secondary-button" type="button" onClick={() => void chooseActionDirectory()}>选择文件夹</button></div></label>
+              <footer><span>{actionDirectory.directory ? "已启用" : "使用程序启动目录"}</span><button className="room-secondary-button" type="button" disabled={isActionDirectorySaving} onClick={() => void saveActionDirectory()}>{isActionDirectorySaving ? "正在保存…" : "保存目录"}</button></footer>
+            </section>
+            <section className="agent-search-settings" aria-label="网页搜索">
+              <div><strong>网页搜索</strong><p>用于天气、新闻和资料查询。填写支持 JSON API 的 SearXNG 地址，例如你的自建实例。</p></div>
+              <label><span>SearXNG 地址</span><input value={webSearchDraft} placeholder="https://search.example.com" onChange={(event) => setWebSearchDraft(event.target.value)} /></label>
+              <footer><span>{webSearch.baseUrl ? "已启用" : "未配置"}</span><button className="room-secondary-button" type="button" disabled={isWebSearchSaving} onClick={() => void saveWebSearch()}>{isWebSearchSaving ? "正在保存…" : "保存搜索服务"}</button></footer>
+            </section>
+            <p className="voice-settings-note" aria-live="polite">{agentPermissionsMessage ?? "命令审批已启用。"}</p>
+            {actionDirectoryMessage && <p className="voice-settings-note" aria-live="polite">{actionDirectoryMessage}</p>}
+            {webSearchMessage && <p className="voice-settings-note" aria-live="polite">{webSearchMessage}</p>}
           </>
         )}
 

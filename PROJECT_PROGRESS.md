@@ -4,7 +4,7 @@
 
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
 > 最后更新：2026-07-28。
-> 当前阶段：阶段 0、阶段 1、阶段 2 与阶段 4 已完成；阶段 3、阶段 5 的剩余人工项均保留为待验证；阶段 6 的代码与自动回归已完成，等待桌面人工验收。
+> 当前阶段：阶段 0、阶段 1、阶段 2 与阶段 4 已完成；阶段 3、阶段 5 的剩余人工项均保留为待验证；阶段 6 的代码与自动回归已完成，等待桌面人工验收；P7-003a 权限设置基础已完成。
 > 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；眨眼、温和呼吸、全局鼠标软注意力、口型接口和基础动作/表情已接入。阶段 2 的 PTT、本地 Whisper、音频设备/识别设置、WAV 播报、打断和真实 RMS 口型均已完成并通过用户验收。P3-001 至 P3-006 已完成受控长期记忆闭环，P3-007 的明确偏好自动写入已由用户验证。模型编队提供聊天、记忆、代码、视觉、TTS、情绪评估六条独立 Provider 路由。桌宠主面板只保留脚下快捷输入、麦克风、发送和独立“聊天 / 新建”按钮；助手文字回复与历史记录在详细聊天窗口查看，主窗口可通过 TTS 播报。屏幕感知支持默认关闭、按需与低频辅助：辅助模式每 30 秒仅在本地比较脱敏帧的窗口标识和 64 位感知指纹，首次仅建基线；无明显变化绝不请求模型，视觉请求至少间隔 60 秒且每小时最多 10 次。只有普通应用、target-only 捕获成立、密码遮罩完整且视觉路由可用时，临时 JPEG 单帧才会发送给该路由；原图、指纹和结果不进入聊天、记忆或工具链。
 
 ## AI 开发前必读
@@ -33,11 +33,11 @@
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | Rust 主测试 160 通过、1 个需本机模型的 BGE smoke test 忽略；P6 覆盖工作区越界、真实 Junction、敏感文件、取消、过期补丁恢复副本、测试 allowlist、Agent 提示注入边界和 Windows 路径显示；P7 覆盖 JSON 动作解析与 Agent 活动消息迁移；聊天原生 Agent 改动后的前端生产构建与 Rust `cargo check --bins` 已通过；P4-007 单显示器密码控件 PoC 通过 |
-| 当前阶段 | 阶段 0、1、2、4 已完成；阶段 3、5 的既有人工验收不阻塞；P6 的独立受限工具完成；P7-002 聊天原生 Agent 已完成代码、迁移与构建验证，等待真实 Agent 模型和桌面完整流程验收 |
+| 测试 | Rust 主测试 166 通过、1 个需本机模型的 BGE smoke test 忽略；P6 覆盖工作区越界、真实 Junction、敏感文件、取消、过期补丁恢复副本、测试 allowlist、Agent 提示注入边界和 Windows 路径显示；P7 覆盖 JSON 动作解析、创建文件、权限策略与 Agent 活动消息迁移；P7-003a 的前端生产构建、Rust 完整回归、离线 bin 校验均通过；P4-007 单显示器密码控件 PoC 通过 |
+| 当前阶段 | 阶段 0、1、2、4 已完成；阶段 3、5 的既有人工验收不阻塞；P6 的独立受限工具完成；P7-002 聊天原生 Agent 待真实模型与桌面流程验收；P7-003a 已完成权限设置基础 |
 | 数据库 | SQLCipher + DPAPI 随机 key、迁移框架、`conversations`/`messages` schema v11（新增 `kind` 区分聊天、Agent 活动和 Agent 回答）、`provider_calls` schema v3、schema v9 的 `memory_items`/`memory_versions`/`memory_candidate_audits`/`memory_fts`/`memory_embeddings`/`memory_vec`/`memory_deletion_audits`，及 schema v10 单行 `relationship_state`；关系状态只保存四个 `[0,1]` 数值、更新时间与固定来源枚举，不保存聊天原文或模型输出，也不进入长期记忆；候选接受、全文索引、向量清理和彻底删除均受事务保护；向量是可重建派生数据；Context Pack 仅在内存中存在；`secure_delete` 已启用 |
 | 默认 Live2D | 阿洛娜 4.6；P0-004 参数绑定和 P1-006 对话 Cue 已完成；原始资产有 17 个表情文件，运行时先精选 5 个，完整情绪映射留待阶段 5 |
-| AI Provider | settings schema v8 提供聊天、记忆、Agent 推理、视觉、TTS、情绪评估六条独立 OpenAI 兼容路由，并保存屏幕感知和主动交流开关/安静时段；每条路由独立保存 Base URL、模型、Bearer / `api-key` / 无鉴权方式，Key 按能力隔离在 Windows 凭据管理器。聊天、记忆、视觉、TTS、情绪评估和受限 Agent 工具循环均已接入 |
+| AI Provider 与 Agent | settings schema v9 提供聊天、记忆、Agent 推理、视觉、TTS、情绪评估六条独立 OpenAI 兼容路由，并保存屏幕感知、主动交流及 Agent“命令审批 / 全部允许”策略；每条路由独立保存 Base URL、模型、Bearer / `api-key` / 无鉴权方式，Key 按能力隔离在 Windows 凭据管理器。聊天、记忆、视觉、TTS、情绪评估和受限 Agent 工具循环均已接入；统一工具路由尚未接入 |
 | 本地模型 | Whisper `large-v3-turbo` Q5_0：CUDA 优先、CPU 回退均已实测；BGE-M3 INT8 ONNX 固定 CPU |
 | 会话体验 | UX-001 已按用户最终选择完成：主面板只保留脚下快捷输入、麦克风、发送与独立“聊天 / 新建”；不显示回复气泡，文字回复和最近 50 条会话统一进入详细聊天窗口；两个窗口共享当前会话，支持新建、切换和永久删除 |
 
@@ -165,9 +165,7 @@
 
 ## 正在进行
 
-阶段 7 正在验收。P6 已提供一次一个、显式授权绝对工作区的代码任务；工作区外路径、`..`、符号链接和 Junction 均被拒绝。隔离的 `code-tool-worker.exe` 只接收主程序 stdin 请求，清空环境后执行文件列表、UTF-8 文本读取、文本搜索、只读 Git、结构化补丁和仓库声明测试；不会继承 Provider Key。`.env`、密钥、`.git`、`node_modules` 与 `target` 不会列出或读取。补丁在应用前生成完整替换预览和 5 分钟一次性令牌，写入时重新校验原文，并把原文备份到应用本地数据目录；恢复同样必须预览确认。测试固定为 `cargo test --locked` 或已声明的 `pnpm run test`，不接收任意命令，具有 120 秒上限、128 KiB 输出上限和 Windows Job Object 清理。
-
-P7-001 提供受限工具循环；P7-002 将其改为聊天原生能力：详细聊天的 `Agent` 开关不再拉出任务表单，用户直接发送任务。工作区只在首次设置或主动更换时以一行上下文出现，并在本机记住；设置页不再提供独立“代码代理”入口。计划、工具活动和最终结果会进入同一会话流；活动仅保存安全摘要，最终答复以 `agent_reply` 保存，普通聊天上下文会忽略 `agent_activity`，不把工具输出反向发送给模型。默认 L3 在当前工作区连续读取、结构化补丁和运行仓库声明测试；补丁仍重新比对原文并保存恢复副本，测试仍固定为 allowlist、120 秒上限与 128 KiB 输出限制。严格 JSON 动作协议、工作区边界、敏感文件拒绝、网络/Shell/Git 写入禁用与 12 步上限仍不变。真实 Agent 模型返回格式、自动补丁、自动测试、取消和多窗口同步仍待桌面验收。
+阶段 7 的主路径已切换到 P7-004：采用 Hermes-CN-Core 托管 runtime 和官方 Gateway，不再扩展或验收自制工具循环。旧 P6/P7 受限 Worker 与本机补丁能力保留在工作树中，待 P7-004 的真实模型、工具、审批、取消和恢复验收完成后统一删除或改为 Hermes 适配层；不能再把它们当作桌宠 Agent 的运行时。
 
 P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有模型、屏幕、聊天或长期记忆输入。启用后只有主窗口可见、未鼠标穿透、处于非安静时段、连续运行满 30 分钟，且通过 8 小时回应冷却与当前运行的 24 小时窗口最多两次限制时，才显示固定 `session_check_in` 提示；用户可选择“稍后”或进入详细聊天，任一选择均触发冷却。代码与自动回归通过，桌面人工验收待执行。
 
@@ -181,17 +179,10 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
-| P6-001 | P0 | 单任务工作区与只读工具 | 授权、路径边界、列表、读取、搜索、审计 | 已完成自动回归；等待设置页人工验收 |
-| P6-002 | P0 | 受控补丁与恢复 | 单文件预览、一次性令牌、原文校验、短期备份与恢复 | 已完成自动回归；等待设置页人工验收 |
-| P6-003 | P0 | Tool Worker、取消与只读 Git | 独立二进制、清空环境、超时、取消、Git 状态/概览 | 已完成自动回归和 Worker 端到端只读验证；等待设置页人工验收 |
-| P6-004 | P0 | 代码模型建议边界 | 独立代码路由、单文件明示发送、提示注入边界与补丁预览 | 已完成代码与自动回归；真实 Provider 调用仅由用户在界面勾选后触发 |
-| P6-005 | P0 | 仓库声明测试 | 固定 allowlist、逐次确认、输出/超时限制与 Job Object | 已完成自动回归；等待设置页人工验收 |
-| P6-006 | P0 | 阶段验收 | 桌面端完整工作流、取消长测试与安全边界验证 | 待用户执行 |
-| P7-001 | P0 | 受限任务工具循环 | 工作区边界、计划、读取、搜索、补丁、声明测试与取消 | 已完成代码与自动回归；由 P7-002 一并桌面验收 |
-| P7-002 | P0 | 聊天原生 Agent | 轻量 Agent 开关、会话级工作区、活动消息、最终答复持久化、移除独立代码页 | 代码、前端生产构建、Rust 编译和数据库迁移通过；待真实 Agent 模型与桌面流程验收 |
-| P7-003 | P1 | 通用 Agent 协议 | OpenAI 兼容原生 tool calling 与 ACP 外部 Agent 适配；后续屏幕、浏览器、文件工具独立授权 | 未开始；不嵌入 Codex/Hermes/OpenCode CLI，且不得复用代码工作区权限 |
+| P6-001 至 P7-003b | — | 旧自制 Agent 路径 | Worker、JSON/tool-calling 循环、独立代码页 | 已废弃，保留代码仅待 P7-004 真实验收后按确认删除 |
+| P7-004 | P0 | Hermes Agent Desktop 主链路 | 托管 runtime、Gateway、会话历史、工具/审批/Skills/MCP 与恢复 | 已验证有效 Agent 推理路由的真实聊天；凭据仅在 Hermes 子进程环境传递，当前会话关闭后可删除历史。待完成工具、审批、YOLO、取消与重连验收 |
 
-推荐下一步：桌面验收 P7-002（首次设置工作区、聊天内 Agent、真实模型、自动补丁、自动测试、取消、活动记录重开后可见和新对话），同时覆盖 P6-006；通过后开始 P7-003 的原生 tool calling/ACP 协议设计与实现。
+推荐下一步：执行 P7-004 的工具、审批、YOLO、取消与重连验收；通过后确认删除旧自制 Agent 文件和命令注册。
 
 ### 阶段 4 任务清单（屏幕理解）
 
@@ -279,7 +270,7 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 | 4 屏幕理解 | 已完成 | P4-001 至 P4-007 已完成；双屏、负坐标、混合 DPI 与更多第三方密码控件待设备到位后复测 |
 | 5 情绪与主动性 | 代码完成，人工验收中 | P5-001 至 P5-007 代码与自动回归已完成；P5-007 桌面人工验收待执行 |
 | 6 受限工具基础 | 代码完成，人工验收中 | P6-001 至 P6-005 的受限工作区、补丁、Worker、模型建议和测试执行已接入；由 P7-002 一并做聊天流程验收 |
-| 7 聊天内 Agent | 代码完成，人工验收中 | P7-002 已把受限 Agent 改为聊天原生交互并持久化活动摘要；真实模型、补丁/测试、取消和多窗口流程待验收；P7-003 尚未开始 |
+| 7 聊天内 Agent | P7-003b 开发前 | P7-002 受限聊天 Agent 待验收；P7-003a 已完成权限设置基础，下一步替换任务开关与工作区强制边界，接入统一工具路由 |
 | 8 巩固与发布 | 未开始 | 依赖前述阶段完成 |
 
 ## 已冻结约束
@@ -1003,3 +994,30 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 ```
 
 不要粘贴大段日志或代码 diff。只记录下一位 AI 能据此继续工作的事实。
+
+### P7-003b 聊天原生行动工具交接
+
+```text
+任务 ID：P7-003b
+状态：代码与自动回归通过；桌面及真实 Provider 流程待人工验收
+日期：2026-07-28
+目标：按 Hermes 桌面版的会话模型，让普通聊天自行选择行动，不再依赖“任务模式”或把默认目录当作能力边界。
+已实现：OpenAI 兼容原生 tool_calls，且当 Provider 拒绝 tools 字段时自动降级为严格 JSON 动作协议；首批工具为目录浏览、目录树文本搜索、UTF-8 文本读取/写入、PowerShell 终端和 SearXNG 网页搜索。终端支持可选绝对工作目录、可在设置中选择的默认行动目录、60 秒硬超时、96 KiB 输出上限和 Windows Job Object 进程树清理；默认目录仅是未指定 cwd 的起点，不限制其他绝对路径。Ask 模式的写入与终端会在聊天内发出“允许一次 / 拒绝”卡片，等待同一轮会话恢复；YOLO 自动批准常规行动；格式化磁盘、裸设备、关机和重启仍在本地硬拦截。网页搜索独立配置 SearXNG URL，不复用或伪装为 LLM 路由；查询为只读，不需要每次确认。
+变更文件：src-tauri/src/assistant_tools.rs、src-tauri/src/agent_policy.rs、src-tauri/src/lib.rs、src-tauri/src/settings.rs、src/components/ChatPanel.tsx、src/components/SettingsWindow.tsx、src/App.css。
+验证：cargo check --offline --manifest-path src-tauri/Cargo.toml --lib 通过；cargo test --offline --manifest-path src-tauri/Cargo.toml --lib --no-fail-fast 通过（167 passed，1 ignored）；pnpm build 与 git diff --check 通过。SQLCipher hmac 日志来自既有错误 key 负向测试。
+待验收：设置中保存一台可用 SearXNG 地址；Ask 下要求创建临时文本和执行 `Get-Date`，确认卡应在聊天中出现、批准后同一轮继续；YOLO 下普通写入应直接完成；要求 `format C:` 必须被拒绝；要求“今天北京天气”应自动搜索并引用结果；不支持 native tools 的聊天路由应走 JSON 兼容协议。
+下一任务：增加可预览的文本补丁/删除工具与工具审计；再做上述真实 Provider 验收。
+```
+
+### P7-004 Hermes Agent Desktop 主链路迁移
+
+```text
+任务 ID：P7-004
+状态：进行中；托管 runtime、Gateway 与 Hermes 会话历史已接通，真实模型调用被 Agent 推理路由的无效凭据阻断。
+日期：2026-07-29
+目标：以 Hermes-CN-Core 的托管 runtime 和 Gateway 取代聊天页面自制工具循环，让普通对话使用 Hermes 的 Session、工具、审批、Skills/MCP 和浏览器能力，而不是额外的任务模式。
+已实现：新增 hermes_runtime，首次启动下载官方 Windows x64 runtime、校验 SHA-256、解压到 AppData 独立目录、启动 dashboard、等待 /api/status 并生成 Gateway URL；设置页显示 runtime 状态且可重试。GitHub Release 的 Invoke-WebRequest 正文在本机卡住，已改用 Windows WebClient；已下载包校验、解压和 dashboard 启动均成功。聊天主发送路径使用 Gateway WebSocket 的 session.create、prompt.submit、session.interrupt、message.delta/message.complete、tool.* 和 approval.request/approval.respond。Gateway 在内核重启或短暂断线后会以退避策略重连，并重新绑定已跟踪会话，保留在途回复等待终止事件。详细聊天历史已改为 Hermes 的 session.list、session.resume、session.history 与 session.delete，不再读取本项目 SQLite conversation。短回答只在 message.complete 返回全文时也能显示；终止事件携带 status=error 时会显示为错误而非空白回复。模型编队的 Agent 推理路由会同步为 Hermes custom OpenAI-compatible model/base_url，密钥仅通过子进程环境传递；更改路由会重启内核。命令审批/全部允许会重启 Hermes 并传入进程启动时生效的 HERMES_YOLO_MODE。
+变更文件：src-tauri/Cargo.toml、src-tauri/Cargo.lock、src-tauri/src/hermes_runtime.rs、src-tauri/src/lib.rs、src/hermes/gateway.ts、src/components/ChatPanel.tsx、src/components/SettingsWindow.tsx、src/App.css、PROJECT_PROGRESS.md。
+已验证：pnpm build、cargo build --offline --manifest-path src-tauri/Cargo.toml、git diff --check 通过；官方 136,117,977-byte runtime 包的 SHA-256 为 f82a91ecf9c362391728a3174edcb1280974c9530fd6b1f54a958c03a59c5545；Dashboard /api/status、Gateway gateway.ready、session.create、session.list、session.resume 和 session.history 均已实测成功。
+待完成：在“模型编队 → Agent 推理”保存可用 API Key 后重测普通聊天、工具流、危险审批、YOLO、取消和重连。当前实际 prompt 已到 MiMo 服务，但返回 HTTP 401 Invalid API Key，不能把普通 Agent 回复验收为通过。真实模型通过后，删除旧 chat_agent/code_agent/assistant_tools 主路径及不再可达的旧代码前需用户确认文件删除范围。
+```

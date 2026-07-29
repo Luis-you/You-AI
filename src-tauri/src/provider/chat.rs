@@ -7,6 +7,7 @@ use futures_util::{
 };
 use reqwest::{header::RETRY_AFTER, StatusCode, Url};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     fmt,
     sync::{
@@ -95,12 +96,17 @@ pub(crate) enum ChatRole {
     System,
     User,
     Assistant,
+    Tool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ChatMessage {
     pub(crate) role: ChatRole,
     pub(crate) content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tool_calls: Vec<ChatToolCall>,
 }
 
 impl ChatMessage {
@@ -108,8 +114,56 @@ impl ChatMessage {
         Self {
             role,
             content: content.into(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
         }
     }
+
+    pub(crate) fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: ChatRole::Tool,
+            content: content.into(),
+            tool_call_id: Some(tool_call_id.into()),
+            tool_calls: Vec::new(),
+        }
+    }
+
+    pub(crate) fn assistant_tool_calls(tool_calls: Vec<ChatToolCall>) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content: String::new(),
+            tool_call_id: None,
+            tool_calls,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ChatToolCall {
+    pub(crate) id: String,
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
+    pub(crate) function: ChatToolFunctionCall,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct ChatToolFunctionCall {
+    pub(crate) name: String,
+    pub(crate) arguments: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ChatToolDefinition {
+    #[serde(rename = "type")]
+    pub(crate) kind: &'static str,
+    pub(crate) function: ChatToolFunctionDefinition,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ChatToolFunctionDefinition {
+    pub(crate) name: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) parameters: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +172,7 @@ pub(crate) struct ChatRequest {
     pub(crate) messages: Vec<ChatMessage>,
     pub(crate) max_tokens: u32,
     pub(crate) temperature: Option<f32>,
+    pub(crate) tools: Vec<ChatToolDefinition>,
 }
 
 impl ChatRequest {
@@ -131,7 +186,13 @@ impl ChatRequest {
             messages,
             max_tokens,
             temperature: None,
+            tools: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_tools(mut self, tools: Vec<ChatToolDefinition>) -> Self {
+        self.tools = tools;
+        self
     }
 }
 
@@ -153,6 +214,7 @@ pub(crate) struct ChatResult {
     pub(crate) finish_reason: Option<String>,
     pub(crate) attempts: u32,
     pub(crate) latency: Duration,
+    pub(crate) tool_calls: Vec<ChatToolCall>,
 }
 
 #[derive(Debug, Clone)]
@@ -453,6 +515,7 @@ impl OpenAiChatAdapter {
             finish_reason: success.finish_reason,
             attempts,
             latency,
+            tool_calls: success.tool_calls,
         })
     }
 
@@ -475,6 +538,7 @@ impl OpenAiChatAdapter {
             max_tokens: request.max_tokens,
             temperature: request.temperature,
             stream: true,
+            tools: &request.tools,
         };
         let request = self.client.post(self.endpoint.clone()).json(&payload);
         let request = match self.auth_mode {
@@ -551,6 +615,12 @@ struct MimoChatRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
     stream: bool,
+    #[serde(skip_serializing_if = "no_tools")]
+    tools: &'a [ChatToolDefinition],
+}
+
+fn no_tools(tools: &&[ChatToolDefinition]) -> bool {
+    tools.is_empty()
 }
 
 #[derive(Debug)]
@@ -558,6 +628,7 @@ struct AttemptSuccess {
     content: String,
     usage: ChatUsage,
     finish_reason: Option<String>,
+    tool_calls: Vec<ChatToolCall>,
 }
 
 struct AttemptFailure {
@@ -687,7 +758,7 @@ where
             !state.content.is_empty(),
         ));
     }
-    if state.content.is_empty() {
+    if state.content.is_empty() && state.tool_calls.is_empty() {
         return Err(AttemptFailure::new(
             ChatError::new(
                 FailureCategory::NoContent,
@@ -697,10 +768,21 @@ where
             false,
         ));
     }
+    if state
+        .tool_calls
+        .iter()
+        .any(|call| call.id.is_empty() || call.function.name.is_empty())
+    {
+        return Err(AttemptFailure::new(
+            protocol_error("Provider 返回了不完整的 tool_call。"),
+            !state.content.is_empty(),
+        ));
+    }
     Ok(AttemptSuccess {
         content: state.content,
         usage: state.usage,
         finish_reason: state.finish_reason,
+        tool_calls: state.tool_calls,
     })
 }
 
@@ -710,6 +792,7 @@ struct StreamState {
     usage: ChatUsage,
     finish_reason: Option<String>,
     done: bool,
+    tool_calls: Vec<ChatToolCall>,
 }
 
 fn apply_event<F>(
@@ -746,6 +829,7 @@ where
                 })?;
                 state.content.push_str(&content);
             }
+            apply_tool_call_deltas(&mut state.tool_calls, chunk.tool_calls);
             Ok(false)
         }
     }
@@ -760,6 +844,7 @@ struct ParsedChunk {
     content: Option<String>,
     usage: Option<ChatUsage>,
     finish_reason: Option<String>,
+    tool_calls: Vec<MimoToolCallDelta>,
 }
 
 #[derive(Deserialize)]
@@ -779,6 +864,23 @@ struct MimoChoice {
 #[derive(Default, Deserialize)]
 struct MimoDelta {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<MimoToolCallDelta>,
+}
+
+#[derive(Deserialize)]
+struct MimoToolCallDelta {
+    index: usize,
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    function: Option<MimoToolFunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct MimoToolFunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -794,16 +896,53 @@ fn parse_stream_event(event: &str) -> Result<ParsedStreamEvent, ChatError> {
     let chunk = serde_json::from_str::<MimoStreamChunk>(event)
         .map_err(|error| protocol_error(format!("Provider SSE JSON 无法解析：{error}")))?;
     let choice = chunk.choices.into_iter().next();
+    let (content, finish_reason, tool_calls) = match choice {
+        Some(choice) => (
+            choice.delta.content,
+            choice.finish_reason,
+            choice.delta.tool_calls,
+        ),
+        None => (None, None, Vec::new()),
+    };
     Ok(ParsedStreamEvent::Chunk(ParsedChunk {
-        content: choice
-            .as_ref()
-            .and_then(|choice| choice.delta.content.clone()),
-        finish_reason: choice.and_then(|choice| choice.finish_reason),
+        content,
+        finish_reason,
+        tool_calls,
         usage: chunk.usage.map(|usage| ChatUsage {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
         }),
     }))
+}
+
+fn apply_tool_call_deltas(tool_calls: &mut Vec<ChatToolCall>, deltas: Vec<MimoToolCallDelta>) {
+    for delta in deltas {
+        while tool_calls.len() <= delta.index {
+            tool_calls.push(ChatToolCall {
+                id: String::new(),
+                kind: "function".to_string(),
+                function: ChatToolFunctionCall {
+                    name: String::new(),
+                    arguments: String::new(),
+                },
+            });
+        }
+        let call = &mut tool_calls[delta.index];
+        if let Some(id) = delta.id {
+            call.id.push_str(&id);
+        }
+        if let Some(kind) = delta.kind {
+            call.kind = kind;
+        }
+        if let Some(function) = delta.function {
+            if let Some(name) = function.name {
+                call.function.name.push_str(&name);
+            }
+            if let Some(arguments) = function.arguments {
+                call.function.arguments.push_str(&arguments);
+            }
+        }
+    }
 }
 
 async fn read_error_body(

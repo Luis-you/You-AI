@@ -1,0 +1,396 @@
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, Manager};
+
+const RUNTIME_URL: &str = "https://github.com/Eynzof/Hermes-CN-Core/releases/download/runtime-v0.19.0-cn.5/hermes-agent-cn-runtime-win32-x64.zip";
+const RUNTIME_SHA256: &str = "f82a91ecf9c362391728a3174edcb1280974c9530fd6b1f54a958c03a59c5545";
+const DASHBOARD_PORT: u16 = 9120;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HermesRuntimeStatus {
+    pub phase: String,
+    pub message: String,
+    pub installed: bool,
+    pub running: bool,
+    pub gateway_url: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HermesGatewayConfig {
+    pub ready: bool,
+    pub gateway_url: Option<String>,
+    pub default_cwd: String,
+    pub message: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct HermesModelConfig {
+    pub base_url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+}
+
+struct RuntimeInner {
+    phase: String,
+    message: String,
+    runtime_dir: Option<PathBuf>,
+    child: Option<Child>,
+    token: Option<String>,
+    yolo_mode: bool,
+    model: Option<HermesModelConfig>,
+}
+
+pub(crate) struct HermesRuntime(Mutex<RuntimeInner>);
+
+impl Default for HermesRuntime {
+    fn default() -> Self {
+        Self(Mutex::new(RuntimeInner {
+            phase: "idle".into(),
+            message: "Hermes 内核尚未启动".into(),
+            runtime_dir: None,
+            child: None,
+            token: None,
+            yolo_mode: false,
+            model: None,
+        }))
+    }
+}
+
+impl HermesRuntime {
+    fn runtime_root(app: &AppHandle) -> Result<PathBuf, String> {
+        app.path()
+            .app_data_dir()
+            .map(|dir| dir.join("hermes-runtime"))
+            .map_err(|error| format!("无法确定 Hermes 运行时目录：{error}"))
+    }
+
+    fn gateway_url(token: Option<&str>) -> String {
+        let base = format!("ws://127.0.0.1:{DASHBOARD_PORT}/api/ws");
+        match token.filter(|token| !token.is_empty()) {
+            Some(token) => format!("{base}?token={token}"),
+            None => base,
+        }
+    }
+
+    pub(crate) fn status(&self) -> HermesRuntimeStatus {
+        let inner = self.0.lock().expect("Hermes runtime lock");
+        let running = inner.child.as_ref().is_some_and(|child| child.id() > 0);
+        HermesRuntimeStatus {
+            phase: inner.phase.clone(),
+            message: inner.message.clone(),
+            installed: inner.runtime_dir.is_some(),
+            running,
+            gateway_url: running.then(|| Self::gateway_url(inner.token.as_deref())),
+        }
+    }
+
+    fn emit_status(app: &AppHandle, phase: &str, message: impl Into<String>) {
+        let message = message.into();
+        let status = {
+            let state = app.state::<HermesRuntime>();
+            let mut inner = state.0.lock().expect("Hermes runtime lock");
+            inner.phase = phase.to_string();
+            inner.message = message.clone();
+            HermesRuntimeStatus {
+                phase: inner.phase.clone(),
+                message: inner.message.clone(),
+                installed: inner.runtime_dir.is_some(),
+                running: inner.child.as_ref().is_some_and(|child| child.id() > 0),
+                gateway_url: inner.child.as_ref().map(|_| Self::gateway_url(inner.token.as_deref())),
+            }
+        };
+        if let Ok(root) = Self::runtime_root(app) {
+            let _ = fs::create_dir_all(&root);
+            if let Ok(serialized) = serde_json::to_vec_pretty(&status) {
+                let _ = fs::write(root.join("status.json"), serialized);
+            }
+        }
+        let _ = app.emit("hermes-runtime-status", status);
+    }
+
+    fn find_executable(root: &Path) -> Option<PathBuf> {
+        let entries = fs::read_dir(root).ok()?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(found) = Self::find_executable(&path) {
+                    return Some(found);
+                }
+            } else if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("hermes-agent-cn-runtime") && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))) {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    fn extract_archive(archive: &Path, destination: &Path) -> Result<(), String> {
+        let escaped_archive = archive.to_string_lossy().replace('\'', "''");
+        let escaped_destination = destination.to_string_lossy().replace('\'', "''");
+        let status = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("Expand-Archive -LiteralPath '{escaped_archive}' -DestinationPath '{escaped_destination}' -Force"),
+            ])
+            .status()
+            .map_err(|error| format!("无法解压 Hermes 运行时：{error}"))?;
+        if status.success() { Ok(()) } else { Err("Hermes 运行时解压失败。".into()) }
+    }
+
+    fn sha256_file(path: &Path) -> Result<String, String> {
+        let mut file = fs::File::open(path).map_err(|error| error.to_string())?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        loop {
+            let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
+            if read == 0 { break; }
+            digest.update(&buffer[..read]);
+        }
+        Ok(format!("{:x}", digest.finalize()))
+    }
+
+    fn download_archive(archive: &Path) -> Result<(), String> {
+        if archive.exists() && Self::sha256_file(archive).ok().as_deref() == Some(RUNTIME_SHA256) {
+            return Ok(());
+        }
+        let partial = archive.with_extension("zip.download");
+        if partial.exists() && Self::sha256_file(&partial).ok().as_deref() == Some(RUNTIME_SHA256) {
+            fs::rename(&partial, archive).map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+        let escaped_url = RUNTIME_URL.replace('\'', "''");
+        let escaped_partial = partial.to_string_lossy().replace('\'', "''");
+        // Invoke-WebRequest can establish the redirect but stall forever while receiving
+        // a GitHub release body on some Windows network stacks. WebClient uses the same
+        // Windows proxy settings but a different transfer implementation.
+        let status = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "$client = [System.Net.WebClient]::new(); try {{ $client.DownloadFile('{escaped_url}', '{escaped_partial}') }} finally {{ $client.Dispose() }}"
+                ),
+            ])
+            .status()
+            .map_err(|error| format!("无法启动 Windows 下载器：{error}"))?;
+        if !status.success() {
+            return Err("Windows 下载器未能获取 Hermes 运行时。".into());
+        }
+        let actual_sha256 = Self::sha256_file(&partial)?;
+        if actual_sha256 != RUNTIME_SHA256 {
+            return Err("Hermes 运行时完整性校验失败，已拒绝安装。".into());
+        }
+        fs::rename(partial, archive).map_err(|error| error.to_string())
+    }
+
+    fn fetch_token() -> Option<String> {
+        let body = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build().ok()?
+            .get(format!("http://127.0.0.1:{DASHBOARD_PORT}/"))
+            .send().ok()?
+            .text().ok()?;
+        let marker = "__HERMES_SESSION_TOKEN__";
+        let start = body.find(marker)?;
+        let value = &body[start + marker.len()..];
+        let quote = value.find(['\'', '\"'])?;
+        let rest = &value[quote + 1..];
+        let end = rest.find(['\'', '\"'])?;
+        Some(rest[..end].to_string())
+    }
+
+    fn wait_for_dashboard() -> Option<String> {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < deadline {
+            let healthy = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .ok()
+                .and_then(|client| client.get(format!("http://127.0.0.1:{DASHBOARD_PORT}/api/status")).send().ok())
+                .is_some_and(|response| response.status().is_success());
+            if healthy { return Some(Self::fetch_token().unwrap_or_default()); }
+            thread::sleep(Duration::from_millis(500));
+        }
+        None
+    }
+
+    fn write_runtime_config(path: &Path, model: &HermesModelConfig) -> Result<(), String> {
+        let existing = fs::read_to_string(path).unwrap_or_default();
+        let mut preserved = String::new();
+        let mut skipping_managed_block = false;
+        for line in existing.lines() {
+            let top_level = !line.starts_with([' ', '\t']) && line.ends_with(':');
+            if top_level {
+                let key = line.trim_end_matches(':').trim();
+                skipping_managed_block = matches!(key, "model" | "providers");
+            }
+            if !skipping_managed_block {
+                preserved.push_str(line);
+                preserved.push('\n');
+            }
+        }
+        let managed = format!(
+            "model:\n  provider: \"custom:you-ai-agent\"\n  default: {:?}\nproviders:\n  you-ai-agent:\n    name: \"You AI Agent\"\n    base_url: {:?}\n    default_model: {:?}\n    key_env: \"YOU_AI_HERMES_API_KEY\"\n",
+            model.model, model.base_url, model.model,
+        );
+        fs::write(path, format!("{managed}\n{preserved}")).map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn start_background(app: AppHandle) {
+        thread::spawn(move || {
+            let state = app.state::<HermesRuntime>();
+            if state.status().running { return; }
+            Self::emit_status(&app, "installing", "正在准备 Hermes Agent 内核…");
+            let root = match Self::runtime_root(&app) {
+                Ok(root) => root,
+                Err(error) => { Self::emit_status(&app, "error", error); return; }
+            };
+            let payload = root.join("payload");
+            let executable = Self::find_executable(&payload);
+            let executable = match executable {
+                Some(executable) => executable,
+                None => {
+                    if let Err(error) = fs::create_dir_all(&root) { Self::emit_status(&app, "error", format!("无法创建 Hermes 运行时目录：{error}")); return; }
+                    let archive = root.join("runtime.zip");
+                    Self::emit_status(&app, "installing", "正在下载 Hermes Agent 内核…");
+                    if let Err(error) = Self::download_archive(&archive) { Self::emit_status(&app, "error", format!("Hermes 运行时下载失败：{error}")); return; }
+                    let staging = root.join("payload-staging");
+                    let _ = fs::remove_dir_all(&staging);
+                    if let Err(error) = fs::create_dir_all(&staging).and_then(|_| Self::extract_archive(&archive, &staging).map_err(std::io::Error::other)) { Self::emit_status(&app, "error", error.to_string()); return; }
+                    let _ = fs::remove_dir_all(&payload);
+                    if let Err(error) = fs::rename(&staging, &payload) { Self::emit_status(&app, "error", format!("无法安装 Hermes 运行时：{error}")); return; }
+                    match Self::find_executable(&payload) { Some(executable) => executable, None => { Self::emit_status(&app, "error", "下载的 Hermes 运行时中没有可执行文件。"); return; } }
+                }
+            };
+            let home = root.join("home");
+            if let Err(error) = fs::create_dir_all(&home) { Self::emit_status(&app, "error", format!("无法创建 Hermes 工作目录：{error}")); return; }
+            let model = state.0.lock().expect("Hermes runtime lock").model.clone();
+            if let Some(model) = &model {
+                if let Err(error) = Self::write_runtime_config(&home.join("config.yaml"), model) {
+                    Self::emit_status(&app, "error", format!("无法写入 Hermes 模型配置：{error}"));
+                    return;
+                }
+            }
+            Self::emit_status(&app, "starting", "正在启动 Hermes Agent 内核…");
+            let yolo_mode = state.0.lock().expect("Hermes runtime lock").yolo_mode;
+            let mut command = Command::new(&executable);
+            command.args(["dashboard", "--host", "127.0.0.1", "--port", &DASHBOARD_PORT.to_string()])
+                .env("HERMES_HOME", &home)
+                .env("HERMES_YOLO_MODE", if yolo_mode { "1" } else { "0" })
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            if let Some(model) = &model {
+                // Hermes resolves custom endpoints from the provider entry. Keep the
+                // credential in this child process only instead of persisting it to YAML.
+                command.env("OPENAI_BASE_URL", &model.base_url);
+                if let Some(api_key) = &model.api_key {
+                    command.env("YOU_AI_HERMES_API_KEY", api_key);
+                }
+            }
+            let child = match command.spawn() { Ok(child) => child, Err(error) => { Self::emit_status(&app, "error", format!("无法启动 Hermes 内核：{error}")); return; } };
+            { let mut inner = state.0.lock().expect("Hermes runtime lock"); inner.runtime_dir = Some(payload); inner.child = Some(child); }
+            match Self::wait_for_dashboard() {
+                Some(token) => { let mut inner = state.0.lock().expect("Hermes runtime lock"); inner.token = (!token.is_empty()).then_some(token); drop(inner); Self::emit_status(&app, "ready", "Hermes Agent 内核已就绪"); }
+                None => Self::emit_status(&app, "error", "Hermes 内核启动超时。请在设置中重试。"),
+            }
+        });
+    }
+
+    pub(crate) fn gateway_config(&self) -> HermesGatewayConfig {
+        let status = self.status();
+        HermesGatewayConfig { ready: status.phase == "ready", gateway_url: status.gateway_url, default_cwd: std::env::current_dir().ok().map(|path| path.to_string_lossy().to_string()).unwrap_or_default(), message: status.message }
+    }
+
+    pub(crate) fn dashboard_request(
+        &self,
+        path: &str,
+        method: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        if !path.starts_with("/api/") || path.contains('?') || path.contains('#') {
+            return Err("Hermes 控制请求地址无效。".into());
+        }
+        let method = match method {
+            "GET" => reqwest::Method::GET,
+            "POST" => reqwest::Method::POST,
+            "PUT" => reqwest::Method::PUT,
+            "DELETE" => reqwest::Method::DELETE,
+            _ => return Err("Hermes 控制请求方法无效。".into()),
+        };
+        let token = {
+            let inner = self.0.lock().expect("Hermes runtime lock");
+            if inner.phase != "ready" || inner.child.is_none() {
+                return Err(inner.message.clone());
+            }
+            inner
+                .token
+                .clone()
+                .ok_or_else(|| "Hermes 控制连接未就绪，请稍后重试。".to_string())?
+        };
+        let url = format!("http://127.0.0.1:{DASHBOARD_PORT}{path}");
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|error| format!("无法建立 Hermes 控制连接：{error}"))?;
+        let mut request = client.request(method, url).bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request
+            .send()
+            .map_err(|error| format!("Hermes 控制请求未完成：{error}"))?;
+        let status = response.status();
+        let content = response
+            .text()
+            .map_err(|error| format!("无法读取 Hermes 控制响应：{error}"))?;
+        if !status.is_success() {
+            let detail = serde_json::from_str::<serde_json::Value>(&content)
+                .ok()
+                .and_then(|value| value.get("detail").and_then(serde_json::Value::as_str).map(str::to_owned));
+            return Err(detail.unwrap_or_else(|| format!("Hermes 请求失败（{status}）。")));
+        }
+        serde_json::from_str(&content).map_err(|_| "Hermes 返回了无法识别的数据。".into())
+    }
+
+    pub(crate) fn set_yolo_mode(&self, app: AppHandle, enabled: bool) {
+        {
+            let mut inner = self.0.lock().expect("Hermes runtime lock");
+            if inner.yolo_mode == enabled { return; }
+            inner.yolo_mode = enabled;
+            if let Some(mut child) = inner.child.take() {
+                let _ = child.kill();
+            }
+            inner.token = None;
+        }
+        Self::emit_status(&app, "starting", "正在应用 Hermes Agent 权限设置…");
+        Self::start_background(app);
+    }
+
+    pub(crate) fn restart(&self, app: AppHandle) {
+        {
+            let mut inner = self.0.lock().expect("Hermes runtime lock");
+            if let Some(mut child) = inner.child.take() {
+                let _ = child.kill();
+            }
+            inner.token = None;
+        }
+        Self::emit_status(&app, "starting", "正在应用 Hermes Agent 模型设置…");
+        Self::start_background(app);
+    }
+
+    pub(crate) fn set_model_config(&self, config: Option<HermesModelConfig>) {
+        self.0.lock().expect("Hermes runtime lock").model = config;
+    }
+}

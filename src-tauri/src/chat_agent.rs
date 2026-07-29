@@ -149,6 +149,11 @@ pub enum ModelAction {
         replacement: String,
         explanation: String,
     },
+    CreateFile {
+        path: String,
+        content: String,
+        explanation: String,
+    },
     RunTest {
         test_id: String,
         explanation: String,
@@ -170,6 +175,7 @@ const AGENT_SYSTEM_PROMPT_PREFIX: &str = r#"你是阿洛娜聊天中的受限任
 - {"action":"git_status"}
 - {"action":"git_diff"}
 - {"action":"propose_patch","path":"相对路径","replacement":"完整替换后的文件内容","explanation":"为什么修改"}
+- {"action":"create_file","path":"相对路径","content":"新文件完整内容","explanation":"为什么创建"}
 - {"action":"run_test","test_id":"仓库声明的测试 ID","explanation":"为什么运行"}
 - {"action":"finish","summary":"完成情况、修改和验证结果"}
 "#;
@@ -263,6 +269,17 @@ mod tests {
             parse_action("我会先检查工作区。\n{\"action\":\"list_files\",\"path\":null}\n请继续。")
                 .expect("parse wrapped action");
         assert!(matches!(action, ModelAction::ListFiles { path: None }));
+    }
+
+    #[test]
+    fn parses_a_create_file_action() {
+        let action = parse_action(
+            r#"{"action":"create_file","path":"notes.txt","content":"hello","explanation":"新建说明"}"#,
+        )
+        .expect("parse create file");
+        assert!(
+            matches!(action, ModelAction::CreateFile { path, content, .. } if path == "notes.txt" && content == "hello")
+        );
     }
 
     #[test]
