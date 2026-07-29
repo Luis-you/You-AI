@@ -138,6 +138,16 @@ struct PerceptionAssistData {
 #[derive(Default)]
 struct ConversationSelectionState(Mutex<ConversationSelection>);
 
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HermesConversationSnapshot {
+    conversation_id: Option<String>,
+    is_streaming: bool,
+}
+
+#[derive(Default)]
+struct HermesConversationSelection(Mutex<HermesConversationSnapshot>);
+
 #[derive(Clone, Default)]
 enum ConversationSelection {
     #[default]
@@ -3241,6 +3251,40 @@ async fn open_chat_window(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn get_active_hermes_conversation(
+    state: State<'_, HermesConversationSelection>,
+) -> HermesConversationSnapshot {
+    state
+        .0
+        .lock()
+        .expect("Hermes conversation selection lock")
+        .clone()
+}
+
+#[tauri::command]
+fn select_active_hermes_conversation(
+    app: tauri::AppHandle,
+    state: State<'_, HermesConversationSelection>,
+    conversation_id: String,
+    is_streaming: bool,
+) -> Result<(), String> {
+    let conversation_id = conversation_id.trim();
+    if conversation_id.is_empty() {
+        return Err("Hermes 会话标识不能为空。".to_string());
+    }
+    let snapshot = HermesConversationSnapshot {
+        conversation_id: Some(conversation_id.to_string()),
+        is_streaming,
+    };
+    *state
+        .0
+        .lock()
+        .expect("Hermes conversation selection lock") = snapshot.clone();
+    let _ = app.emit("hermes-conversation-selected", snapshot);
+    Ok(())
+}
+
+#[tauri::command]
 fn select_agent_workspace_folder() -> Result<Option<String>, String> {
     std::thread::spawn(|| unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
@@ -4345,6 +4389,7 @@ pub fn run() {
                 .map(Arc::new),
         ))
         .manage(ConversationSelectionState::default())
+        .manage(HermesConversationSelection::default())
         .manage(ChatStreamState::default())
         .manage(AssistantApprovalRuntime::default())
         .manage(hermes_runtime::HermesRuntime::default())
@@ -4421,6 +4466,8 @@ pub fn run() {
             set_click_through,
             open_settings_window,
             open_chat_window,
+            get_active_hermes_conversation,
+            select_active_hermes_conversation,
             get_hermes_runtime_status,
             get_hermes_gateway_config,
             hermes_dashboard_request,

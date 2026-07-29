@@ -232,12 +232,18 @@ class HermesGateway {
     return sessionId;
   }
 
-  async submit(key: string, text: string): Promise<string> {
+  async submit(
+    key: string,
+    text: string,
+    onSessionReady?: (persistentSessionId: string) => void,
+  ): Promise<string> {
     const sessionId = await this.ensureSession(key);
+    const persistentSessionId = this.persistentSessions.get(key) ?? sessionId;
+    onSessionReady?.(persistentSessionId);
     const finished = new Promise<void>((resolve, reject) => this.completions.set(sessionId, { resolve, reject }));
     await this.request("prompt.submit", { session_id: sessionId, text });
     await finished;
-    return this.persistentSessions.get(key) ?? sessionId;
+    return persistentSessionId;
   }
 
   async interrupt(key: string) {

@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import {
   MessageCircle,
   Mic,
@@ -59,6 +59,21 @@ type ToolActivity = {
   eventCount: number;
   startedAt: number;
   completedAt?: number;
+};
+type ActiveToolActivity = {
+  requestId: string;
+  tools: Map<string, { name: string; count: number; failed: boolean }>;
+  eventCount: number;
+  startedAt: number;
+};
+type SharedConversation = {
+  conversationId: string | null;
+  isStreaming: boolean;
+};
+type ChatSnapshot = {
+  conversationId: string;
+  messages: ChatMessage[];
+  isStreaming: boolean;
 };
 type ChatPanelProps = {
   variant?: "quick" | "detail";
@@ -143,6 +158,14 @@ function formatElapsed(milliseconds: number) {
   return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 }
 
+function taskVoiceSummary(task: string, failed: boolean) {
+  const label = task.replace(/\s+/g, " ").trim();
+  const shortLabel = label.length > 22 ? `${label.slice(0, 22)}…` : label || "这个";
+  return failed
+    ? `老师，${shortLabel}没有完全完成。原因和下一步我已经放在聊天记录里了。`
+    : `老师，${shortLabel}已经完成啦。详细结果我放在聊天记录里了。`;
+}
+
 export function ChatPanel({
   variant = "quick",
   clickThrough = false,
@@ -169,15 +192,12 @@ export function ChatPanel({
   const [quickApproval, setQuickApproval] = useState<AssistantToolApproval | null>(null);
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
+  const [sharedConversationId, setSharedConversationId] = useState<string | null>(null);
+  const [sharedConversationStreaming, setSharedConversationStreaming] = useState(false);
   const feedRef = useRef<HTMLDivElement>(null);
   const activeRequestIdRef = useRef<string | null>(null);
   const activeReplyTextRef = useRef("");
-  const toolActivityRef = useRef<{
-    requestId: string;
-    tools: Map<string, { name: string; count: number; failed: boolean }>;
-    eventCount: number;
-    startedAt: number;
-  } | null>(null);
+  const toolActivityRef = useRef<ActiveToolActivity | null>(null);
   const hermesSessionKeyRef = useRef(`chat-${createRequestId()}`);
   const recorderRef = useRef<PttRecorder | null>(null);
   const ttsPlayerRef = useRef<TtsPlayer | null>(null);
@@ -284,6 +304,15 @@ export function ChatPanel({
   }, [isStreaming, lastProgressAt]);
 
   useEffect(() => {
+    if (!nativeRuntime || variant !== "quick" || !activeConversationId) return;
+    void emit<ChatSnapshot>("hermes-chat-snapshot", {
+      conversationId: activeConversationId,
+      messages,
+      isStreaming,
+    });
+  }, [activeConversationId, isStreaming, messages, nativeRuntime, variant]);
+
+  useEffect(() => {
     if (!nativeRuntime) return;
 
     return hermesGateway.onEvent((event) => {
@@ -316,7 +345,6 @@ export function ChatPanel({
         const content = String(event.payload.delta ?? event.payload.content ?? event.payload.text ?? "");
         if (!content) return;
         activeReplyTextRef.current += content;
-        onAvatarCueChange("speaking");
         setMessages((current) => current.map((message) =>
           message.id === "assistant-" + requestId ? { ...message, content: message.content + content } : message,
         ));
@@ -331,7 +359,6 @@ export function ChatPanel({
         const content = String(event.payload.text ?? event.payload.content ?? event.payload.message ?? "");
         if (content && !activeReplyTextRef.current) {
           activeReplyTextRef.current = content;
-          onAvatarCueChange("speaking");
           setMessages((current) => current.map((message) =>
             message.id === "assistant-" + requestId ? { ...message, content } : message,
           ));
@@ -390,6 +417,43 @@ export function ChatPanel({
       }
     });
   }, [nativeRuntime, onAvatarCueChange]);
+
+  useEffect(() => {
+    if (!nativeRuntime || variant !== "detail") return;
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    void invoke<SharedConversation>("get_active_hermes_conversation")
+      .then((snapshot) => {
+        if (!disposed) {
+          setSharedConversationId(snapshot.conversationId);
+          setSharedConversationStreaming(snapshot.isStreaming);
+        }
+      })
+      .catch(() => {});
+    void listen<SharedConversation>("hermes-conversation-selected", ({ payload }) => {
+      if (!disposed && payload.conversationId) {
+        setSharedConversationId(payload.conversationId);
+        setSharedConversationStreaming(payload.isStreaming);
+      }
+    }).then((stopListening) => {
+      if (disposed) stopListening();
+      else unlisteners.push(stopListening);
+    });
+    void listen<ChatSnapshot>("hermes-chat-snapshot", ({ payload }) => {
+      if (!disposed) {
+        setSharedConversationId(payload.conversationId);
+        setMessages(payload.messages);
+        setSharedConversationStreaming(payload.isStreaming);
+      }
+    }).then((stopListening) => {
+      if (disposed) stopListening();
+      else unlisteners.push(stopListening);
+    });
+    return () => {
+      disposed = true;
+      unlisteners.forEach((stopListening) => stopListening());
+    };
+  }, [nativeRuntime, variant]);
 
   const respondToToolApproval = useCallback(async (approval: AssistantToolApproval, approved: boolean) => {
     setApprovalError(null);
@@ -483,6 +547,7 @@ export function ChatPanel({
         const history = await hermesGateway.getHistory(hermesSessionKeyRef.current);
         setMessages(toChatMessages(history));
         setActiveConversationId(persistentId);
+        void invoke("select_active_hermes_conversation", { conversationId: persistentId, isStreaming: false });
       } else {
         setMessages([]);
         setActiveConversationId(null);
@@ -497,6 +562,37 @@ export function ChatPanel({
       setIsHistoryLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (
+      variant !== "detail" ||
+      !sharedConversationId ||
+      sharedConversationId === activeConversationId ||
+      sharedConversationStreaming ||
+      isStreaming
+    ) {
+      return;
+    }
+    void selectConversation(sharedConversationId);
+  }, [activeConversationId, isStreaming, sharedConversationId, sharedConversationStreaming, variant]);
+
+  useEffect(() => {
+    if (variant !== "detail" || !activeConversationId || isStreaming || sharedConversationStreaming) return;
+    let disposed = false;
+    const refreshSharedHistory = () => {
+      void hermesGateway.getHistory(hermesSessionKeyRef.current)
+        .then((history) => {
+          if (!disposed) setMessages(toChatMessages(history));
+        })
+        .catch(() => {});
+    };
+    refreshSharedHistory();
+    const timer = window.setInterval(refreshSharedHistory, 800);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [activeConversationId, isStreaming, sharedConversationStreaming, variant]);
 
   const openDetailedChat = async () => {
     if (!nativeRuntime) return;
@@ -572,8 +668,17 @@ export function ChatPanel({
       { id: "assistant-" + requestId, role: "assistant", content: "" },
     ]);
 
+    let activeHermesConversationId: string | null = null;
     try {
-      const persistentSessionId = await hermesGateway.submit(hermesSessionKeyRef.current, message);
+      const persistentSessionId = await hermesGateway.submit(
+        hermesSessionKeyRef.current,
+        message,
+        (sessionId) => {
+          activeHermesConversationId = sessionId;
+          setActiveConversationId(sessionId);
+          void invoke("select_active_hermes_conversation", { conversationId: sessionId, isStreaming: true });
+        },
+      );
       if (activeRequestIdRef.current !== requestId) return;
       setActiveConversationId(persistentSessionId);
       void refreshConversations();
@@ -586,7 +691,14 @@ export function ChatPanel({
       );
       const reply = activeReplyTextRef.current.trim();
       if (reply) {
-        void speakReply(reply);
+        const taskActivity = toolActivityRef.current as ActiveToolActivity | null;
+        const speech = taskActivity?.requestId === requestId
+          ? taskVoiceSummary(
+            message,
+            Array.from(taskActivity.tools.values()).some((tool) => tool.failed),
+          )
+          : reply;
+        void speakReply(speech);
       }
     } catch (error) {
       if (activeRequestIdRef.current !== requestId) return;
@@ -599,6 +711,12 @@ export function ChatPanel({
         ),
       );
     } finally {
+      if (activeHermesConversationId) {
+        void invoke("select_active_hermes_conversation", {
+          conversationId: activeHermesConversationId,
+          isStreaming: false,
+        });
+      }
       if (activeRequestIdRef.current === requestId) {
         activeRequestIdRef.current = null;
         setActiveRequestId(null);
