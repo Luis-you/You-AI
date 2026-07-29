@@ -17,6 +17,7 @@ mod emotion_appraisal;
 mod hermes_runtime;
 mod local_model;
 mod local_model_protocol;
+mod local_tts_runtime;
 mod memory_candidates;
 mod memory_context;
 mod perception;
@@ -1737,6 +1738,7 @@ fn get_audio_settings(state: State<'_, ProviderState>) -> AudioSettingsView {
 #[tauri::command]
 fn save_audio_settings(
     state: State<'_, ProviderState>,
+    local_tts_runtime: State<'_, local_tts_runtime::LocalTtsRuntime>,
     input: AudioSettingsInput,
 ) -> Result<AudioSettingsView, String> {
     let input_device_id = normalize_device_id(input.input_device_id)?;
@@ -1753,16 +1755,20 @@ fn save_audio_settings(
         persisted.audio.tts_enabled = input.tts_enabled;
         persisted.audio.tts_voice = tts_voice;
         persisted.audio.tts_engine = input.tts_engine;
-        persisted.audio.local_tts_url = local_tts_url;
+        persisted.audio.local_tts_url = local_tts_url.clone();
         persisted
     };
     state.persist_settings(updated)?;
+    if input.tts_engine == settings::TtsEngine::LocalCosyVoice {
+        let _ = local_tts_runtime.ensure_started(&local_tts_url);
+    }
     Ok(get_audio_settings(state))
 }
 
 #[tauri::command]
 async fn get_local_tts_status(
     state: State<'_, ProviderState>,
+    local_tts_runtime: State<'_, local_tts_runtime::LocalTtsRuntime>,
 ) -> Result<LocalTtsStatusView, String> {
     let url = state
         .settings
@@ -1771,7 +1777,37 @@ async fn get_local_tts_status(
         .audio
         .local_tts_url
         .clone();
-    Ok(match LocalCosyVoiceAdapter::health(&url).await {
+    let health = LocalCosyVoiceAdapter::health(&url).await;
+    if !matches!(health, Ok(ref value) if value.ready) {
+        match local_tts_runtime.ensure_started(&url) {
+            Ok(true) => {
+                return Ok(LocalTtsStatusView {
+                    ready: false,
+                    message: "本地 CosyVoice 正在启动，首次加载模型需要一点时间。".to_string(),
+                    device: None,
+                    sample_rate: None,
+                });
+            }
+            Ok(false) if url == settings::DEFAULT_LOCAL_TTS_URL => {
+                return Ok(LocalTtsStatusView {
+                    ready: false,
+                    message: "本地 CosyVoice 正在启动，首次加载模型需要一点时间。".to_string(),
+                    device: None,
+                    sample_rate: None,
+                });
+            }
+            Ok(false) => {}
+            Err(error) => {
+                return Ok(LocalTtsStatusView {
+                    ready: false,
+                    message: error,
+                    device: None,
+                    sample_rate: None,
+                });
+            }
+        }
+    }
+    Ok(match health {
         Ok(health) if health.ready => LocalTtsStatusView {
             ready: true,
             message: "本地 CosyVoice 已就绪。".to_string(),
@@ -2945,6 +2981,30 @@ async fn run_emotion_appraisal(
 }
 
 #[tauri::command]
+fn appraise_agent_reply(
+    app: tauri::AppHandle,
+    provider_state: State<'_, ProviderState>,
+    storage_state: State<'_, StorageState>,
+    assistant_reply: String,
+) -> Result<(), String> {
+    let reply = assistant_reply.trim();
+    if reply.is_empty() {
+        return Ok(());
+    }
+    let Some(config) = emotion_appraisal_config(&provider_state) else {
+        return Ok(());
+    };
+    let storage = storage_state.0.as_ref().map_err(Clone::clone)?.clone();
+    tauri::async_runtime::spawn(run_emotion_appraisal(
+        app,
+        storage,
+        config,
+        reply.to_string(),
+    ));
+    Ok(())
+}
+
+#[tauri::command]
 async fn transcribe_ptt(
     model_state: State<'_, local_model::LocalModelState>,
     settings_state: State<'_, ProviderState>,
@@ -2971,6 +3031,7 @@ async fn synthesize_tts(
     provider_state: State<'_, ProviderState>,
     storage_state: State<'_, StorageState>,
     tts_state: State<'_, TtsSynthesisState>,
+    local_tts_runtime: State<'_, local_tts_runtime::LocalTtsRuntime>,
     input: TtsSynthesisInput,
 ) -> Result<TtsSynthesisOutput, String> {
     let request_id = input.request_id.trim();
@@ -3015,6 +3076,10 @@ async fn synthesize_tts(
                 .await
         }
         settings::TtsEngine::LocalCosyVoice => {
+            if let Err(error) = ensure_local_tts_ready(&local_tts_runtime, &local_tts_url).await {
+                tts_state.finish(request_id);
+                return Err(error);
+            }
             let adapter = LocalCosyVoiceAdapter::new(&local_tts_url, recorder)
                 .map_err(|error| error.message)?;
             adapter
@@ -3031,6 +3096,24 @@ async fn synthesize_tts(
             latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
         })
         .map_err(|error| error.message)
+}
+
+async fn ensure_local_tts_ready(
+    runtime: &local_tts_runtime::LocalTtsRuntime,
+    url: &str,
+) -> Result<(), String> {
+    match LocalCosyVoiceAdapter::health(url).await {
+        Ok(health) if health.ready => return Ok(()),
+        Ok(_) | Err(_) => {}
+    }
+    runtime.ensure_started(url)?;
+    for _ in 0..45 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if matches!(LocalCosyVoiceAdapter::health(url).await, Ok(health) if health.ready) {
+            return Ok(());
+        }
+    }
+    Err("本地 CosyVoice 启动超时；请检查 GPU、模型和 F:\\you_ai\\voice\\serve.py。".to_string())
 }
 
 #[tauri::command]
@@ -4266,6 +4349,7 @@ pub fn run() {
         .manage(AssistantApprovalRuntime::default())
         .manage(hermes_runtime::HermesRuntime::default())
         .manage(TtsSynthesisState::default())
+        .manage(local_tts_runtime::LocalTtsRuntime::default())
         .manage(local_model::LocalModelState::default())
         .manage(code_agent::CodeAgentRuntime::default())
         .manage(chat_agent::ChatAgentRuntime::default())
@@ -4307,6 +4391,11 @@ pub fn run() {
             let provider = app.state::<ProviderState>();
             let hermes_runtime = app.state::<hermes_runtime::HermesRuntime>();
             sync_hermes_model_config(&provider, &hermes_runtime);
+            let local_tts_runtime = app.state::<local_tts_runtime::LocalTtsRuntime>();
+            let audio = provider.settings.lock().expect("audio settings lock").audio.clone();
+            if audio.tts_engine == settings::TtsEngine::LocalCosyVoice {
+                let _ = local_tts_runtime.ensure_started(&audio.local_tts_url);
+            }
             spawn_assist_scheduler(app.handle().clone());
             hermes_runtime::HermesRuntime::start_background(app.handle().clone());
             Ok(())
@@ -4380,6 +4469,7 @@ pub fn run() {
             start_perception_session,
             stop_perception_session,
             list_provider_models,
+            appraise_agent_reply,
             start_chat_stream,
             respond_assistant_tool_approval,
             cancel_chat_stream,

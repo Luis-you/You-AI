@@ -31,3 +31,4 @@ Desktop.ini
 # Local CosyVoice runtime and its embedded upstream checkout
 /voice/.venv/
 /voice/CosyVoice/
+/voice/__pycache__/

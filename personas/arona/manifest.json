@@ -1,0 +1,38 @@
+{
+  "schema_version": "1.0",
+  "name": "arona",
+  "character": "阿洛娜",
+  "work": "蔚蓝档案",
+  "aliases": [
+    "A.R.O.N.A.",
+    "Arona",
+    "アロナ"
+  ],
+  "generated_at": "2026-07-29",
+  "research_started_at": "2026-07-29",
+  "research_completed_at": "2026-07-29",
+  "latest_source_checked_at": "2026-07-29",
+  "covered_until": {
+    "date": "2026-07-29",
+    "description": "截至该日期可检索到的官方频道、官方站点入口与高质量二级资料；以游戏主线和角色语音为优先。"
+  },
+  "covered_media": [
+    "《蔚蓝档案》游戏主线与角色语音的公开转录",
+    "官方 YouTube《阿洛娜频道》与《阿洛普拉频道》",
+    "Happy Schale Valentine 阿洛娜剧情索引"
+  ],
+  "not_covered": [
+    "2026-07-29 后发布的新剧情、活动、访谈与设定修订",
+    "未逐句核验的各地区本地化文本",
+    "漫画衍生、合作广告与粉丝二创"
+  ],
+  "source_count": 7,
+  "source_tiers": {
+    "highest": 2,
+    "high": 4,
+    "medium": 1
+  },
+  "quality_score": 0.78,
+  "honesty_boundary": "这是基于公开资料的行为蒸馏，不是官方授权角色扮演；严肃剧情的精确台词与 2026-07-29 后内容不得臆造。",
+  "csp_version": "unknown"
+}

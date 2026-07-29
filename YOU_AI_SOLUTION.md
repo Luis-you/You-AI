@@ -41,7 +41,7 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 | 数据 | SQLite/SQLCipher 单一事实源 | FTS5 和向量索引均可重建 |
 | LLM | 能力独立的 OpenAI 兼容 Provider 路由 | 聊天与记忆提炼已接入；代码能力的执行链路仍待接入 |
 | 视觉 | 独立 OpenAI 兼容 Provider 路由 | 已验证 MiMo 的脱敏图片输入、真实安全屏幕单帧、在途取消和浏览器本地阻断 |
-| TTS | 独立 Provider 路由 | MiMo WAV 协议已接入内存播放；默认关闭，固定使用预置音色“冰糖”，本地停止、迟到响应抑制和 Web Audio RMS 口型已实现并通过人工验收；流式 PCM 与音色克隆未接入 |
+| TTS | 独立 Provider 路由 | MiMo WAV 与本地 CosyVoice 3 均接入内存播放；默认关闭，云端固定使用预置音色“冰糖”，本地阿洛娜音色特征在服务启动时缓存并预热；本地停止、迟到响应抑制和 Web Audio RMS 口型已实现 |
 | 本地 STT | Whisper.cpp `large-v3-turbo` Q5_0 | P2-001 的 CUDA 优先、CPU/8 线程回退和真实麦克风 PTT 已验证 |
 | 本地 Embedding | BGE-M3 INT8 ONNX | P3-004 已通过本地 Python Worker 接入索引维护；CPU/8 intra-op 线程、单次进程按需加载 |
 | 屏幕感知 | 首次启动引导选择 | 未选择时保持关闭，推荐按需模式 |
@@ -389,7 +389,7 @@ FTS5 使用 `unicode61`，中文基线不依赖它自行分词：写入时把连
 
 ### Persona Package
 
-`personas/kaguya/` 保存版本化、只读的声明式定义：身份、表达风格、价值边界、情绪基线、Live2D 映射和少量对话示例。Persona 不包含 API Key、工具权限或可执行脚本。
+`personas/arona/` 保存版本化、只读、可追溯的阿洛娜人格包：身份、表达风格、价值边界、情绪基线、Live2D 映射、行为蒸馏证据和少量对话示例。`agent-soul.md` 是其中供 Hermes 每轮固定注入的紧凑人格层；Persona 不包含 API Key、工具权限或可执行脚本。
 
 ### Learned Overlay
 
@@ -458,6 +458,8 @@ P1-006 的基础 Cue 只描述会话生命周期，不代表情绪：发出请�
 第一版先实现 PTT，再增加常驻唤醒。P2-001 的录音仅由聊天面板“按住说”主动触发，WebView 采集单声道 PCM 后立即停止音轨并把缓冲区交给独立 `local-model-worker.exe`；Worker 通过 stdin 二进制协议接收样本，直接调用 Whisper DLL，不创建 WAV 或其他原始音频临时文件。Worker 先检测 CUDA 和至少 1.5 GiB 空闲显存，实际加载 `ggml-cuda.dll` 后标记 CUDA；不可用时使用 CPU/8 线程。真实麦克风中文转写与输入框回填已验收。P2-002 提供麦克风总开关、系统默认/指定输入设备和中文/自动识别；PTT 在采集前读取最新持久化设置，关闭麦克风时不请求权限，指定设备失效时不静默切换。P2-003 默认关闭“播放回复”；开启后在聊天流结束时只用最终文本请求 MiMo 非流式 WAV，以 Blob/Object URL 在 WebView 内存播放，结束或停止后立即 revoke，不写入文件。发送新消息、按住说话、点击停止朗读或窗口销毁都会取消本地播放和仍在进行的请求；generation ID 会丢弃晚到响应。首版固定预置音色“冰糖”、限制文本与 WAV 大小，Provider 调用记录不保存文本、音频或密钥。P2-004 在播放元素与系统输出之间接入 Web Audio `AnalyserNode`，以 256 点时域采样计算 RMS，经噪声门、快开慢合包络和约 30 Hz 节流后驱动 `ParamMouthOpenY`；Live2D 渲染帧内再次平滑。真实音频存在时不叠加程序化正弦口型；文字流式回复仍使用原效果。播放结束、打断、失败或销毁会取消动画帧、断开节点、关闭 `AudioContext` 并将口型源恢复为空。TTS 期间暂停唤醒判定；常驻唤醒尚未接入。
 
 MiMo TTS 的实际模型 ID、非流式 WAV、PCM16 流式协议与本地取消已验证；预置音色的发布授权以及参考音频的保留和删除方式仍需确认。音色克隆保持关闭，不上传任何克隆参考音频。
+
+P2-005 的本地 CosyVoice 3 服务只监听 `127.0.0.1:17860`，在启动阶段加载 GPU FP16 模型、预计算阿洛娜参考音频的音色特征并执行一次静默预热。短回复仅在服务内存中保留最多 12 条、每条不超过 48 字的 PCM 缓存，进程退出即清空；聊天文本、音频和缓存均不写盘。实测 RTX 5060 Laptop GPU 上未命中短句服务端合成为约 2.16 秒，相同短句缓存命中为 0 ms。CosyVoice 3 的原生流式模式实测首段约 10 秒，慢于非流式生成，当前禁止作为交互加速手段；若需首声低于 1 秒，必须另行评估低延迟 Provider 或经验证的 TensorRT 运行时。
 
 ## 代码与任务代理
 
@@ -612,7 +614,7 @@ F:\you_ai\
 
 实现 PTT、Whisper、TTS、打断、口型和音频设备设置。P2-001 至 P2-004 均已完成并通过用户人工验收；真实播放音频 RMS 口型可随语音强弱变化，并在静音、结束或打断后平滑闭合。阶段 2 已完成。
 
-P2-005 在不改变云端默认行为的前提下加入本地 CosyVoice：`F:\you_ai\voice\serve.py` 只监听 `127.0.0.1:17860`，启动时将已授权的 CosyVoice 3 与阿洛娜参考音色加载到本机 CUDA GPU；合成文本和 WAV 不落盘。设置页可在 MiMo 云端与本地 GPU 间选择，且本地模式不需要 TTS 路由 API Key。引擎选择本身立即持久化，且页面首次异步加载的旧值不得覆盖用户刚做出的选择；其他声音选项仍通过底部保存按钮提交。桌宠继续使用同一套播放、取消和 RMS 口型链路。首版由本地服务单独常驻，应用不自动下载模型、安装依赖或无提示占用显存；客户端取消会立即停止等待和播放，但尚不能打断 CosyVoice 已开始的 GPU 推理。语音资产迁移后，新路径会独立重建 Python 3.10 CUDA 环境；安装脚本从官方 CUDA 12.8 索引取得 PyTorch，不依赖或迁移旧 `.downloads` 缓存。服务状态、真实播放、口型和打断为本机验收项。
+P2-005 在不改变云端默认行为的前提下加入本地 CosyVoice：`F:\you_ai\voice\serve.py` 只监听 `127.0.0.1:17860`，启动时将已授权的 CosyVoice 3 与阿洛娜参考音色加载到本机 CUDA GPU；合成文本和 WAV 不落盘。设置页可在 MiMo 云端与本地 GPU 间选择，且本地模式不需要 TTS 路由 API Key。引擎选择本身立即持久化，且页面首次异步加载的旧值不得覆盖用户刚做出的选择；其他声音选项仍通过底部保存按钮提交。默认本地地址下，应用启动或切换引擎会自动启动服务，播报前也会等待其就绪；用户填写的其他本地地址视为外部服务，只做健康检查且不由应用启动。桌宠继续使用同一套播放、取消和 RMS 口型链路。首版不自动下载模型或安装依赖；客户端取消会立即停止等待和播放，但尚不能打断 CosyVoice 已开始的 GPU 推理。语音资产迁移后，新路径会独立重建 Python 3.10 CUDA 环境；安装脚本从官方 CUDA 12.8 索引取得 PyTorch，不依赖或迁移旧 `.downloads` 缓存。服务状态、真实播放、口型和打断为本机验收项。
 
 本地 HTTP 客户端显式禁用代理继承，只允许已验证的回环地址；健康检查连接上限为 2 秒、整体上限为 8 秒，失败时明确提示本地 CosyVoice 服务而非云端 TTS Provider。
 
@@ -636,7 +638,7 @@ P6-001 至 P6-005 已实现：一次仅有一个 `TaskContext`，用户显式授
 
 P7-001 至 P7-003 为早期自制工具循环，已被 P7-004 取代，不再作为产品主路径或后续开发依据。P7-004 采用 Hermes-CN-Core 托管 runtime 和官方 Gateway：普通聊天通过 `session.create / prompt.submit` 进入 Agent，工具、Skills、MCP、浏览器和审批均由 Hermes 处理；桌宠只负责角色交互、语音、屏幕感知和桌面 UI。详细聊天的列表、恢复、历史和删除使用 Hermes `session.list / session.resume / session.history / session.delete`，不再与本项目 SQLite conversation 形成两套上下文。模型编队中的“Agent 推理”是 Hermes 的独立 OpenAI-compatible 路由；密钥保存在 Windows 凭据管理器，仅以子进程环境变量传给 runtime。设置中的“命令审批 / 全部允许”分别对应 Hermes 的正常审批与启动时 YOLO 模式；不可恢复系统操作仍应由 Hermes 与本机策略共同阻断。Gateway 断线或内核重启后，桌面端自动重连并重新绑定已跟踪会话。
 
-P7-004 已验证 Agent 推理路由的真实聊天。自定义端点由 Hermes 的命名 Provider 解析，密钥只经 `YOU_AI_HERMES_API_KEY` 子进程环境传入，不写入 runtime 的 `config.yaml`；因此不能再依赖 `OPENAI_API_KEY` 作为任意自定义 URL 的通用回退。会话 UI 区分运行中 ID 与持久历史 ID；切换或删除当前会话时先执行 `session.close`，再执行 `session.delete`，避免触发 Hermes 对活跃会话的保护。详细聊天页的 Agent 设置是 Hermes 的受限管理入口：默认工作目录、逐次确认/全部允许、Skills 启停、MCP 启停与新增/删除、以及本机投递的 Cron 定时任务均直接调用 Hermes Dashboard 的真实接口。MCP 的 stdio 配置将可执行命令与参数数组分开保存，避免把整行启动命令误识别为可执行文件；定时任务接受 `every 30m`、五字段 Cron 或一次性本地时间。Dashboard 不提供 WebView 所需 CORS 时，由桌面 Rust 进程对受限 `/api/` 路径进行本地转发，设置页面不持有 Dashboard 临时 token。聊天正文使用安全的本地 Markdown 渲染，日志代码块限高后滚动并提供一键复制；单轮工具活动按调用 ID 聚合为一张中文状态卡，终端与多工具调用使用可读摘要，完成、失败、耗时和默认折叠的明细清晰分离。若运行中会话 45 秒没有任何 Gateway 进展，聊天页会显示可能卡住的状态和一键停止；消息、思考、推理、工具与审批事件都会刷新进展时间，避免长推理误报。中断请求限时 10 秒，随后本地释放本轮等待，防止界面无限占用输入框。Runtime 启动时只维护 `SOUL.md` 中带 You AI 标记的规则块：问候、闲聊和不依赖外部事实的普通对话必须直接回答，不得因为默认工作目录而调用工具；明确任务或确需实时信息时才可调用必要工具。常驻开发服务必须后台启动、验证可用后结束对话轮次；未被要求启动服务时优先构建或测试。涉及工具的最终回复必须以“完成状态 / 结果 / 验证 / 注意”的精简 Markdown 汇总，禁止无请求粘贴包管理器、构建器或终端日志和完整文件树，从源头避免截图中那种巨型杂乱回复。实际 Gateway 验证已用只读 `Get-Date` 走通 `tool.start`、`tool.complete` 和 `message.complete`，最终文本含 Markdown 标题且无原始日志；在实际长命令的 `tool.start` 后发送 `session.interrupt` 已收到 `message.complete(status=interrupted)`。旧 `chat_agent`、`code_agent`、`assistant_tools` 与独立 `CodeAgentPanel` 仅可在 Hermes 的工具、审批、取消和恢复验收完成后移除。
+P7-004 已验证 Agent 推理路由的真实聊天。自定义端点由 Hermes 的命名 Provider 解析，密钥只经 `YOU_AI_HERMES_API_KEY` 子进程环境传入，不写入 runtime 的 `config.yaml`；因此不能再依赖 `OPENAI_API_KEY` 作为任意自定义 URL 的通用回退。会话 UI 区分运行中 ID 与持久历史 ID；切换或删除当前会话时先执行 `session.close`，再执行 `session.delete`，避免触发 Hermes 对活跃会话的保护。详细聊天页的 Agent 设置是 Hermes 的受限管理入口：默认工作目录、逐次确认/全部允许、Skills 启停、MCP 启停与新增/删除、以及本机投递的 Cron 定时任务均直接调用 Hermes Dashboard 的真实接口。MCP 的 stdio 配置将可执行命令与参数数组分开保存，避免把整行启动命令误识别为可执行文件；定时任务接受 `every 30m`、五字段 Cron 或一次性本地时间。Dashboard 不提供 WebView 所需 CORS 时，由桌面 Rust 进程对受限 `/api/` 路径进行本地转发，设置页面不持有 Dashboard 临时 token。聊天正文使用安全的本地 Markdown 渲染，日志代码块限高后滚动并提供一键复制；单轮工具活动按调用 ID 聚合为一张中文状态卡，终端与多工具调用使用可读摘要，完成、失败、耗时和默认折叠的明细清晰分离。若运行中会话 45 秒没有任何 Gateway 进展，聊天页会显示可能卡住的状态和一键停止；消息、思考、推理、工具与审批事件都会刷新进展时间，避免长推理误报。中断请求限时 10 秒，随后本地释放本轮等待，防止界面无限占用输入框。Runtime 启动时只维护 `SOUL.md` 中带 You AI 标记的规则块：其中固定嵌入 `personas/arona/agent-soul.md`，确保闲聊、搜索、代码和定时任务的最终回复均保持阿洛娜身份与自然口吻。问候、闲聊和不依赖外部事实的普通对话必须直接回答，不得因为默认工作目录而调用工具；明确任务或确需实时信息时才可调用必要工具，未明确给出完整 URL 时不得自行访问 `localhost` 或回环地址。审批、权限、删除、联网和安全告警保持直接、技术化且可核验，不能被人格表达弱化。Gateway 的工具事件只驱动本地固定 Cue（思考、专注、完成、受挫）；完成回复再交给独立情绪路由，且该路由只能返回严格 JSON 枚举，不能由模型直接指定 PAD 数值或表情。常驻开发服务必须后台启动、验证可用后结束对话轮次；未被要求启动服务时优先构建或测试。涉及工具的最终回复必须给出结果、验证和必要注意，禁止无请求粘贴包管理器、构建器或终端日志和完整文件树。实际 Gateway 验证已用只读 `Get-Date` 走通 `tool.start`、`tool.complete` 和 `message.complete`，最终文本含 Markdown 标题且无原始日志；在实际长命令的 `tool.start` 后发送 `session.interrupt` 已收到 `message.complete(status=interrupted)`。旧 `chat_agent`、`code_agent`、`assistant_tools` 与独立 `CodeAgentPanel` 仅可在 Hermes 的工具、审批、取消和恢复验收完成后移除。
 
 ### 阶段 8：巩固与发布
 

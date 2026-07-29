@@ -358,6 +358,17 @@ export function SettingsWindow() {
   }, [audioSettings.ttsEngine, refreshLocalTtsStatus]);
 
   useEffect(() => {
+    if (audioSettings.ttsEngine !== "local_cosy_voice" || localTtsStatus.ready) {
+      return;
+    }
+
+    const retryId = window.setInterval(() => {
+      void refreshLocalTtsStatus();
+    }, 3_000);
+    return () => window.clearInterval(retryId);
+  }, [audioSettings.ttsEngine, localTtsStatus.ready, refreshLocalTtsStatus]);
+
+  useEffect(() => {
     if (didLoadPerception.current) return;
     didLoadPerception.current = true;
 

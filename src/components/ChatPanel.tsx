@@ -182,6 +182,7 @@ export function ChatPanel({
   const recorderRef = useRef<PttRecorder | null>(null);
   const ttsPlayerRef = useRef<TtsPlayer | null>(null);
   const speechGenerationRef = useRef(0);
+  const avatarCueTimerRef = useRef<number | null>(null);
   const pttHeldRef = useRef(false);
   const pttTimeoutRef = useRef<number | null>(null);
   const nativeRuntime = isTauri();
@@ -189,6 +190,24 @@ export function ChatPanel({
   const silenceMs = lastProgressAt === null ? 0 : Math.max(0, clock - lastProgressAt);
   const showStallNotice = isStreaming && silenceMs >= STALL_NOTICE_MS;
   const isChatUnavailable = clickThrough || isHistoryLoading || historyError !== null;
+
+  const clearAvatarCueTimer = useCallback(() => {
+    if (avatarCueTimerRef.current !== null) {
+      window.clearTimeout(avatarCueTimerRef.current);
+      avatarCueTimerRef.current = null;
+    }
+  }, []);
+
+  const showTransientAvatarCue = useCallback((cue: AvatarCue) => {
+    clearAvatarCueTimer();
+    onAvatarCueChange(cue);
+    avatarCueTimerRef.current = window.setTimeout(() => {
+      avatarCueTimerRef.current = null;
+      if (activeRequestIdRef.current === null) onAvatarCueChange("idle");
+    }, 1_400);
+  }, [clearAvatarCueTimer, onAvatarCueChange]);
+
+  useEffect(() => () => clearAvatarCueTimer(), [clearAvatarCueTimer]);
 
   const refreshConversations = useCallback(async () => {
     if (!nativeRuntime) {
@@ -238,6 +257,7 @@ export function ChatPanel({
       onStateChange: (state) => {
         setTtsState(state);
         if (state === "playing") {
+          clearAvatarCueTimer();
           onAvatarCueChange("speaking");
         } else if (state === "idle" && activeRequestIdRef.current === null) {
           onAvatarCueChange("idle");
@@ -303,16 +323,24 @@ export function ChatPanel({
         return;
       }
       if (event.type === "message.complete") {
-        updateToolActivity(event.payload.status === "error" ? "failed" : "completed");
+        const terminalStatus = String(event.payload.status ?? "").toLowerCase();
+        const failed = /^(?:error|failed|denied|cancelled|interrupted)$/.test(terminalStatus);
+        updateToolActivity(failed ? "failed" : "completed");
         // Hermes may intentionally suppress token deltas for short answers and
         // deliver the entire reply in the terminal event.
         const content = String(event.payload.text ?? event.payload.content ?? event.payload.message ?? "");
-        if (!content || activeReplyTextRef.current) return;
-        activeReplyTextRef.current = content;
-        onAvatarCueChange("speaking");
-        setMessages((current) => current.map((message) =>
-          message.id === "assistant-" + requestId ? { ...message, content } : message,
-        ));
+        if (content && !activeReplyTextRef.current) {
+          activeReplyTextRef.current = content;
+          onAvatarCueChange("speaking");
+          setMessages((current) => current.map((message) =>
+            message.id === "assistant-" + requestId ? { ...message, content } : message,
+          ));
+        }
+        const reply = activeReplyTextRef.current.trim();
+        if (reply) {
+          void invoke("appraise_agent_reply", { assistantReply: reply });
+        }
+        showTransientAvatarCue(failed ? "frustrated" : "completed");
         return;
       }
       if (event.type.startsWith("tool.")) {
@@ -342,10 +370,12 @@ export function ChatPanel({
         }
         const hasFailedTool = Array.from(toolActivityRef.current?.tools.values() ?? []).some((tool) => tool.failed);
         updateToolActivity(hasFailedTool ? "failed" : "running");
+        onAvatarCueChange(hasFailedTool ? "frustrated" : "focused");
         return;
       }
       if (event.type === "error") {
         updateToolActivity("failed");
+        onAvatarCueChange("frustrated");
         return;
       }
       if (event.type === "approval.request") {
@@ -356,6 +386,7 @@ export function ChatPanel({
         const approval = { token, toolName: String(event.payload.tool_name ?? "tool"), action, detail };
         setMessages((current) => [...current, { id: `approval-${token}`, role: "approval", content: action, approval }]);
         setQuickApproval(approval);
+        onAvatarCueChange("focused");
       }
     });
   }, [nativeRuntime, onAvatarCueChange]);
@@ -559,6 +590,7 @@ export function ChatPanel({
       }
     } catch (error) {
       if (activeRequestIdRef.current !== requestId) return;
+      showTransientAvatarCue("frustrated");
       setMessages((current) =>
         current.map((item) =>
           item.id === "assistant-" + requestId
@@ -572,7 +604,7 @@ export function ChatPanel({
         setActiveRequestId(null);
         setLastProgressAt(null);
         setIsInterrupting(false);
-        onAvatarCueChange("idle");
+        if (!activeReplyTextRef.current.trim()) onAvatarCueChange("idle");
       }
     }
   };

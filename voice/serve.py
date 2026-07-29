@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import wave
+from collections import OrderedDict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -25,6 +26,9 @@ DEFAULT_PROMPT_WAV = COSYVOICE_ROOT / "reference_audio" / "prompt.wav"
 DEFAULT_PROMPT_TEXT = COSYVOICE_ROOT / "reference_audio" / "prompt.txt"
 MAX_BODY_BYTES = 128 * 1024
 MAX_TEXT_CHARS = 6_000
+SPEAKER_ID = "you-ai-arona"
+MAX_CACHED_UTTERANCES = 12
+MAX_CACHEABLE_TEXT_CHARS = 48
 
 
 class CosyVoiceService:
@@ -36,6 +40,7 @@ class CosyVoiceService:
         self._sample_rate = 0
         self._device = "unknown"
         self._lock = threading.Lock()
+        self._audio_cache: OrderedDict[str, bytes] = OrderedDict()
 
     def load(self) -> None:
         for path, label in (
@@ -56,6 +61,13 @@ class CosyVoiceService:
         self._model = AutoModel(model_dir=str(self._model_dir), fp16=True)
         self._sample_rate = self._model.sample_rate
         self._device = torch.cuda.get_device_name(0)
+        prompt_text = self._prompt_text_path.read_text(encoding="utf-8").strip()
+        if not prompt_text:
+            raise ValueError("Reference transcript is empty.")
+        if "<|endofprompt|>" not in prompt_text:
+            prompt_text = f"You are a helpful assistant.<|endofprompt|>{prompt_text}"
+        self._cache_speaker(prompt_text)
+        self._warm_up()
 
     def health(self) -> dict[str, Any]:
         return {
@@ -68,28 +80,76 @@ class CosyVoiceService:
     def synthesize(self, text: str) -> tuple[bytes, int]:
         if self._model is None:
             raise RuntimeError("CosyVoice model is not ready.")
-        prompt_text = self._prompt_text_path.read_text(encoding="utf-8").strip()
-        if not prompt_text:
-            raise ValueError("Reference transcript is empty.")
-        if "<|endofprompt|>" not in prompt_text:
-            prompt_text = f"You are a helpful assistant.<|endofprompt|>{prompt_text}"
 
         started = time.perf_counter()
-        with self._lock:
-            inference = self._model.inference_zero_shot(text, prompt_text, str(self._prompt_wav))
-            chunks = [item["tts_speech"] for item in inference]
-            if not chunks:
-                raise RuntimeError("CosyVoice returned no audio.")
-            import torch
-            wav = io.BytesIO()
-            speech = torch.cat(chunks, dim=1).squeeze(0).clamp(-1, 1)
-            pcm = (speech * 32_767).to(torch.int16).cpu().numpy().tobytes()
-            with wave.open(wav, "wb") as output:
-                output.setnchannels(1)
-                output.setsampwidth(2)
-                output.setframerate(self._sample_rate)
-                output.writeframes(pcm)
+        pcm = self._cached_pcm(text)
+        if pcm is None:
+            with self._lock:
+                pcm = self._cached_pcm(text)
+                if pcm is None:
+                    pcm = b"".join(self._generate_pcm(text))
+                    if not pcm:
+                        raise RuntimeError("CosyVoice returned no audio.")
+                    self._remember_pcm(text, pcm)
+        wav = io.BytesIO()
+        with wave.open(wav, "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(self._sample_rate)
+            output.writeframes(pcm)
         return wav.getvalue(), int((time.perf_counter() - started) * 1_000)
+
+    def _generate_pcm(self, text: str):
+        assert self._model is not None
+        for item in self._model.inference_zero_shot(
+            text,
+            "",
+            str(self._prompt_wav),
+            zero_shot_spk_id=SPEAKER_ID,
+            stream=False,
+        ):
+            yield self._to_pcm16(item["tts_speech"])
+
+    def _cache_speaker(self, prompt_text: str) -> None:
+        assert self._model is not None
+        model_input = self._model.frontend.frontend_zero_shot(
+            "", prompt_text, str(self._prompt_wav), self._sample_rate, ""
+        )
+        del model_input["text"]
+        del model_input["text_len"]
+        self._model.frontend.spk2info[SPEAKER_ID] = model_input
+
+    def _warm_up(self) -> None:
+        for _ in self._generate_pcm("嗯。"):
+            break
+
+    @staticmethod
+    def _to_pcm16(speech: Any) -> bytes:
+        import torch
+
+        return (
+            (speech.squeeze(0).clamp(-1, 1) * 32_767)
+            .to(torch.int16)
+            .cpu()
+            .numpy()
+            .tobytes()
+        )
+
+    def _cached_pcm(self, text: str) -> bytes | None:
+        if len(text) > MAX_CACHEABLE_TEXT_CHARS:
+            return None
+        cached = self._audio_cache.get(text)
+        if cached is not None:
+            self._audio_cache.move_to_end(text)
+        return cached
+
+    def _remember_pcm(self, text: str, pcm: bytes) -> None:
+        if len(text) > MAX_CACHEABLE_TEXT_CHARS:
+            return
+        self._audio_cache[text] = pcm
+        self._audio_cache.move_to_end(text)
+        while len(self._audio_cache) > MAX_CACHED_UTTERANCES:
+            self._audio_cache.popitem(last=False)
 
 
 class RequestHandler(BaseHTTPRequestHandler):

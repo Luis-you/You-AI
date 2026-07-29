@@ -12,7 +12,7 @@ import {
 install({ ShaderSystem });
 
 export type Live2DStatus = "loading" | "ready" | "error";
-export type AvatarCue = "idle" | "thinking" | "speaking";
+export type AvatarCue = "idle" | "thinking" | "focused" | "speaking" | "completed" | "frustrated";
 
 type Live2DCanvasProps = {
   onStatusChange: (status: Live2DStatus, message?: string) => void;
@@ -305,7 +305,11 @@ export function Live2DCanvas({
         const speakingMotion = cue === "speaking" ? (Math.sin(now / 92) + 1) / 2 : 0;
         const thinkingTilt = cue === "thinking" ? -8 : 0;
         const thinkingBodyTurn = cue === "thinking" ? 3 : 0;
+        const focusedTilt = cue === "focused" ? -3 : 0;
+        const focusedBodyTurn = cue === "focused" ? 1.5 : 0;
         const speakingNod = cue === "speaking" ? Math.sin(now / 170) * 1.1 : 0;
+        const completionNod = cue === "completed" ? Math.sin(now / 120) * 2.1 : 0;
+        const frustratedTilt = cue === "frustrated" ? 5 : 0;
         coreModel.setParameterValueById(aronaAvatar.parameters.eyeLeftOpen, blinkValue);
         coreModel.setParameterValueById(aronaAvatar.parameters.eyeRightOpen, blinkValue);
         coreModel.setParameterValueById(aronaAvatar.parameters.mouseTrackX, gazeX);
@@ -317,9 +321,18 @@ export function Live2DCanvas({
         );
         coreModel.addParameterValueById(aronaAvatar.parameters.angleY, breathPhase * 1.2);
         coreModel.addParameterValueById(aronaAvatar.parameters.bodyAngleY, breathPhase * 1.8);
-        coreModel.addParameterValueById(aronaAvatar.parameters.angleZ, thinkingTilt);
-        coreModel.addParameterValueById(aronaAvatar.parameters.bodyAngleX, thinkingBodyTurn);
-        coreModel.addParameterValueById(aronaAvatar.parameters.angleY, speakingNod);
+        coreModel.addParameterValueById(
+          aronaAvatar.parameters.angleZ,
+          thinkingTilt + focusedTilt + frustratedTilt,
+        );
+        coreModel.addParameterValueById(
+          aronaAvatar.parameters.bodyAngleX,
+          thinkingBodyTurn + focusedBodyTurn,
+        );
+        coreModel.addParameterValueById(
+          aronaAvatar.parameters.angleY,
+          speakingNod + completionNod,
+        );
         const mouthTarget =
           speechLevelRef.current ??
           (cue === "speaking" ? 0.14 + speakingMotion * 0.42 : 0);
