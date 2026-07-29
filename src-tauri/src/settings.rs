@@ -4,10 +4,11 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "settings.json";
-const CURRENT_SCHEMA_VERSION: u32 = 11;
+const CURRENT_SCHEMA_VERSION: u32 = 12;
 const DEFAULT_VISION_MODEL: &str = "mimo-v2.5";
 const DEFAULT_TTS_MODEL: &str = "mimo-v2.5-tts";
 pub(crate) const DEFAULT_TTS_VOICE: &str = "冰糖";
+pub(crate) const DEFAULT_LOCAL_TTS_URL: &str = "http://127.0.0.1:17860";
 pub(crate) const DEFAULT_RECOGNITION_LANGUAGE: &str = "zh";
 
 /// 持久化的非敏感设置。API Key 绝不进入此文件——它只存 Windows 凭据管理器。
@@ -74,6 +75,16 @@ pub(crate) struct AudioSettings {
     pub(crate) recognition_language: String,
     pub(crate) tts_enabled: bool,
     pub(crate) tts_voice: String,
+    pub(crate) tts_engine: TtsEngine,
+    pub(crate) local_tts_url: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TtsEngine {
+    #[default]
+    Mimo,
+    LocalCosyVoice,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -188,6 +199,8 @@ impl Default for AudioSettings {
             recognition_language: DEFAULT_RECOGNITION_LANGUAGE.to_string(),
             tts_enabled: false,
             tts_voice: DEFAULT_TTS_VOICE.to_string(),
+            tts_engine: TtsEngine::default(),
+            local_tts_url: DEFAULT_LOCAL_TTS_URL.to_string(),
         }
     }
 }
@@ -241,6 +254,17 @@ pub(crate) fn normalize_tts_voice(voice: &str) -> Result<String, String> {
         DEFAULT_TTS_VOICE => Ok(DEFAULT_TTS_VOICE.to_string()),
         _ => Err("当前只支持已验证的预置音色“冰糖”。".to_string()),
     }
+}
+
+pub(crate) fn normalize_local_tts_url(value: &str) -> Result<String, String> {
+    let normalized = value.trim().trim_end_matches('/');
+    let url = reqwest::Url::parse(normalized)
+        .map_err(|error| format!("本地语音地址无效：{error}"))?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1") | Some("localhost") | Some("::1"));
+    if url.scheme() != "http" || !loopback || url.query().is_some() || url.fragment().is_some() {
+        return Err("本地语音只能使用 HTTP 回环地址。".to_string());
+    }
+    Ok(normalized.to_string())
 }
 
 pub(crate) fn normalize_quiet_hours(start_hour: u8, end_hour: u8) -> Result<(u8, u8), String> {
@@ -378,6 +402,10 @@ fn upgrade(mut settings: PersistedSettings) -> (PersistedSettings, Option<String
             warnings.push("播报音色设置无效，已恢复为冰糖。");
         }
     }
+    if let Err(_) = normalize_local_tts_url(&settings.audio.local_tts_url) {
+        settings.audio.local_tts_url = DEFAULT_LOCAL_TTS_URL.to_string();
+        warnings.push("本地语音地址无效，已恢复为默认地址。");
+    }
     match normalize_quiet_hours(
         settings.proactive.quiet_start_hour,
         settings.proactive.quiet_end_hour,
@@ -464,6 +492,8 @@ mod tests {
         settings.audio.input_device_id = Some("microphone-1".to_string());
         settings.audio.recognition_language = "auto".to_string();
         settings.audio.tts_enabled = true;
+        settings.audio.tts_engine = TtsEngine::LocalCosyVoice;
+        settings.audio.local_tts_url = "http://127.0.0.1:17860".to_string();
         settings.perception.mode = PerceptionMode::OnDemand;
         settings.perception.onboarding_completed = true;
         settings.agent_permissions.command_mode = AgentPermissionMode::Yolo;

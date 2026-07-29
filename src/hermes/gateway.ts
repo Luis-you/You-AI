@@ -200,7 +200,7 @@ class HermesGateway {
     }
   }
 
-  async request<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  async request<T>(method: string, params: Record<string, unknown> = {}, timeoutMs = 120_000): Promise<T> {
     await this.connect();
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) throw new Error("Hermes Agent 未连接。");
     const id = `you-ai-${this.nextId++}`;
@@ -208,7 +208,7 @@ class HermesGateway {
       const timer = window.setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`${method} 请求超时。`));
-      }, 120_000);
+      }, timeoutMs);
       this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
       this.socket!.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
     });
@@ -242,7 +242,16 @@ class HermesGateway {
 
   async interrupt(key: string) {
     const sessionId = this.sessions.get(key);
-    if (sessionId) await this.request("session.interrupt", { session_id: sessionId });
+    if (sessionId) await this.request("session.interrupt", { session_id: sessionId }, 10_000);
+  }
+
+  abandon(key: string, reason = "本轮 Agent 操作已停止。") {
+    const sessionId = this.sessions.get(key);
+    if (!sessionId) return;
+    const completion = this.completions.get(sessionId);
+    if (!completion) return;
+    this.completions.delete(sessionId);
+    completion.reject(new Error(reason));
   }
 
   async closeSession(key: string): Promise<void> {

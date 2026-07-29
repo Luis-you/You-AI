@@ -379,6 +379,20 @@ h1 {
   overflow-wrap: anywhere;
 }
 
+.chat-bubble p { margin: 0; }
+.chat-bubble p + p { margin-top: 8px; }
+.chat-bubble h1, .chat-bubble h2, .chat-bubble h3 { margin: 0 0 7px; color: #345c86; font-size: 13px; line-height: 1.35; }
+.chat-bubble h2 { font-size: 12px; }
+.chat-bubble h3 { font-size: 11px; }
+.chat-bubble ul, .chat-bubble ol { display: grid; gap: 3px; margin: 7px 0; padding-left: 19px; }
+.chat-bubble code { padding: 1px 4px; border-radius: 4px; background: #eaf1f7; color: #345d87; font: 0.92em/1.45 "Cascadia Code", Consolas, monospace; }
+.chat-bubble pre { max-height: 240px; margin: 8px 0; padding: 9px; overflow: auto; border: 1px solid #d4e1eb; border-radius: 7px; background: #f3f8fb; }
+.chat-bubble pre code { padding: 0; background: transparent; color: #365a78; white-space: pre; }
+.chat-markdown-code { position: relative; margin: 8px 0; }
+.chat-markdown-code pre { margin: 0; padding-top: 31px; }
+.chat-markdown-code > button { position: absolute; z-index: 1; top: 5px; right: 5px; display: inline-flex; align-items: center; gap: 4px; min-height: 21px; padding: 0 6px; border: 1px solid #c8d8e5; border-radius: 5px; background: rgb(255 255 255 / 88%); color: #547592; font: 700 9px/1 "Microsoft YaHei UI", sans-serif; cursor: pointer; }
+.chat-markdown-code > button:hover, .chat-markdown-code > button:focus-visible { border-color: #78a5ca; background: #f8fcff; color: #316a9e; outline: none; }
+
 .chat-bubble--user {
   align-self: flex-end;
   border-radius: 11px 3px 11px 11px;
@@ -418,9 +432,25 @@ h1 {
 }
 .chat-agent-message header { display: flex; align-items: center; gap: 6px; color: #3b6f9f; }
 .chat-agent-message header strong { font-size: 10px; font-weight: 780; }
+.chat-agent-message header small { margin-left: auto; color: #7f96ad; font-size: 9px; font-weight: 650; }
 .chat-agent-message p { margin: 0; }
 .chat-agent-message ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .chat-agent-message li { padding-left: 10px; border-left: 1px solid rgb(126 169 209 / 42%); }
+.chat-agent-message--running header svg { animation: chat-agent-spin 1s linear infinite; }
+.chat-agent-message--completed header { color: #4b8269; }
+.chat-agent-message--failed header { color: #a5534d; }
+.chat-agent-message details { color: #68809a; }
+.chat-agent-message summary { cursor: pointer; user-select: none; }
+.chat-agent-message details ul { margin-top: 7px; }
+.chat-agent-message details li { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0 3px 9px; }
+.chat-agent-message details small { color: #8295a9; white-space: nowrap; }
+@keyframes chat-agent-spin { to { transform: rotate(360deg); } }
+
+.chat-stall-notice { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; width: min(92%, 460px); padding: 8px 9px; border: 1px solid #e4c591; border-radius: 8px; background: #fff9ee; color: #89653b; font-size: 10px; line-height: 1.5; }
+.chat-stall-notice p { margin: 0; }
+.chat-stall-notice button { min-height: 25px; padding: 0 8px; border: 1px solid #d6ab66; border-radius: 6px; background: #fff; color: #895e23; font: inherit; font-weight: 750; cursor: pointer; }
+.chat-stall-notice button:hover:not(:disabled), .chat-stall-notice button:focus-visible { border-color: #b98539; background: #fff1d6; outline: none; }
+.chat-stall-notice button:disabled { cursor: default; opacity: .6; }
 
 .assistant-tool-approval {
   display: grid;
@@ -1428,6 +1458,27 @@ h1 {
   font-size: 12px;
 }
 
+.voice-settings-grid input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid #ccd7e4;
+  border-radius: 7px;
+  background: #fff;
+  color: #42546d;
+  font: inherit;
+}
+
+.voice-settings-grid input:focus {
+  border-color: #74a2e2;
+  outline: 2px solid rgb(116 162 226 / 19%);
+}
+
+.voice-settings-grid input:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
 .voice-settings-grid select:focus {
   border-color: #74a2e2;
   outline: 2px solid rgb(116 162 226 / 19%);
@@ -2020,6 +2071,7 @@ h1 {
 .perception-privacy-note p { margin: 4px 0 0; color: var(--room-muted); font-size: 11px; line-height: 1.65; }
 .perception-settings-actions { display: flex; max-width: 780px; align-items: center; gap: 14px; margin-top: 16px; }
 .perception-settings-actions .voice-settings-note { margin: 0; }
+.voice-settings-actions .voice-settings-note { margin: 0; }
 
 .agent-permission-grid {
   display: grid;

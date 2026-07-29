@@ -15,6 +15,7 @@ use std::{
 };
 
 const PROVIDER: &str = "audio_chat_compatible";
+const LOCAL_PROVIDER: &str = "local_cosyvoice";
 const CAPABILITY: &str = "tts.synthesize";
 const MAX_TTS_TEXT_CHARS: usize = 6_000;
 const MAX_TTS_WAV_BYTES: usize = 20 * 1024 * 1024;
@@ -85,6 +86,19 @@ pub(crate) struct MimoTtsAdapter {
     auth_mode: ProviderAuthMode,
     api_key: Option<String>,
     recorder: Arc<dyn CallRecorder>,
+}
+
+pub(crate) struct LocalCosyVoiceAdapter {
+    client: reqwest::Client,
+    endpoint: Url,
+    recorder: Arc<dyn CallRecorder>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LocalTtsHealth {
+    pub(crate) ready: bool,
+    pub(crate) device: Option<String>,
+    pub(crate) sample_rate: Option<u32>,
 }
 
 impl MimoTtsAdapter {
@@ -229,6 +243,138 @@ impl MimoTtsAdapter {
     }
 }
 
+impl LocalCosyVoiceAdapter {
+    pub(crate) fn new(
+        base_url: &str,
+        recorder: Arc<dyn CallRecorder>,
+    ) -> Result<Self, TtsError> {
+        let endpoint = local_tts_endpoint(base_url)?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(90))
+            .build()
+            .map_err(|error| {
+                TtsError::new(
+                    FailureCategory::Network,
+                    format!("无法创建本地 CosyVoice 客户端：{error}"),
+                )
+            })?;
+        Ok(Self {
+            client,
+            endpoint,
+            recorder,
+        })
+    }
+
+    pub(crate) async fn synthesize(
+        &self,
+        request: TtsRequest,
+        cancellation: StreamCancellation,
+    ) -> Result<TtsResult, TtsError> {
+        validate_local_request(&request)?;
+        let call_id = self
+            .recorder
+            .begin(&CallStart {
+                provider: LOCAL_PROVIDER,
+                capability: CAPABILITY,
+                model: "Fun-CosyVoice3-0.5B".to_string(),
+            })
+            .map_err(storage_error)?;
+        let started = Instant::now();
+        let outcome = self.attempt(&request, &cancellation).await;
+        let latency = started.elapsed();
+        self.recorder
+            .finish(&call_id, &finish_record(&outcome, latency))
+            .map_err(storage_error)?;
+        outcome.map(|success| TtsResult {
+            audio_base64: success.audio_base64,
+            latency,
+        })
+    }
+
+    pub(crate) async fn health(base_url: &str) -> Result<LocalTtsHealth, TtsError> {
+        let endpoint = local_tts_health_endpoint(base_url)?;
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(8))
+            .build()
+            .map_err(local_health_error)?
+            .get(endpoint)
+            .send()
+            .await
+            .map_err(local_health_error)?;
+        if !response.status().is_success() {
+            return Err(TtsError::new(
+                FailureCategory::Provider,
+                format!("本地 CosyVoice 服务返回 HTTP {}。", response.status()),
+            ));
+        }
+        let payload = response
+            .json::<LocalTtsHealthResponse>()
+            .await
+            .map_err(|_| TtsError::new(FailureCategory::Protocol, "本地 CosyVoice 健康状态无法解析。"))?;
+        Ok(LocalTtsHealth {
+            ready: payload.ready,
+            device: payload.device.filter(|value| !value.trim().is_empty()),
+            sample_rate: payload.sample_rate,
+        })
+    }
+
+    async fn attempt(
+        &self,
+        request: &TtsRequest,
+        cancellation: &StreamCancellation,
+    ) -> Result<TtsSuccess, TtsError> {
+        if cancellation.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let send = self
+            .client
+            .post(self.endpoint.clone())
+            .json(&LocalTtsRequest { text: &request.text })
+            .send();
+        let cancelled = std::pin::pin!(cancellation.cancelled());
+        let send = std::pin::pin!(send);
+        let response = match select(cancelled, send).await {
+            Either::Left(_) => return Err(cancelled_error()),
+            Either::Right((response, _)) => response.map_err(request_error)?,
+        };
+        let status = response.status();
+        let body_limit = if status.is_success() {
+            MAX_TTS_WAV_BYTES
+        } else {
+            MAX_ERROR_BODY_BYTES
+        };
+        let body = read_bounded_body(response, cancellation, body_limit).await?;
+        if !status.is_success() {
+            return Err(status_error(status, &body));
+        }
+        validate_wav_bytes(&body)?;
+        Ok(TtsSuccess {
+            audio_base64: STANDARD.encode(body),
+            usage: MimoTtsUsage {
+                prompt_tokens: None,
+                completion_tokens: None,
+            },
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct LocalTtsRequest<'a> {
+    text: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalTtsHealthResponse {
+    ready: bool,
+    device: Option<String>,
+    sample_rate: Option<u32>,
+}
+
 #[derive(Serialize)]
 struct MimoTtsRequest<'a> {
     model: &'a str,
@@ -307,6 +453,22 @@ fn validate_request(request: &TtsRequest) -> Result<(), TtsError> {
     Ok(())
 }
 
+fn validate_local_request(request: &TtsRequest) -> Result<(), TtsError> {
+    if request.text.trim().is_empty() {
+        return Err(TtsError::new(
+            FailureCategory::InvalidRequest,
+            "TTS 文本不能为空。",
+        ));
+    }
+    if request.text.chars().count() > MAX_TTS_TEXT_CHARS {
+        return Err(TtsError::new(
+            FailureCategory::InvalidRequest,
+            format!("单次播报不能超过 {MAX_TTS_TEXT_CHARS} 个字符。"),
+        ));
+    }
+    Ok(())
+}
+
 fn tts_endpoint(base_url: &str) -> Result<Url, TtsError> {
     let base_url = crate::settings::normalize_provider_base_url(base_url)
         .map_err(|error| TtsError::new(FailureCategory::InvalidRequest, error))?;
@@ -323,6 +485,42 @@ fn tts_endpoint(base_url: &str) -> Result<Url, TtsError> {
             format!("无法构造 TTS 端点：{error}"),
         )
     })
+}
+
+fn local_tts_endpoint(base_url: &str) -> Result<Url, TtsError> {
+    local_tts_base_url(base_url)?.join("v1/tts").map_err(|error| {
+        TtsError::new(
+            FailureCategory::InvalidRequest,
+            format!("无法构造本地 CosyVoice 端点：{error}"),
+        )
+    })
+}
+
+fn local_tts_health_endpoint(base_url: &str) -> Result<Url, TtsError> {
+    local_tts_base_url(base_url)?.join("health").map_err(|error| {
+        TtsError::new(
+            FailureCategory::InvalidRequest,
+            format!("无法构造本地 CosyVoice 健康端点：{error}"),
+        )
+    })
+}
+
+fn local_tts_base_url(base_url: &str) -> Result<Url, TtsError> {
+    let base_url = base_url.trim().trim_end_matches('/');
+    let url = Url::parse(&format!("{base_url}/")).map_err(|error| {
+        TtsError::new(
+            FailureCategory::InvalidRequest,
+            format!("本地 CosyVoice 地址无效：{error}"),
+        )
+    })?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1") | Some("localhost") | Some("::1"));
+    if url.scheme() != "http" || !loopback || url.query().is_some() || url.fragment().is_some() {
+        return Err(TtsError::new(
+            FailureCategory::InvalidRequest,
+            "本地 CosyVoice 只能使用 HTTP 回环地址。",
+        ));
+    }
+    Ok(url)
 }
 
 async fn read_bounded_body(
@@ -439,6 +637,11 @@ fn validate_wav_base64(value: &str) -> Result<String, TtsError> {
     let bytes = STANDARD
         .decode(encoded)
         .map_err(|_| TtsError::new(FailureCategory::Protocol, "TTS WAV Base64 数据无效。"))?;
+    validate_wav_bytes(&bytes)?;
+    Ok(encoded.to_string())
+}
+
+fn validate_wav_bytes(bytes: &[u8]) -> Result<(), TtsError> {
     if bytes.len() > MAX_TTS_WAV_BYTES {
         return Err(TtsError::new(
             FailureCategory::Protocol,
@@ -451,7 +654,7 @@ fn validate_wav_base64(value: &str) -> Result<String, TtsError> {
             "TTS 返回的音频不是有效 WAV 容器。",
         ));
     }
-    Ok(encoded.to_string())
+    Ok(())
 }
 
 fn status_error(status: StatusCode, body: &[u8]) -> TtsError {
@@ -490,6 +693,20 @@ fn request_error(error: reqwest::Error) -> TtsError {
         TtsError::new(
             FailureCategory::Network,
             format!("TTS Provider 网络请求失败：{error}"),
+        )
+    }
+}
+
+fn local_health_error(error: reqwest::Error) -> TtsError {
+    if error.is_timeout() {
+        TtsError::new(
+            FailureCategory::Timeout,
+            "本地 CosyVoice 健康检查超时；请确认服务已启动。",
+        )
+    } else {
+        TtsError::new(
+            FailureCategory::Network,
+            format!("无法连接本地 CosyVoice 服务：{error}"),
         )
     }
 }

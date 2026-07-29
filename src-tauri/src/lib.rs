@@ -30,7 +30,7 @@ use provider::chat::{
     CallRecorder, ChatMessage, ChatRequest, ChatRole, ChatStreamEvent, FailureCategory,
     OpenAiChatAdapter, StreamCancellation,
 };
-use provider::tts::{MimoTtsAdapter, TtsRequest};
+use provider::tts::{LocalCosyVoiceAdapter, MimoTtsAdapter, TtsRequest};
 use provider::vision::{OpenAiVisionAdapter, VisionRequest};
 use serde::{Deserialize, Serialize};
 use std::sync::{
@@ -667,6 +667,8 @@ struct AudioSettingsView {
     recognition_language: String,
     tts_enabled: bool,
     tts_voice: String,
+    tts_engine: settings::TtsEngine,
+    local_tts_url: String,
     persistence_warning: Option<String>,
 }
 
@@ -678,6 +680,17 @@ struct AudioSettingsInput {
     recognition_language: String,
     tts_enabled: bool,
     tts_voice: String,
+    tts_engine: settings::TtsEngine,
+    local_tts_url: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalTtsStatusView {
+    ready: bool,
+    message: String,
+    device: Option<String>,
+    sample_rate: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -1711,6 +1724,8 @@ fn get_audio_settings(state: State<'_, ProviderState>) -> AudioSettingsView {
         recognition_language: persisted.audio.recognition_language.clone(),
         tts_enabled: persisted.audio.tts_enabled,
         tts_voice: persisted.audio.tts_voice.clone(),
+        tts_engine: persisted.audio.tts_engine,
+        local_tts_url: persisted.audio.local_tts_url.clone(),
         persistence_warning: state
             .load_warning
             .lock()
@@ -1728,6 +1743,7 @@ fn save_audio_settings(
     let recognition_language =
         settings::normalize_recognition_language(&input.recognition_language)?;
     let tts_voice = settings::normalize_tts_voice(&input.tts_voice)?;
+    let local_tts_url = settings::normalize_local_tts_url(&input.local_tts_url)?;
     let updated = {
         let persisted = state.settings.lock().expect("audio settings lock");
         let mut persisted = persisted.clone();
@@ -1736,10 +1752,45 @@ fn save_audio_settings(
         persisted.audio.recognition_language = recognition_language;
         persisted.audio.tts_enabled = input.tts_enabled;
         persisted.audio.tts_voice = tts_voice;
+        persisted.audio.tts_engine = input.tts_engine;
+        persisted.audio.local_tts_url = local_tts_url;
         persisted
     };
     state.persist_settings(updated)?;
     Ok(get_audio_settings(state))
+}
+
+#[tauri::command]
+async fn get_local_tts_status(
+    state: State<'_, ProviderState>,
+) -> Result<LocalTtsStatusView, String> {
+    let url = state
+        .settings
+        .lock()
+        .expect("audio settings lock")
+        .audio
+        .local_tts_url
+        .clone();
+    Ok(match LocalCosyVoiceAdapter::health(&url).await {
+        Ok(health) if health.ready => LocalTtsStatusView {
+            ready: true,
+            message: "本地 CosyVoice 已就绪。".to_string(),
+            device: health.device,
+            sample_rate: health.sample_rate,
+        },
+        Ok(_) => LocalTtsStatusView {
+            ready: false,
+            message: "本地 CosyVoice 正在启动。".to_string(),
+            device: None,
+            sample_rate: None,
+        },
+        Err(error) => LocalTtsStatusView {
+            ready: false,
+            message: error.message,
+            device: None,
+            sample_rate: None,
+        },
+    })
 }
 
 #[tauri::command]
@@ -2927,7 +2978,7 @@ async fn synthesize_tts(
         return Err("TTS 请求标识无效，请重试。".to_string());
     }
 
-    let (tts_route, voice) = {
+    let (tts_route, voice, engine, local_tts_url) = {
         let persisted = provider_state.settings.lock().expect("audio settings lock");
         if !persisted.audio.tts_enabled {
             return Err("播放回复已关闭，请先在阿洛娜的房间中启用。".to_string());
@@ -2935,24 +2986,42 @@ async fn synthesize_tts(
         (
             persisted.model_routes.tts.clone(),
             persisted.audio.tts_voice.clone(),
+            persisted.audio.tts_engine,
+            persisted.audio.local_tts_url.clone(),
         )
     };
-    let model = tts_route
-        .model
-        .clone()
-        .ok_or_else(|| "尚未选择 TTS 模型，请在设置的模型编队中保存。".to_string())?;
-    let api_key = route_api_key(ModelRouteId::Tts, &tts_route)?.0;
     let storage = match &storage_state.0 {
         Ok(storage) => Arc::clone(storage),
         Err(error) => return Err(format!("Provider 调用记录服务不可用：{error}")),
     };
     let recorder: Arc<dyn CallRecorder> = storage;
-    let adapter = MimoTtsAdapter::new(&tts_route.base_url, tts_route.auth_mode, api_key, recorder)
-        .map_err(|error| error.message)?;
     let cancellation = tts_state.begin(request_id)?;
-    let result = adapter
-        .synthesize(TtsRequest::new(model, input.text, voice), cancellation)
-        .await;
+    let result = match engine {
+        settings::TtsEngine::Mimo => {
+            let model = tts_route
+                .model
+                .clone()
+                .ok_or_else(|| "尚未选择 TTS 模型，请在设置的模型编队中保存。".to_string())?;
+            let api_key = route_api_key(ModelRouteId::Tts, &tts_route)?.0;
+            let adapter = MimoTtsAdapter::new(
+                &tts_route.base_url,
+                tts_route.auth_mode,
+                api_key,
+                recorder,
+            )
+            .map_err(|error| error.message)?;
+            adapter
+                .synthesize(TtsRequest::new(model, input.text, voice), cancellation)
+                .await
+        }
+        settings::TtsEngine::LocalCosyVoice => {
+            let adapter = LocalCosyVoiceAdapter::new(&local_tts_url, recorder)
+                .map_err(|error| error.message)?;
+            adapter
+                .synthesize(TtsRequest::new("local-cosyvoice", input.text, "local"), cancellation)
+                .await
+        }
+    };
     tts_state.finish(request_id);
 
     result
@@ -4294,6 +4363,7 @@ pub fn run() {
             save_model_route,
             get_audio_settings,
             save_audio_settings,
+            get_local_tts_status,
             get_perception_settings,
             save_perception_settings,
             get_proactive_settings,

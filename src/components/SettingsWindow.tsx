@@ -72,6 +72,13 @@ type ActionDirectory = {
   persistenceWarning: string | null;
 };
 
+type LocalTtsStatus = {
+  ready: boolean;
+  message: string;
+  device: string | null;
+  sampleRate: number | null;
+};
+
 type HermesRuntimeStatus = {
   phase: "idle" | "installing" | "starting" | "ready" | "error";
   message: string;
@@ -108,6 +115,13 @@ const defaultWebSearchSettings: WebSearchSettings = {
 const defaultActionDirectory: ActionDirectory = {
   directory: null,
   persistenceWarning: null,
+};
+
+const defaultLocalTtsStatus: LocalTtsStatus = {
+  ready: false,
+  message: "尚未检查本地语音服务。",
+  device: null,
+  sampleRate: null,
 };
 
 const defaultProviderSettings: ProviderSettings = {
@@ -178,11 +192,14 @@ export function SettingsWindow() {
   const [audioInputs, setAudioInputs] = useState<AudioInputDevice[]>([]);
   const [audioMessage, setAudioMessage] = useState("正在读取声音设置…");
   const [isAudioLoading, setIsAudioLoading] = useState(false);
+  const [localTtsStatus, setLocalTtsStatus] = useState<LocalTtsStatus>(defaultLocalTtsStatus);
+  const [isLocalTtsChecking, setIsLocalTtsChecking] = useState(false);
   const [perceptionSettings, setPerceptionSettings] = useState<PerceptionSettings>(defaultPerceptionSettings);
   const [perceptionMessage, setPerceptionMessage] = useState("正在读取屏幕感知设置…");
   const [isPerceptionLoading, setIsPerceptionLoading] = useState(false);
   const didLoadProvider = useRef(false);
   const didLoadAudio = useRef(false);
+  const hasEditedAudio = useRef(false);
   const didLoadPerception = useRef(false);
 
   const refreshAudioInputs = useCallback(async () => {
@@ -201,6 +218,25 @@ export function SettingsWindow() {
       setIsAudioLoading(false);
     }
   }, []);
+
+  const refreshLocalTtsStatus = useCallback(async () => {
+    if (!nativeRuntime) return;
+
+    setIsLocalTtsChecking(true);
+    try {
+      const status = await invoke<LocalTtsStatus>("get_local_tts_status");
+      setLocalTtsStatus(status);
+    } catch (error) {
+      setLocalTtsStatus({
+        ready: false,
+        message: error instanceof Error ? error.message : String(error),
+        device: null,
+        sampleRate: null,
+      });
+    } finally {
+      setIsLocalTtsChecking(false);
+    }
+  }, [nativeRuntime]);
 
   const refreshRelationshipState = useCallback(async () => {
     if (!nativeRuntime) {
@@ -305,6 +341,7 @@ export function SettingsWindow() {
 
     void invoke<AudioSettings>("get_audio_settings")
       .then((settings) => {
+        if (hasEditedAudio.current) return;
         setAudioSettings(settings);
         if (settings.persistenceWarning) {
           setAudioMessage(settings.persistenceWarning);
@@ -313,6 +350,12 @@ export function SettingsWindow() {
       .catch(() => setAudioMessage("无法读取声音设置"));
     void refreshAudioInputs();
   }, [nativeRuntime, refreshAudioInputs]);
+
+  useEffect(() => {
+    if (audioSettings.ttsEngine === "local_cosy_voice") {
+      void refreshLocalTtsStatus();
+    }
+  }, [audioSettings.ttsEngine, refreshLocalTtsStatus]);
 
   useEffect(() => {
     if (didLoadPerception.current) return;
@@ -384,27 +427,41 @@ export function SettingsWindow() {
     }
   };
 
-  const saveAudioSettings = async () => {
+  const saveAudioSettings = async (settingsToSave = audioSettings) => {
     if (!nativeRuntime) return;
 
     setIsAudioLoading(true);
     try {
       const saved = await invoke<AudioSettings>("save_audio_settings", {
         input: {
-          microphoneEnabled: audioSettings.microphoneEnabled,
-          inputDeviceId: audioSettings.inputDeviceId,
-          recognitionLanguage: audioSettings.recognitionLanguage,
-          ttsEnabled: audioSettings.ttsEnabled,
-          ttsVoice: audioSettings.ttsVoice,
+          microphoneEnabled: settingsToSave.microphoneEnabled,
+          inputDeviceId: settingsToSave.inputDeviceId,
+          recognitionLanguage: settingsToSave.recognitionLanguage,
+          ttsEnabled: settingsToSave.ttsEnabled,
+          ttsVoice: settingsToSave.ttsVoice,
+          ttsEngine: settingsToSave.ttsEngine,
+          localTtsUrl: settingsToSave.localTtsUrl,
         },
       });
       setAudioSettings(saved);
-      setAudioMessage("声音设置已保存；下一次按住说话或收到回复时立即生效。");
+      if (saved.ttsEngine === "local_cosy_voice") {
+        await refreshLocalTtsStatus();
+        setAudioMessage("声音设置已保存。本地 CosyVoice 会在下一条回复时生效。");
+      } else {
+        setAudioMessage("声音设置已保存；下一次按住说话或收到回复时立即生效。");
+      }
     } catch (error) {
       setAudioMessage(error instanceof Error ? error.message : String(error));
     } finally {
       setIsAudioLoading(false);
     }
+  };
+
+  const changeTtsEngine = (ttsEngine: AudioSettings["ttsEngine"]) => {
+    hasEditedAudio.current = true;
+    const next = { ...audioSettings, ttsEngine };
+    setAudioSettings(next);
+    void saveAudioSettings(next);
   };
 
   const saveSelectedPerceptionMode = async () => {
@@ -522,8 +579,10 @@ export function SettingsWindow() {
     { name: "情绪评估", model: emotionRoute.model, state: emotionRoute.model ? "受控语义评估" : "未配置，保持中性", tone: emotionRoute.model ? "ready" : "idle", icon: Heart },
     {
       name: "语音合成",
-      model: ttsRoute.model,
-      state: audioSettings.ttsEnabled ? "回复播报已开启" : "可用，当前关闭",
+      model: audioSettings.ttsEngine === "local_cosy_voice" ? "CosyVoice 3（本地）" : ttsRoute.model,
+      state: audioSettings.ttsEngine === "local_cosy_voice"
+        ? (localTtsStatus.ready ? "本地 GPU 已就绪" : localTtsStatus.message)
+        : (audioSettings.ttsEnabled ? "回复播报已开启" : "可用，当前关闭"),
       tone: "ready",
     },
     { name: "语音识别", model: "Whisper.cpp（本地）", state: "PTT 已验证", tone: "ready" },
@@ -838,6 +897,64 @@ export function SettingsWindow() {
                 <span />
               </button>
             </section>
+            <section className="voice-settings-card" aria-label="语音合成设置">
+              <div className="voice-settings-card__heading">
+                <span><Volume2 size={18} aria-hidden="true" /></span>
+                <div>
+                  <strong>回复声音</strong>
+                  <p>本地模式只在这台电脑上处理回复文本和音频。</p>
+                </div>
+              </div>
+              <div className="voice-settings-grid">
+                <label>
+                  <span>语音引擎</span>
+                  <select
+                    value={audioSettings.ttsEngine}
+                    disabled={isAudioLoading}
+                    onChange={(event) => changeTtsEngine(event.target.value as AudioSettings["ttsEngine"])}
+                  >
+                    <option value="mimo">MiMo 云端</option>
+                    <option value="local_cosy_voice">本地 CosyVoice（GPU）</option>
+                  </select>
+                </label>
+                {audioSettings.ttsEngine === "local_cosy_voice" ? (
+                  <label>
+                    <span>本地服务地址</span>
+                    <input
+                      value={audioSettings.localTtsUrl}
+                      disabled={isAudioLoading}
+                      spellCheck={false}
+                      onChange={(event) =>
+                        setAudioSettings((current) => ({ ...current, localTtsUrl: event.target.value }))
+                      }
+                    />
+                  </label>
+                ) : (
+                  <label>
+                    <span>云端音色</span>
+                    <input value="冰糖" disabled readOnly />
+                  </label>
+                )}
+              </div>
+              {audioSettings.ttsEngine === "local_cosy_voice" && (
+                <div className="voice-settings-actions">
+                  <button
+                    className="room-secondary-button"
+                    type="button"
+                    disabled={isLocalTtsChecking || isAudioLoading}
+                    onClick={() => void refreshLocalTtsStatus()}
+                  >
+                    <RefreshCw className={isLocalTtsChecking ? "spin" : undefined} size={15} aria-hidden="true" />
+                    检查服务
+                  </button>
+                  <p className="voice-settings-note" aria-live="polite">
+                    {localTtsStatus.ready
+                      ? `${localTtsStatus.device ?? "本地 GPU"} · ${localTtsStatus.sampleRate ? `${localTtsStatus.sampleRate / 1000} kHz` : "已就绪"}`
+                      : localTtsStatus.message}
+                  </p>
+                </div>
+              )}
+            </section>
             <section className="voice-settings-card" aria-label="语音识别设置">
               <div className="voice-settings-card__heading">
                 <span><Mic2 size={18} aria-hidden="true" /></span>
@@ -892,12 +1009,16 @@ export function SettingsWindow() {
                   <RefreshCw className={isAudioLoading ? "spin" : undefined} size={15} aria-hidden="true" />
                   刷新设备
                 </button>
-                <button className="room-primary-button" type="button" disabled={isAudioLoading} onClick={saveAudioSettings}>
+                <button className="room-primary-button" type="button" disabled={isAudioLoading} onClick={() => void saveAudioSettings()}>
                   保存声音设置
                 </button>
               </div>
               <p className="voice-settings-note" aria-live="polite">{audioMessage}</p>
-              <p className="voice-settings-footnote">首次使用后可刷新麦克风列表。回复播报使用预置音色“冰糖”。</p>
+              <p className="voice-settings-footnote">
+                {audioSettings.ttsEngine === "local_cosy_voice"
+                  ? "CosyVoice 使用已授权的阿洛娜参考音色；服务仅接受本机回环连接。"
+                  : "首次使用后可刷新麦克风列表。回复播报使用预置音色“冰糖”。"}
+              </p>
             </section>
           </>
         )}

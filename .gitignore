@@ -27,3 +27,7 @@ Thumbs.db
 Desktop.ini
 /.tmp-*
 /.tmp-core/
+
+# Local CosyVoice runtime and its embedded upstream checkout
+/voice/.venv/
+/voice/CosyVoice/

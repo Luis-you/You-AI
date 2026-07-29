@@ -4,6 +4,9 @@ import {
   MessageCircle,
   Mic,
   Plus,
+  CircleAlert,
+  CircleCheck,
+  LoaderCircle,
   SendHorizontal,
   Settings2,
   Sparkles,
@@ -25,6 +28,7 @@ import { MAX_PTT_DURATION_MS, PttRecorder } from "../audio/pttRecorder";
 import { TtsPlayer, type TtsPlaybackState } from "../audio/ttsPlayer";
 import { hermesGateway, type HermesHistoryMessage, type HermesSessionSummary } from "../hermes/gateway";
 import { AgentSettingsDialog } from "./AgentSettingsDialog";
+import { ChatMarkdown } from "./ChatMarkdown";
 import type { AvatarCue } from "./Live2DCanvas";
 
 type PttTranscription = { content: string };
@@ -46,6 +50,15 @@ type ChatMessage = {
   role: "user" | "assistant" | "agent" | "approval" | "error";
   content: string;
   approval?: AssistantToolApproval;
+  activity?: ToolActivity;
+};
+type ToolActivityStatus = "running" | "completed" | "failed";
+type ToolActivity = {
+  status: ToolActivityStatus;
+  tools: Array<{ name: string; count: number; failed: boolean }>;
+  eventCount: number;
+  startedAt: number;
+  completedAt?: number;
 };
 type ChatPanelProps = {
   variant?: "quick" | "detail";
@@ -53,6 +66,7 @@ type ChatPanelProps = {
   onAvatarCueChange: (cue: AvatarCue) => void;
   onSpeechLevelChange: (level: number | null) => void;
 };
+const STALL_NOTICE_MS = 45_000;
 
 const createRequestId = () =>
   typeof crypto.randomUUID === "function"
@@ -98,6 +112,37 @@ function conversationTime(timestamp: number): string {
   return date.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
+function toolActivityName(payload: Record<string, unknown>) {
+  const raw = String(payload.name ?? payload.tool_name ?? payload.tool ?? payload.label ?? "工具调用").trim();
+  const normalized = raw.toLowerCase().replace(/[\s-]+/g, "_");
+  const names: Record<string, string> = {
+    terminal: "本机命令", command: "本机命令", shell: "本机命令",
+    write_file: "写入文件", read_file: "读取文件", search_files: "查找文件",
+    process: "管理进程", browser: "浏览网页", web_search: "搜索网页",
+  };
+  return names[normalized] ?? (raw.replace(/[_-]+/g, " ") || "工具调用");
+}
+
+function toolActivityKey(payload: Record<string, unknown>, name: string) {
+  const id = String(payload.tool_call_id ?? payload.call_id ?? payload.invocation_id ?? payload.id ?? "").trim();
+  return id ? `${name}:${id}` : name;
+}
+
+function isFailedToolEvent(eventType: string, payload: Record<string, unknown>) {
+  const status = String(payload.status ?? payload.state ?? "").toLowerCase();
+  return /(?:error|fail|denied|cancel)/.test(eventType.toLowerCase()) || /^(?:error|failed|denied|cancelled)$/.test(status);
+}
+
+function startsToolInvocation(eventType: string) {
+  return /(?:start|call|invoke|request)/.test(eventType.toLowerCase());
+}
+
+function formatElapsed(milliseconds: number) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1_000));
+  if (seconds < 60) return `${seconds} 秒`;
+  return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
+
 export function ChatPanel({
   variant = "quick",
   clickThrough = false,
@@ -109,6 +154,9 @@ export function ChatPanel({
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
+  const [lastProgressAt, setLastProgressAt] = useState<number | null>(null);
+  const [clock, setClock] = useState(Date.now());
+  const [isInterrupting, setIsInterrupting] = useState(false);
   const [isHistoryLoading, setIsHistoryLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [voiceState, setVoiceState] = useState<"idle" | "recording" | "transcribing">("idle");
@@ -124,6 +172,12 @@ export function ChatPanel({
   const feedRef = useRef<HTMLDivElement>(null);
   const activeRequestIdRef = useRef<string | null>(null);
   const activeReplyTextRef = useRef("");
+  const toolActivityRef = useRef<{
+    requestId: string;
+    tools: Map<string, { name: string; count: number; failed: boolean }>;
+    eventCount: number;
+    startedAt: number;
+  } | null>(null);
   const hermesSessionKeyRef = useRef(`chat-${createRequestId()}`);
   const recorderRef = useRef<PttRecorder | null>(null);
   const ttsPlayerRef = useRef<TtsPlayer | null>(null);
@@ -132,6 +186,8 @@ export function ChatPanel({
   const pttTimeoutRef = useRef<number | null>(null);
   const nativeRuntime = isTauri();
   const isStreaming = activeRequestId !== null;
+  const silenceMs = lastProgressAt === null ? 0 : Math.max(0, clock - lastProgressAt);
+  const showStallNotice = isStreaming && silenceMs >= STALL_NOTICE_MS;
   const isChatUnavailable = clickThrough || isHistoryLoading || historyError !== null;
 
   const refreshConversations = useCallback(async () => {
@@ -201,11 +257,41 @@ export function ChatPanel({
   }, [nativeRuntime, onAvatarCueChange, onSpeechLevelChange]);
 
   useEffect(() => {
+    if (!isStreaming || lastProgressAt === null) return;
+    setClock(Date.now());
+    const timer = window.setInterval(() => setClock(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [isStreaming, lastProgressAt]);
+
+  useEffect(() => {
     if (!nativeRuntime) return;
 
     return hermesGateway.onEvent((event) => {
       if (activeRequestIdRef.current === null) return;
       const requestId = activeRequestIdRef.current;
+      if (event.type !== "gateway.connected" && event.type !== "gateway.disconnected") {
+        setLastProgressAt(Date.now());
+      }
+      const updateToolActivity = (status: "running" | "completed" | "failed") => {
+        const activity = toolActivityRef.current;
+        if (!activity || activity.requestId !== requestId) return;
+        const effectiveStatus = status === "completed" && Array.from(activity.tools.values()).some((tool) => tool.failed)
+          ? "failed"
+          : status;
+        const structuredActivity: ToolActivity = {
+          status: effectiveStatus,
+          tools: Array.from(activity.tools.values()),
+          eventCount: activity.eventCount,
+          startedAt: activity.startedAt,
+          completedAt: effectiveStatus === "running" ? undefined : Date.now(),
+        };
+        const id = `tool-${requestId}`;
+        setMessages((current) => {
+          const index = current.findIndex((message) => message.id === id);
+          if (index === -1) return [...current, { id, role: "agent", content: "", activity: structuredActivity }];
+          return current.map((message) => message.id === id ? { ...message, activity: structuredActivity } : message);
+        });
+      };
       if (event.type === "message.delta") {
         const content = String(event.payload.delta ?? event.payload.content ?? event.payload.text ?? "");
         if (!content) return;
@@ -217,6 +303,7 @@ export function ChatPanel({
         return;
       }
       if (event.type === "message.complete") {
+        updateToolActivity(event.payload.status === "error" ? "failed" : "completed");
         // Hermes may intentionally suppress token deltas for short answers and
         // deliver the entire reply in the terminal event.
         const content = String(event.payload.text ?? event.payload.content ?? event.payload.message ?? "");
@@ -229,12 +316,36 @@ export function ChatPanel({
         return;
       }
       if (event.type.startsWith("tool.")) {
-        const detail = String(event.payload.label ?? event.payload.message ?? event.payload.name ?? "正在执行工具");
-        setMessages((current) => [...current, {
-          id: `tool-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          role: "agent",
-          content: detail,
-        }]);
+        const name = toolActivityName(event.payload);
+        const key = toolActivityKey(event.payload, name);
+        const failed = isFailedToolEvent(event.type, event.payload);
+        const activity = toolActivityRef.current;
+        if (!activity || activity.requestId !== requestId) {
+          toolActivityRef.current = {
+            requestId,
+            tools: new Map([[key, { name, count: 1, failed }]]),
+            eventCount: 1,
+            startedAt: Date.now(),
+          };
+        } else {
+          const previous = activity.tools.get(key);
+          if (previous) {
+            activity.tools.set(key, {
+              ...previous,
+              count: key === name && startsToolInvocation(event.type) ? previous.count + 1 : previous.count,
+              failed: previous.failed || failed,
+            });
+          } else {
+            activity.tools.set(key, { name, count: 1, failed });
+          }
+          activity.eventCount += 1;
+        }
+        const hasFailedTool = Array.from(toolActivityRef.current?.tools.values() ?? []).some((tool) => tool.failed);
+        updateToolActivity(hasFailedTool ? "failed" : "running");
+        return;
+      }
+      if (event.type === "error") {
+        updateToolActivity("failed");
         return;
       }
       if (event.type === "approval.request") {
@@ -419,8 +530,10 @@ export function ChatPanel({
     const requestId = createRequestId();
     setDraft("");
     activeReplyTextRef.current = "";
+    toolActivityRef.current = null;
     activeRequestIdRef.current = requestId;
     setActiveRequestId(requestId);
+    setLastProgressAt(Date.now());
     onAvatarCueChange("thinking");
     setMessages((current) => [
       ...current,
@@ -430,6 +543,7 @@ export function ChatPanel({
 
     try {
       const persistentSessionId = await hermesGateway.submit(hermesSessionKeyRef.current, message);
+      if (activeRequestIdRef.current !== requestId) return;
       setActiveConversationId(persistentSessionId);
       void refreshConversations();
       setMessages((current) =>
@@ -444,6 +558,7 @@ export function ChatPanel({
         void speakReply(reply);
       }
     } catch (error) {
+      if (activeRequestIdRef.current !== requestId) return;
       setMessages((current) =>
         current.map((item) =>
           item.id === "assistant-" + requestId
@@ -455,6 +570,8 @@ export function ChatPanel({
       if (activeRequestIdRef.current === requestId) {
         activeRequestIdRef.current = null;
         setActiveRequestId(null);
+        setLastProgressAt(null);
+        setIsInterrupting(false);
         onAvatarCueChange("idle");
       }
     }
@@ -462,13 +579,30 @@ export function ChatPanel({
 
   const cancel = async () => {
     if (!activeRequestId || !nativeRuntime) return;
+    const requestId = activeRequestId;
+    setIsInterrupting(true);
     try {
       await hermesGateway.interrupt(hermesSessionKeyRef.current);
     } catch (error) {
-      setMessages((current) => [
-        ...current,
-        { id: "error-" + Date.now(), role: "error", content: describeFailure(error) },
-      ]);
+      setMessages((current) => current.map((message) =>
+        message.id === "assistant-" + requestId && !message.content
+          ? { ...message, content: "停止请求未确认，已恢复输入；后台任务可能仍在运行。" }
+          : message,
+      ));
+    } finally {
+      hermesGateway.abandon(hermesSessionKeyRef.current);
+      if (activeRequestIdRef.current === requestId) {
+        activeRequestIdRef.current = null;
+        setActiveRequestId(null);
+        setLastProgressAt(null);
+        onAvatarCueChange("idle");
+        setMessages((current) => current.map((message) =>
+          message.id === "assistant-" + requestId && !message.content
+            ? { ...message, content: "已停止本轮处理。" }
+            : message,
+        ));
+      }
+      setIsInterrupting(false);
     }
   };
 
@@ -590,11 +724,41 @@ export function ChatPanel({
         return renderApprovalCard(message.approval, message.id);
       }
       if (message.role === "agent") {
+        if (message.activity) {
+          const { status, tools, eventCount, startedAt, completedAt } = message.activity;
+          const operationCount = tools.reduce((total, tool) => total + tool.count, 0);
+          const failedCount = tools.filter((tool) => tool.failed).length;
+          const terminalOnly = tools.length > 0 && tools.every((tool) => tool.name === "本机命令");
+          const singleToolName = tools.length === 1 ? tools[0].name : null;
+          const title = terminalOnly
+            ? status === "running"
+              ? "正在运行终端命令"
+              : status === "completed"
+                ? (operationCount === 1 ? "已运行终端命令" : `已运行 ${operationCount} 条终端命令`)
+                : (operationCount === 1 ? "终端命令未完成" : `${operationCount} 条终端命令中有 ${failedCount || 1} 条未完成`)
+            : status === "running"
+              ? (singleToolName ? `正在使用${singleToolName}` : `正在使用 ${operationCount} 个工具`)
+              : status === "completed"
+                ? (singleToolName ? `已使用${singleToolName}` : `已使用 ${operationCount} 个工具`)
+                : (singleToolName ? `${singleToolName}未完成` : `${operationCount} 个工具中有 ${failedCount || 1} 个未完成`);
+          const StatusIcon = status === "running" ? LoaderCircle : status === "completed" ? CircleCheck : CircleAlert;
+          const elapsed = formatElapsed((completedAt ?? clock) - startedAt);
+          return (
+            <article key={message.id} className={`chat-agent-message chat-agent-message--${status}`} aria-label="Agent 工具活动">
+              <header><StatusIcon size={14} aria-hidden="true" /><strong>{title}</strong><small>{elapsed}</small></header>
+              <p>{status === "running" ? "阿洛娜正在处理，请稍候。" : status === "completed" ? "任务步骤已执行完毕。" : "部分步骤没有完成，可查看详情。"}</p>
+              <details>
+                <summary>查看操作详情（{eventCount} 条事件）</summary>
+                <ul>{tools.map((tool, index) => <li key={`${tool.name}-${index}`}><span>{tool.name}{tool.failed ? "（未完成）" : ""}</span><small>{tool.count} 次</small></li>)}</ul>
+              </details>
+            </article>
+          );
+        }
         const lines = message.content
           .split("\n")
           .map((line) => line.trim())
           .filter(Boolean);
-        const heading = lines[0] === "本次 Agent 活动" ? lines.shift() : "正在处理";
+        const heading = lines[0] === "本次 Agent 活动" ? lines.shift() : "Agent 状态";
         return (
           <article key={message.id} className="chat-agent-message" aria-label="Agent 活动">
             <header><Sparkles size={14} aria-hidden="true" /><strong>{heading}</strong></header>
@@ -603,7 +767,7 @@ export function ChatPanel({
         );
       }
       return (
-        <p
+        <article
           key={message.id}
           className={[
             "chat-bubble",
@@ -613,8 +777,8 @@ export function ChatPanel({
             .filter(Boolean)
             .join(" ")}
         >
-          {message.content || "正在组织语言…"}
-        </p>
+          {message.role === "assistant" && message.content ? <ChatMarkdown content={message.content} /> : message.content || "正在组织语言…"}
+        </article>
       );
     });
   };
@@ -630,6 +794,18 @@ export function ChatPanel({
       </footer>
     </article>
   );
+
+  const renderStallNotice = () => {
+    if (!showStallNotice) return null;
+    const seconds = Math.floor(silenceMs / 1_000);
+    return (
+      <aside className="chat-stall-notice" role="alert">
+        <CircleAlert size={15} aria-hidden="true" />
+        <p>已 {seconds} 秒没有新的进展，可能卡住了。你可以停止后重试。</p>
+        <button type="button" disabled={isInterrupting} onClick={() => void cancel()}>{isInterrupting ? "停止中…" : "停止"}</button>
+      </aside>
+    );
+  };
 
   const renderComposer = (compact = false) => (
     <form className={`chat-composer${compact ? " chat-composer--quick" : ""}`} onSubmit={submit}>
@@ -787,6 +963,7 @@ export function ChatPanel({
           </header>
            <div ref={feedRef} className="chat-feed chat-feed--detail" aria-live="polite" aria-label="聊天记录">
              {renderMessages()}
+             {renderStallNotice()}
            </div>
            <div className="chat-detail__composer-area">
              {renderComposer()}

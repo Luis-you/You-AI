@@ -4,6 +4,8 @@ export type AudioSettings = {
   recognitionLanguage: "zh" | "auto";
   ttsEnabled: boolean;
   ttsVoice: "冰糖";
+  ttsEngine: "mimo" | "local_cosy_voice";
+  localTtsUrl: string;
   persistenceWarning: string | null;
 };
 
@@ -18,6 +20,8 @@ export const defaultAudioSettings: AudioSettings = {
   recognitionLanguage: "zh",
   ttsEnabled: false,
   ttsVoice: "冰糖",
+  ttsEngine: "mimo",
+  localTtsUrl: "http://127.0.0.1:17860",
   persistenceWarning: null,
 };
 
