@@ -34,12 +34,6 @@ type MemoryExportResult = {
 };
 
 type MemoryIndexRebuildResult = { indexedCount: number };
-type MemoryExtractionStatus = {
-  decision: "accepted" | "rejected_sensitive" | "rejected_policy" | "rejected_duplicate" | "rejected_invalid" | "failed";
-  reasonCode: string;
-  extractor: string;
-  createdAt: string;
-};
 type MemoryAction = "correct" | "delete" | "export" | "rebuild" | null;
 
 const memoryTypeLabels: Record<MemoryRecord["memoryType"], string> = {
@@ -70,33 +64,8 @@ function displayTime(value: string) {
   }).format(timestamp);
 }
 
-function extractionStatusMessage(status: MemoryExtractionStatus | null, memoryCount: number) {
-  const count = memoryCount > 0 ? `当前共 ${memoryCount} 条。` : "当前还没有可管理的长期记忆。";
-  if (!status) return count;
-
-  switch (status.reasonCode) {
-    case "accepted":
-      return `最近一次对话已生成长期记忆。${count}`;
-    case "duplicate":
-      return `最近一次候选与已有记忆重复，没有新增。${count}`;
-    case "no_candidate":
-      return `最近一次对话没有足够稳定的信息需要长期保存。${count}`;
-    case "candidate_low_confidence":
-      return `最近一次候选未达到长期记忆阈值，没有保存。${count}`;
-    case "sensitive_source":
-    case "sensitive_candidate":
-      return `最近一次候选涉及敏感信息，已在本机拒绝保存。${count}`;
-    case "explicit_private":
-      return `最近一次对话包含“不保存”指令，未生成长期记忆。${count}`;
-    case "provider_configuration_failed":
-      return `记忆提炼路由尚未配置完整，请检查模型编队。${count}`;
-    case "provider_request_failed":
-      return `最近一次记忆提炼请求失败，请检查记忆路由或稍后重试。${count}`;
-    default:
-      return status.decision === "failed"
-        ? `最近一次记忆提炼未完成。${count}`
-        : `最近一次候选未通过长期记忆规则。${count}`;
-  }
+function memoryCountMessage(memoryCount: number) {
+  return memoryCount > 0 ? `当前共 ${memoryCount} 条。` : "当前还没有可管理的长期记忆。";
 }
 
 export function MemoryManager() {
@@ -120,12 +89,9 @@ export function MemoryManager() {
 
     setIsLoading(true);
     try {
-      const [loaded, extractionStatus] = await Promise.all([
-        invoke<MemoryRecord[]>("list_memories"),
-        invoke<MemoryExtractionStatus | null>("get_memory_extraction_status").catch(() => null),
-      ]);
+      const loaded = await invoke<MemoryRecord[]>("list_memories");
       setMemories(loaded);
-      setMessage(extractionStatusMessage(extractionStatus, loaded.length));
+      setMessage(memoryCountMessage(loaded.length));
     } catch (error) {
       setMessage(errorMessage(error));
     } finally {

@@ -1,6 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
-  BotMessageSquare,
   Braces,
   Check,
   Eye,
@@ -9,13 +8,13 @@ import {
   Mic2,
   RefreshCw,
   ScanSearch,
+  ScrollText,
   Search,
-  Sparkles,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 export type ProviderAuthMode = "api_key" | "bearer" | "none";
-export type ModelRouteId = "chat" | "memory" | "code" | "vision" | "tts" | "emotion";
+export type ModelRouteId = "code" | "vision" | "tts" | "emotion";
 
 export type ModelRoute = {
   id: ModelRouteId;
@@ -44,17 +43,14 @@ type RouteDraft = {
 type RouteDefinition = {
   id: ModelRouteId;
   detail: string;
-  icon: typeof BotMessageSquare;
-  state: "已接入" | "待接入" | "本地能力";
+  icon: typeof Braces;
 };
 
 const routeDefinitions: RouteDefinition[] = [
-  { id: "chat", detail: "日常对话。", icon: BotMessageSquare, state: "已接入" },
-  { id: "memory", detail: "提炼长期记忆。", icon: Sparkles, state: "已接入" },
-  { id: "code", detail: "任务执行与代码修改。", icon: Braces, state: "已接入" },
-  { id: "vision", detail: "按需理解经过本地过滤的画面。", icon: ScanSearch, state: "已接入" },
-  { id: "tts", detail: "回复播报。", icon: Mic2, state: "已接入" },
-  { id: "emotion", detail: "评估回复情绪。", icon: Heart, state: "已接入" },
+  { id: "code", detail: "对话、任务执行与代码修改。", icon: Braces },
+  { id: "vision", detail: "按需理解经过本地过滤的画面。", icon: ScanSearch },
+  { id: "tts", detail: "回复播报。", icon: Mic2 },
+  { id: "emotion", detail: "评估回复情绪。", icon: Heart },
 ];
 
 function createDraft(route: ModelRoute): RouteDraft {
@@ -218,8 +214,8 @@ export function ModelRoutingManager({
                   <strong>{route.label}</strong>
                   <p>{definition.detail}</p>
                 </div>
-                <em className={`routing-card__state routing-card__state--${definition.state === "已接入" ? "ready" : "planned"}`}>
-                  {definition.state}
+                <em className="routing-card__state routing-card__state--ready">
+                  已接入
                 </em>
               </header>
 
@@ -337,7 +333,117 @@ export function ModelRoutingManager({
         })}
       </div>
 
-      <p className="routing-board__note"><Eye size={14} aria-hidden="true" /> 视觉路由只接收通过本地安全检查的按需单帧；情绪评估只读取阿洛娜已生成的回复，未配置时保持中性。代码执行链路尚未开放，语音合成目前要求兼容 MiMo 的音频聊天响应格式。</p>
+      <p className="routing-board__note"><Eye size={14} aria-hidden="true" /> “Agent 推理”同时用于日常对话和任务执行；视觉路由只接收通过本地安全检查的按需单帧，情绪评估只读取阿洛娜已生成的回复。语音合成目前要求兼容 MiMo 的音频聊天响应格式。</p>
+    </section>
+  );
+}
+
+export type CustomInstructionsView = {
+  instructions: string | null;
+  persistenceWarning: string | null;
+};
+
+export function CustomInstructionsCard() {
+  const nativeRuntime = isTauri();
+  const [instructions, setInstructions] = useState("");
+  const [savedValue, setSavedValue] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!nativeRuntime) {
+      setLoading(false);
+      return;
+    }
+    void (async () => {
+      try {
+        const view = await invoke<CustomInstructionsView>("get_custom_instructions");
+        setInstructions(view.instructions ?? "");
+        setSavedValue(view.instructions);
+        setWarning(view.persistenceWarning);
+      } catch (error) {
+        setMessage(messageFrom(error));
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, [nativeRuntime]);
+
+  const dirty = instructions.trim() !== (savedValue ?? "").trim();
+
+  const save = async () => {
+    if (!nativeRuntime) return;
+    setSaving(true);
+    setMessage(null);
+    try {
+      const view = await invoke<CustomInstructionsView>("save_custom_instructions", {
+        input: { instructions },
+      });
+      setInstructions(view.instructions ?? "");
+      setSavedValue(view.instructions);
+      setWarning(view.persistenceWarning);
+      setMessage(view.instructions ? "已保存，下一次对话生效。" : "已清空，下一次对话生效。");
+    } catch (error) {
+      setMessage(messageFrom(error));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="routing-board" aria-label="自定义指令">
+      <header className="routing-board__intro">
+        <div>
+          <span>行为偏好</span>
+          <h2>自定义指令</h2>
+        </div>
+        <p>作为阿洛娜人格层的补充注入每轮对话，不会覆盖安全规则。</p>
+      </header>
+
+      <article className="routing-card">
+        <header className="routing-card__heading">
+          <span className="routing-card__icon"><ScrollText size={17} aria-hidden="true" /></span>
+          <div>
+            <strong>附加指令</strong>
+            <p>告诉阿洛娜你的称呼、回答风格或工作偏好；留空则不注入。</p>
+          </div>
+          <em className="routing-card__state routing-card__state--ready">
+            {savedValue ? "已配置" : "未配置"}
+          </em>
+        </header>
+
+        <div className="routing-card__grid">
+          <label className="routing-card__wide">
+            <span>指令内容（最多 2000 字）</span>
+            <textarea
+              className="custom-instructions-textarea"
+              value={instructions}
+              rows={3}
+              maxLength={2000}
+              placeholder={"例如：称呼我为老师；回答尽量简洁；写代码时优先使用 TypeScript。"}
+              onChange={(event) => setInstructions(event.target.value)}
+            />
+          </label>
+        </div>
+
+        <footer className="routing-card__footer">
+          <div className="routing-card__actions">
+            <button
+              className="room-primary-button"
+              type="button"
+              disabled={!nativeRuntime || saving || loading || !dirty}
+              onClick={() => void save()}
+            >
+              {saving ? "保存中…" : "保存指令"}
+            </button>
+          </div>
+          <p className="routing-card__message" aria-live="polite">
+            {warning ?? message ?? (savedValue ? "已配置附加指令。" : "尚未配置附加指令。")}
+          </p>
+        </footer>
+      </article>
     </section>
   );
 }

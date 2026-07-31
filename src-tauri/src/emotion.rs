@@ -111,25 +111,14 @@ pub(crate) enum AvatarEmotionExpression {
 /// Only locally defined, structured outcomes may mutate PAD state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EmotionEventSource {
-    RecoverableChatFailure,
     SemanticAppraisal(EmotionAppraisal),
 }
 
 impl EmotionEventSource {
     fn event(self) -> Option<EmotionEvent> {
-        let delta = match self {
-            Self::RecoverableChatFailure => PadState {
-                pleasure: -0.04,
-                arousal: 0.04,
-                dominance: -0.02,
-            },
-            Self::SemanticAppraisal(appraisal) => return appraisal.event(),
-        };
-
-        Some(
-            EmotionEvent::new(delta)
-                .expect("structured emotion source must stay within PAD limits"),
-        )
+        match self {
+            Self::SemanticAppraisal(appraisal) => appraisal.event(),
+        }
     }
 }
 
@@ -256,10 +245,12 @@ impl Default for EmotionRuntime {
 }
 
 impl EmotionRuntime {
+    #[cfg(test)]
     fn snapshot(&self) -> PadState {
         self.0.lock().expect("emotion runtime lock").engine.current
     }
 
+    #[cfg(test)]
     fn apply(&self, event: EmotionEvent) -> PadState {
         self.0
             .lock()
@@ -268,6 +259,7 @@ impl EmotionRuntime {
             .apply(event)
     }
 
+    #[cfg(test)]
     fn decay(&self, elapsed: Duration) -> PadState {
         self.0
             .lock()
@@ -494,20 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn structured_sources_apply_small_predefined_changes() {
-        let runtime = EmotionRuntime::default();
-
-        assert_eq!(
-            runtime.record(EmotionEventSource::RecoverableChatFailure, Duration::ZERO),
-            PadState {
-                pleasure: -0.04,
-                arousal: 0.04,
-                dominance: -0.02,
-            }
-        );
-    }
-
-    #[test]
     fn semantic_appraisals_have_fixed_bounded_effects() {
         let runtime = EmotionRuntime::default();
 
@@ -544,11 +522,14 @@ mod tests {
     #[test]
     fn presentation_decays_recorded_events_with_explicit_time() {
         let runtime = EmotionRuntime::default();
-        runtime.record(EmotionEventSource::RecoverableChatFailure, Duration::ZERO);
+        runtime.record(
+            EmotionEventSource::SemanticAppraisal(EmotionAppraisal::Concern),
+            Duration::ZERO,
+        );
 
         let presentation = runtime.presentation(DECAY_HALF_LIFE);
-        assert_close(presentation.pad.pleasure, -0.02);
+        assert_close(presentation.pad.pleasure, -0.03);
         assert_close(presentation.pad.arousal, 0.02);
-        assert_close(presentation.pad.dominance, -0.01);
+        assert_close(presentation.pad.dominance, -0.02);
     }
 }

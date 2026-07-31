@@ -13,10 +13,10 @@ const MAX_CONTENT_CHARS: usize = 8_000;
 const MAX_SUBJECT_CHARS: usize = 256;
 const MAX_SOURCE_EVENT_ID_CHARS: usize = 128;
 const MAX_CHANGE_REASON_CHARS: usize = 512;
-const MAX_AUDIT_REASON_CODE_CHARS: usize = 64;
 const MAX_LIST_LIMIT: usize = 200;
 const MAX_SEARCH_QUERY_CHARS: usize = 256;
 const MAX_EMBEDDING_MODEL_ID_CHARS: usize = 128;
+const MAX_AUDIT_REASON_CODE_CHARS: usize = 64;
 const MEMORY_TYPES: &[&str] = &["episodic", "semantic", "procedural", "relationship"];
 const SENSITIVITIES: &[&str] = &["normal", "sensitive", "restricted"];
 const CANDIDATE_DECISIONS: &[&str] = &[
@@ -43,7 +43,6 @@ pub(crate) struct NewMemory<'a> {
     pub(crate) valid_to: Option<&'a str>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MemoryRecord {
@@ -76,33 +75,19 @@ pub(crate) struct MemoryDeletionReceipt {
     pub(crate) cleanup_warning: Option<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
-pub(crate) struct MemoryVersionRecord {
-    pub(crate) id: String,
+pub(crate) struct PendingMemoryEmbedding {
     pub(crate) memory_id: String,
-    pub(crate) version: i64,
-    pub(crate) operation: String,
-    pub(crate) memory_type: String,
-    pub(crate) content: String,
     pub(crate) subject: String,
-    pub(crate) source_event_id: Option<String>,
-    pub(crate) confidence: f64,
-    pub(crate) importance: f64,
-    pub(crate) sensitivity: String,
-    pub(crate) valid_from: String,
-    pub(crate) valid_to: Option<String>,
-    pub(crate) supersedes_id: Option<String>,
-    pub(crate) status: String,
-    pub(crate) change_reason: Option<String>,
-    pub(crate) recorded_at: String,
+    pub(crate) content: String,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct MemoryCandidateAudit<'a> {
-    pub(crate) conversation_id: &'a str,
-    pub(crate) source_user_message_id: &'a str,
-    pub(crate) source_assistant_message_id: &'a str,
+    pub(crate) hermes_session_id: Option<&'a str>,
+    pub(crate) conversation_id: Option<&'a str>,
+    pub(crate) source_user_message_id: Option<&'a str>,
+    pub(crate) source_assistant_message_id: Option<&'a str>,
     pub(crate) decision: &'a str,
     pub(crate) reason_code: &'a str,
     pub(crate) extractor: &'a str,
@@ -117,14 +102,8 @@ pub(crate) struct MemoryCandidateAuditSummary {
     pub(crate) created_at: String,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct PendingMemoryEmbedding {
-    pub(crate) memory_id: String,
-    pub(crate) subject: String,
-    pub(crate) content: String,
-}
-
 impl Storage {
+    #[cfg(test)]
     pub(crate) fn create_memory(&self, memory: NewMemory<'_>) -> Result<MemoryRecord, String> {
         validate_memory(&memory)?;
         let memory_id = new_record_id()?;
@@ -144,6 +123,34 @@ impl Storage {
             .commit()
             .map_err(|error| format!("无法提交记忆事务：{error}"))?;
         Ok(saved)
+    }
+
+    pub(crate) fn get_memory(&self, id: &str) -> Result<Option<MemoryRecord>, String> {
+        validate_record_id(id)?;
+        read_memory(&self.connection(), id)
+    }
+
+    pub(crate) fn list_active_memories(&self, limit: usize) -> Result<Vec<MemoryRecord>, String> {
+        if !(1..=MAX_LIST_LIMIT).contains(&limit) {
+            return Err(format!("记忆查询数量必须在 1 到 {MAX_LIST_LIMIT} 之间。"));
+        }
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT id, type, content, subject, source_event_id, confidence, importance,
+                        sensitivity, valid_from, valid_to, supersedes_id, last_recalled_at,
+                        status, created_at, updated_at, deleted_at
+                 FROM memory_items
+                 WHERE status = 'active'
+                 ORDER BY importance DESC, valid_from DESC, id
+                 LIMIT ?1",
+            )
+            .map_err(|error| format!("无法查询有效记忆：{error}"))?;
+        let rows = statement
+            .query_map(params![limit as i64], map_memory)
+            .map_err(|error| format!("无法读取有效记忆：{error}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("记忆记录解析失败：{error}"))
     }
 
     pub(crate) fn has_active_memory_duplicate(
@@ -205,34 +212,6 @@ impl Storage {
         Ok(saved)
     }
 
-    pub(crate) fn get_memory(&self, id: &str) -> Result<Option<MemoryRecord>, String> {
-        validate_record_id(id)?;
-        read_memory(&self.connection(), id)
-    }
-
-    pub(crate) fn list_active_memories(&self, limit: usize) -> Result<Vec<MemoryRecord>, String> {
-        if !(1..=MAX_LIST_LIMIT).contains(&limit) {
-            return Err(format!("记忆查询数量必须在 1 到 {MAX_LIST_LIMIT} 之间。"));
-        }
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare(
-                "SELECT id, type, content, subject, source_event_id, confidence, importance,
-                        sensitivity, valid_from, valid_to, supersedes_id, last_recalled_at,
-                        status, created_at, updated_at, deleted_at
-                 FROM memory_items
-                 WHERE status = 'active'
-                 ORDER BY importance DESC, valid_from DESC, id
-                 LIMIT ?1",
-            )
-            .map_err(|error| format!("无法查询有效记忆：{error}"))?;
-        let rows = statement
-            .query_map(params![limit as i64], map_memory)
-            .map_err(|error| format!("无法读取有效记忆：{error}"))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("记忆记录解析失败：{error}"))
-    }
-
     pub(crate) fn latest_memory_candidate_audit(
         &self,
     ) -> Result<Option<MemoryCandidateAuditSummary>, String> {
@@ -284,6 +263,144 @@ impl Storage {
             .map_err(|error| format!("无法执行记忆关键词检索：{error}"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("记忆关键词检索记录解析失败：{error}"))
+    }
+
+    pub(crate) fn search_active_memories_by_vector(
+        &self,
+        model_id: &str,
+        embedding: &[f32],
+        limit: usize,
+    ) -> Result<Vec<MemoryRecord>, String> {
+        validate_embedding_model_id(model_id)?;
+        if !(1..=MAX_LIST_LIMIT).contains(&limit) {
+            return Err(format!("记忆查询数量必须在 1 到 {MAX_LIST_LIMIT} 之间。"));
+        }
+        if !valid_embedding(embedding) {
+            return Err(format!(
+                "检索向量必须包含 {EMBEDDING_DIMENSION} 个有限数值。"
+            ));
+        }
+        let embedding_json = serde_json::to_string(embedding)
+            .map_err(|error| format!("无法序列化检索向量：{error}"))?;
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT item.id, item.type, item.content, item.subject, item.source_event_id,
+                        item.confidence, item.importance, item.sensitivity, item.valid_from,
+                        item.valid_to, item.supersedes_id, item.last_recalled_at, item.status,
+                        item.created_at, item.updated_at, item.deleted_at
+                 FROM memory_vec
+                 JOIN memory_embeddings AS meta ON meta.vector_rowid = memory_vec.rowid
+                 JOIN memory_items AS item ON item.id = meta.memory_id
+                 WHERE meta.model_id = ?1 AND item.status = 'active'
+                 ORDER BY vec_distance_L2(memory_vec.embedding, ?2)
+                 LIMIT ?3",
+            )
+            .map_err(|error| format!("无法准备记忆向量检索：{error}"))?;
+        let rows = statement
+            .query_map(params![model_id, embedding_json, limit as i64], map_memory)
+            .map_err(|error| format!("无法执行记忆向量检索：{error}"))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("记忆向量检索记录解析失败：{error}"))
+    }
+
+    pub(crate) fn has_active_memory_embeddings(&self, model_id: &str) -> Result<bool, String> {
+        validate_embedding_model_id(model_id)?;
+        self.connection()
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1
+                    FROM memory_embeddings
+                    WHERE model_id = ?1
+                )",
+                params![model_id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|error| format!("无法检查记忆向量索引：{error}"))
+    }
+
+    pub(crate) fn memory_is_effective_now(&self, id: &str) -> Result<bool, String> {
+        validate_record_id(id)?;
+        self.connection()
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1
+                    FROM memory_items
+                    WHERE id = ?1
+                      AND status = 'active'
+                      AND julianday(valid_from) <= julianday('now')
+                      AND (valid_to IS NULL OR julianday(valid_to) >= julianday('now'))
+                )",
+                params![id],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|error| format!("无法校验记忆有效期：{error}"))
+    }
+
+    pub(crate) fn update_last_recalled_at(
+        &self,
+        memory_ids: &[String],
+    ) -> Result<usize, String> {
+        if memory_ids.is_empty() {
+            return Ok(0);
+        }
+        for id in memory_ids {
+            validate_record_id(id)?;
+        }
+        let now = current_iso_timestamp();
+        let mut connection = self.connection();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("无法开启记忆召回时间更新事务：{error}"))?;
+        let mut updated = 0;
+        for id in memory_ids {
+            updated += transaction
+                .execute(
+                    "UPDATE memory_items
+                     SET last_recalled_at = ?1
+                     WHERE id = ?2 AND status = 'active'",
+                    params![now, id],
+                )
+                .map_err(|error| format!("无法更新记忆召回时间：{error}"))?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| format!("无法提交记忆召回时间更新事务：{error}"))?;
+        Ok(updated)
+    }
+
+    pub(crate) fn record_memory_recall_events(
+        &self,
+        hermes_session_id: &str,
+        memory_ids: &[String],
+    ) -> Result<(), String> {
+        if memory_ids.is_empty() {
+            return Ok(());
+        }
+        if hermes_session_id.trim().is_empty() || hermes_session_id.len() > 128 {
+            return Err("Hermes 会话标识无效。".to_string());
+        }
+        for id in memory_ids {
+            validate_record_id(id)?;
+        }
+        let mut connection = self.connection();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| format!("无法开启记忆召回事件记录事务：{error}"))?;
+        for memory_id in memory_ids {
+            let event_id = new_record_id()?;
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO memory_recall_events (
+                        id, hermes_session_id, memory_id
+                     ) VALUES (?1, ?2, ?3)",
+                    params![event_id, hermes_session_id, memory_id],
+                )
+                .map_err(|error| format!("无法写入记忆召回事件：{error}"))?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| format!("无法提交记忆召回事件记录事务：{error}"))
     }
 
     pub(crate) fn list_pending_memory_embeddings(
@@ -410,87 +527,6 @@ impl Storage {
         Ok(indexed)
     }
 
-    pub(crate) fn search_active_memories_by_vector(
-        &self,
-        model_id: &str,
-        embedding: &[f32],
-        limit: usize,
-    ) -> Result<Vec<MemoryRecord>, String> {
-        validate_embedding_model_id(model_id)?;
-        if !valid_embedding(embedding) {
-            return Err(format!(
-                "嵌入向量必须包含 {EMBEDDING_DIMENSION} 个有限数值。"
-            ));
-        }
-        if !(1..=MAX_LIST_LIMIT).contains(&limit) {
-            return Err(format!("记忆查询数量必须在 1 到 {MAX_LIST_LIMIT} 之间。"));
-        }
-        let embedding_json = serde_json::to_string(embedding)
-            .map_err(|error| format!("无法序列化检索向量：{error}"))?;
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare(
-                "SELECT item.id, item.type, item.content, item.subject, item.source_event_id,
-                        item.confidence, item.importance, item.sensitivity, item.valid_from,
-                        item.valid_to, item.supersedes_id, item.last_recalled_at, item.status,
-                        item.created_at, item.updated_at, item.deleted_at
-                 FROM memory_vec
-                 JOIN memory_embeddings AS embedding_metadata
-                     ON embedding_metadata.vector_rowid = memory_vec.rowid
-                 JOIN memory_items AS item ON item.id = embedding_metadata.memory_id
-                 WHERE memory_vec.embedding MATCH ?1
-                   AND memory_vec.k = ?2
-                   AND embedding_metadata.model_id = ?3
-                   AND embedding_metadata.source_updated_at = item.updated_at
-                   AND item.status = 'active'
-                 ORDER BY memory_vec.distance, item.importance DESC, item.valid_from DESC, item.id",
-            )
-            .map_err(|error| format!("无法准备记忆向量检索：{error}"))?;
-        let rows = statement
-            .query_map(params![embedding_json, limit as i64, model_id], map_memory)
-            .map_err(|error| format!("无法执行记忆向量检索：{error}"))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("记忆向量检索记录解析失败：{error}"))
-    }
-
-    pub(crate) fn has_active_memory_embeddings(&self, model_id: &str) -> Result<bool, String> {
-        validate_embedding_model_id(model_id)?;
-        self.connection()
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1
-                    FROM memory_embeddings AS embedding
-                    JOIN memory_items AS item ON item.id = embedding.memory_id
-                    WHERE embedding.model_id = ?1
-                      AND embedding.source_updated_at = item.updated_at
-                      AND item.status = 'active'
-                      AND julianday(item.valid_from) <= julianday('now')
-                      AND (item.valid_to IS NULL OR julianday(item.valid_to) >= julianday('now'))
-                 )",
-                params![model_id],
-                |row| row.get(0),
-            )
-            .map_err(|error| format!("无法检查可用记忆向量：{error}"))
-    }
-
-    pub(crate) fn memory_is_effective_now(&self, id: &str) -> Result<bool, String> {
-        validate_record_id(id)?;
-        self.connection()
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1
-                    FROM memory_items
-                    WHERE id = ?1
-                      AND status = 'active'
-                      AND julianday(valid_from) <= julianday('now')
-                      AND (valid_to IS NULL OR julianday(valid_to) >= julianday('now'))
-                 )",
-                params![id],
-                |row| row.get(0),
-            )
-            .map_err(|error| format!("无法检查记忆有效期：{error}"))
-    }
-
     pub(crate) fn supersede_memory(
         &self,
         existing_id: &str,
@@ -589,46 +625,6 @@ impl Storage {
         Ok(replacement_record)
     }
 
-    pub(crate) fn soft_delete_memory(&self, id: &str, reason: &str) -> Result<(), String> {
-        validate_record_id(id)?;
-        validate_change_reason(reason)?;
-        let version_id = new_record_id()?;
-        let mut connection = self.connection();
-        let transaction = connection
-            .transaction()
-            .map_err(|error| format!("无法开启记忆删除事务：{error}"))?;
-
-        let updated = transaction
-            .execute(
-                "UPDATE memory_items
-                 SET status = 'deleted',
-                     valid_to = COALESCE(
-                         valid_to,
-                         CASE
-                             WHEN julianday(valid_from) > julianday(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-                                 THEN valid_from
-                             ELSE strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                         END
-                     ),
-                     deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?1 AND status = 'active'",
-                params![id],
-            )
-            .map_err(|error| format!("无法软删除记忆：{error}"))?;
-        if updated != 1 {
-            return Err("记忆不存在或已经不是有效状态。".to_string());
-        }
-        append_memory_version(&transaction, &version_id, id, "deleted", Some(reason))?;
-        remove_memory_search_index(&transaction, id)?;
-        remove_memory_vector_index(&transaction, id)?;
-        transaction
-            .commit()
-            .map_err(|error| format!("无法提交记忆删除事务：{error}"))
-    }
-
-    /// 永久清除同一修订链的事实正文、修订正文和全部派生索引。
-    /// 聊天消息不属于记忆存储，始终不在此操作范围内。
     pub(crate) fn hard_delete_memory_chain(
         &self,
         requested_id: &str,
@@ -737,46 +733,6 @@ impl Storage {
         })
     }
 
-    pub(crate) fn list_memory_versions(
-        &self,
-        memory_id: &str,
-    ) -> Result<Vec<MemoryVersionRecord>, String> {
-        validate_record_id(memory_id)?;
-        let connection = self.connection();
-        let mut statement = connection
-            .prepare(
-                "SELECT id, memory_id, version, operation, type, content, subject,
-                        source_event_id, confidence, importance, sensitivity, valid_from,
-                        valid_to, supersedes_id, status, change_reason, recorded_at
-                 FROM memory_versions WHERE memory_id = ?1 ORDER BY version",
-            )
-            .map_err(|error| format!("无法查询记忆修订记录：{error}"))?;
-        let rows = statement
-            .query_map(params![memory_id], |row| {
-                Ok(MemoryVersionRecord {
-                    id: row.get(0)?,
-                    memory_id: row.get(1)?,
-                    version: row.get(2)?,
-                    operation: row.get(3)?,
-                    memory_type: row.get(4)?,
-                    content: row.get(5)?,
-                    subject: row.get(6)?,
-                    source_event_id: row.get(7)?,
-                    confidence: row.get(8)?,
-                    importance: row.get(9)?,
-                    sensitivity: row.get(10)?,
-                    valid_from: row.get(11)?,
-                    valid_to: row.get(12)?,
-                    supersedes_id: row.get(13)?,
-                    status: row.get(14)?,
-                    change_reason: row.get(15)?,
-                    recorded_at: row.get(16)?,
-                })
-            })
-            .map_err(|error| format!("无法读取记忆修订记录：{error}"))?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("记忆修订记录解析失败：{error}"))
-    }
 }
 
 fn memory_lineage_ids(
@@ -1029,37 +985,31 @@ fn list_active_memory_search_fields(
         .map_err(|error| format!("待重建记忆索引记录解析失败：{error}"))
 }
 
-fn build_search_match_expression(query: &str) -> Result<String, String> {
-    if query.chars().count() > MAX_SEARCH_QUERY_CHARS {
-        return Err(format!(
-            "记忆检索关键词长度不能超过 {MAX_SEARCH_QUERY_CHARS} 个字符。"
-        ));
-    }
-    if !query.chars().all(|character| {
-        is_han_character(character)
-            || character.is_ascii_alphanumeric()
-            || character.is_whitespace()
-    }) {
-        return Err("记忆检索关键词只能包含汉字、英文、数字和空白。".to_string());
-    }
-
-    let terms = collect_search_terms(&[query]);
-    if terms.is_empty() {
-        return Err("记忆检索关键词至少需要两个汉字或一个两位以上英文/数字词。".to_string());
-    }
-    if terms.iter().any(|term| is_fts_operator(term)) {
-        return Err("记忆检索关键词不能使用 FTS 运算符。".to_string());
-    }
-
-    Ok(terms
-        .into_iter()
-        .map(|term| format!("search_terms:\"{term}\""))
-        .collect::<Vec<_>>()
-        .join(" AND "))
-}
-
 fn build_search_terms(subject: &str, content: &str) -> String {
     collect_search_terms(&[subject, content]).join(" ")
+}
+
+fn build_search_match_expression(query: &str) -> Result<String, String> {
+    if query.trim().is_empty() {
+        return Err("检索词不能为空。".to_string());
+    }
+    if query.chars().count() > MAX_SEARCH_QUERY_CHARS {
+        return Err(format!("检索词不能超过 {MAX_SEARCH_QUERY_CHARS} 个字符。"));
+    }
+    let terms = collect_search_terms(&[query])
+        .into_iter()
+        .filter(|term| !term.is_empty())
+        .map(|term| escape_fts5_term(&term))
+        .collect::<Vec<_>>();
+    if terms.is_empty() {
+        return Err("检索词无效。".to_string());
+    }
+    Ok(terms.join(" AND "))
+}
+
+fn escape_fts5_term(term: &str) -> String {
+    let escaped = term.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
 }
 
 fn collect_search_terms(parts: &[&str]) -> Vec<String> {
@@ -1109,37 +1059,6 @@ fn is_han_character(character: char) -> bool {
             | '\u{f900}'..='\u{faff}'
             | '\u{20000}'..='\u{2ebef}'
     )
-}
-
-fn is_fts_operator(term: &str) -> bool {
-    matches!(term, "and" | "or" | "not" | "near")
-}
-
-fn insert_memory_candidate_audit(
-    transaction: &Transaction<'_>,
-    audit_id: &str,
-    audit: &MemoryCandidateAudit<'_>,
-    memory_id: Option<&str>,
-) -> Result<(), String> {
-    transaction
-        .execute(
-            "INSERT INTO memory_candidate_audits (
-                id, conversation_id, source_user_message_id, source_assistant_message_id,
-                memory_id, decision, reason_code, extractor
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                audit_id,
-                audit.conversation_id,
-                audit.source_user_message_id,
-                audit.source_assistant_message_id,
-                memory_id,
-                audit.decision,
-                audit.reason_code,
-                audit.extractor,
-            ],
-        )
-        .map_err(|error| format!("无法写入记忆候选审计：{error}"))?;
-    Ok(())
 }
 
 fn append_memory_version(
@@ -1220,32 +1139,55 @@ fn validate_memory(memory: &NewMemory<'_>) -> Result<(), String> {
 
 fn validate_candidate_audit(
     audit: &MemoryCandidateAudit<'_>,
-    expected_memory_id: Option<&str>,
+    accepted_context: Option<&str>,
 ) -> Result<(), String> {
-    validate_required("会话 ID", audit.conversation_id, 64)?;
-    validate_required("用户消息 ID", audit.source_user_message_id, 64)?;
-    validate_required("助手消息 ID", audit.source_assistant_message_id, 64)?;
-    validate_enum("候选决策", audit.decision, CANDIDATE_DECISIONS)?;
-    validate_required(
-        "候选原因代码",
-        audit.reason_code,
-        MAX_AUDIT_REASON_CODE_CHARS,
-    )?;
-    if !audit
-        .reason_code
-        .chars()
-        .all(|character| character.is_ascii_lowercase() || character == '_')
-    {
-        return Err("候选原因代码只能使用小写英文和下划线。".to_string());
+    validate_enum("提炼决策", audit.decision, CANDIDATE_DECISIONS)?;
+    validate_required("提炼原因码", audit.reason_code, MAX_AUDIT_REASON_CODE_CHARS)?;
+    validate_enum("提炼器", audit.extractor, CANDIDATE_EXTRACTORS)?;
+    if let Some(id) = audit.hermes_session_id {
+        validate_required("Hermes 会话 ID", id, 128)?;
     }
-    validate_enum("候选提取器", audit.extractor, CANDIDATE_EXTRACTORS)?;
+    if let Some(id) = audit.conversation_id {
+        validate_record_id(id)?;
+    }
+    if let Some(id) = audit.source_user_message_id {
+        validate_record_id(id)?;
+    }
+    if let Some(id) = audit.source_assistant_message_id {
+        validate_record_id(id)?;
+    }
+    if accepted_context.is_some() && audit.decision != "accepted" {
+        return Err("创建记忆时提炼决策必须是 accepted。".to_string());
+    }
+    Ok(())
+}
 
-    match (audit.decision, expected_memory_id.is_some()) {
-        ("accepted", true) => Ok(()),
-        ("accepted", false) => Err("接受的候选必须关联记忆记录。".to_string()),
-        (_, false) => Ok(()),
-        _ => Err("被拒绝或失败的候选不能关联记忆记录。".to_string()),
-    }
+fn insert_memory_candidate_audit(
+    transaction: &Transaction<'_>,
+    audit_id: &str,
+    audit: &MemoryCandidateAudit<'_>,
+    memory_id: Option<&str>,
+) -> Result<(), String> {
+    transaction
+        .execute(
+            "INSERT INTO memory_candidate_audits (
+                id, hermes_session_id, conversation_id, source_user_message_id,
+                source_assistant_message_id, memory_id, decision, reason_code, extractor
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                audit_id,
+                audit.hermes_session_id,
+                audit.conversation_id,
+                audit.source_user_message_id,
+                audit.source_assistant_message_id,
+                memory_id,
+                audit.decision,
+                audit.reason_code,
+                audit.extractor,
+            ],
+        )
+        .map_err(|error| format!("无法写入记忆候选审计：{error}"))?;
+    Ok(())
 }
 
 fn validate_memory_times(connection: &Connection, memory: &NewMemory<'_>) -> Result<(), String> {
@@ -1346,51 +1288,6 @@ fn canonical_memory_key_from_parts(memory_type: &str, subject: &str, content: &s
     )
 }
 
-fn has_active_memory_duplicate(
-    connection: &Connection,
-    canonical_key: &str,
-) -> Result<bool, String> {
-    let indexed_duplicate: bool = connection
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM memory_items
-                WHERE status = 'active' AND canonical_key = ?1
-             )",
-            params![canonical_key],
-            |row| row.get(0),
-        )
-        .map_err(|error| format!("无法检查重复记忆：{error}"))?;
-    if indexed_duplicate {
-        return Ok(true);
-    }
-
-    let mut statement = connection
-        .prepare(
-            "SELECT type, subject, content
-             FROM memory_items
-             WHERE status = 'active' AND canonical_key IS NULL",
-        )
-        .map_err(|error| format!("无法检查重复记忆：{error}"))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(|error| format!("无法检查重复记忆：{error}"))?;
-    for row in rows {
-        let (memory_type, subject, content) =
-            row.map_err(|error| format!("无法读取重复记忆：{error}"))?;
-        let stored_key = canonical_memory_key_from_parts(&memory_type, &subject, &content);
-        if stored_key == canonical_key {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 fn normalize_memory_key_part(value: &str) -> String {
     value
         .split_whitespace()
@@ -1399,4 +1296,32 @@ fn normalize_memory_key_part(value: &str) -> String {
         .chars()
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+fn has_active_memory_duplicate(connection: &Connection, canonical_key: &str) -> Result<bool, String> {
+    connection
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1
+                FROM memory_items
+                WHERE status = 'active' AND canonical_key = ?1
+            )",
+            params![canonical_key],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|error| format!("无法检查重复记忆：{error}"))
+}
+
+fn current_iso_timestamp() -> String {
+    let now = time::OffsetDateTime::now_utc();
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        now.year(),
+        now.month() as u8,
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+        now.millisecond(),
+    )
 }

@@ -5081,6 +5081,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-window-state",
+ "time",
  "tokio",
  "windows 0.62.2",
  "windows-capture",

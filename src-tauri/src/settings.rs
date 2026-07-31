@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 const SETTINGS_FILE: &str = "settings.json";
-const CURRENT_SCHEMA_VERSION: u32 = 12;
+const CURRENT_SCHEMA_VERSION: u32 = 16;
 const DEFAULT_VISION_MODEL: &str = "mimo-v2.5";
 const DEFAULT_TTS_MODEL: &str = "mimo-v2.5-tts";
 pub(crate) const DEFAULT_TTS_VOICE: &str = "冰糖";
@@ -25,7 +25,9 @@ pub(crate) struct PersistedSettings {
     pub(crate) perception: PerceptionSettings,
     pub(crate) proactive: ProactiveSettings,
     pub(crate) agent_permissions: AgentPermissionsSettings,
-    pub(crate) web_search: WebSearchSettings,
+    /// 用户在设置中自定义的附加系统指令，作为阿洛娜人格层的补充注入 Hermes SOUL.md。
+    /// 非敏感数据，保存在 settings.json；为空时不注入。
+    pub(crate) custom_instructions: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -42,8 +44,6 @@ pub(crate) struct LegacyProviderSettings {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub(crate) struct ModelRoutes {
-    pub(crate) chat: ModelRoute,
-    pub(crate) memory: ModelRoute,
     pub(crate) code: ModelRoute,
     pub(crate) vision: ModelRoute,
     pub(crate) tts: ModelRoute,
@@ -119,13 +119,6 @@ pub(crate) struct AgentPermissionsSettings {
     pub(crate) default_directory: Option<String>,
 }
 
-/// 独立于模型路由的网页搜索连接。首发使用 SearXNG JSON API，避免把搜索伪装成 LLM。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", default)]
-pub(crate) struct WebSearchSettings {
-    pub(crate) base_url: String,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PerceptionMode {
@@ -145,7 +138,7 @@ impl Default for PersistedSettings {
             perception: PerceptionSettings::default(),
             proactive: ProactiveSettings::default(),
             agent_permissions: AgentPermissionsSettings::default(),
-            web_search: WebSearchSettings::default(),
+            custom_instructions: None,
         }
     }
 }
@@ -175,8 +168,6 @@ impl Default for ModelRoute {
 impl Default for ModelRoutes {
     fn default() -> Self {
         Self {
-            chat: ModelRoute::default(),
-            memory: ModelRoute::default(),
             code: ModelRoute::default(),
             vision: ModelRoute {
                 model: Some(DEFAULT_VISION_MODEL.to_string()),
@@ -233,20 +224,26 @@ impl Default for AgentPermissionsSettings {
     }
 }
 
-impl Default for WebSearchSettings {
-    fn default() -> Self {
-        Self {
-            base_url: String::new(),
-        }
-    }
-}
-
 pub(crate) fn normalize_recognition_language(language: &str) -> Result<String, String> {
     match language.trim().to_ascii_lowercase().as_str() {
         "zh" => Ok("zh".to_string()),
         "auto" => Ok("auto".to_string()),
         _ => Err("识别语言只能是中文或自动识别。".to_string()),
     }
+}
+
+const MAX_CUSTOM_INSTRUCTIONS_LEN: usize = 2000;
+
+/// 校验用户自定义附加指令：trim 后为空返回 None，否则限制在 2000 字符内。
+pub(crate) fn normalize_custom_instructions(value: &str) -> Result<Option<String>, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_CUSTOM_INSTRUCTIONS_LEN {
+        return Err(format!("附加指令不能超过 {MAX_CUSTOM_INSTRUCTIONS_LEN} 个字符。"));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 pub(crate) fn normalize_tts_voice(voice: &str) -> Result<String, String> {
@@ -356,16 +353,6 @@ fn upgrade(mut settings: PersistedSettings) -> (PersistedSettings, Option<String
     }
     if settings.schema_version < 5 {
         settings.model_routes = ModelRoutes {
-            chat: ModelRoute {
-                base_url: settings.provider.base_url.clone(),
-                model: settings.provider.chat_model.clone(),
-                auth_mode: ProviderAuthMode::ApiKey,
-            },
-            memory: ModelRoute {
-                base_url: settings.provider.base_url.clone(),
-                model: settings.provider.chat_model.clone(),
-                auth_mode: ProviderAuthMode::ApiKey,
-            },
             code: ModelRoute {
                 base_url: settings.provider.base_url.clone(),
                 model: settings.provider.code_model.clone(),
@@ -470,10 +457,7 @@ mod tests {
         let (settings, warning) = load(&dir);
 
         assert_eq!(settings, PersistedSettings::default());
-        assert_eq!(
-            settings.model_routes.chat.base_url,
-            crate::MIMO_DEFAULT_BASE_URL
-        );
+        assert_eq!(settings.model_routes.code.base_url, crate::MIMO_DEFAULT_BASE_URL);
         assert!(warning.is_none());
 
         let _ = fs::remove_dir_all(&dir);
@@ -483,11 +467,6 @@ mod tests {
     fn save_then_load_round_trips() {
         let dir = temp_dir("roundtrip");
         let mut settings = PersistedSettings::default();
-        settings.model_routes.chat.base_url = "https://chat.example.com/v1".to_string();
-        settings.model_routes.chat.model = Some("chat-01".to_string());
-        settings.model_routes.chat.auth_mode = ProviderAuthMode::Bearer;
-        settings.model_routes.memory.base_url = "http://127.0.0.1:8080/v1".to_string();
-        settings.model_routes.memory.model = Some("memory-01".to_string());
         settings.model_routes.code.model = Some("code-01".to_string());
         settings.audio.input_device_id = Some("microphone-1".to_string());
         settings.audio.recognition_language = "auto".to_string();
@@ -537,16 +516,32 @@ mod tests {
 
         let (settings, warning) = load(&dir);
         assert!(warning.is_none());
-        assert_eq!(
-            settings.model_routes.chat.base_url,
-            "https://api.xiaomimimo.com/v1"
-        );
+        assert_eq!(settings.model_routes.code.base_url, "https://api.xiaomimimo.com/v1");
 
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn legacy_selected_model_migrates_to_chat_and_code_routes() {
+    fn removed_settings_are_ignored_and_not_saved_again() {
+        let dir = temp_dir("removed-settings");
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"schemaVersion":13,"webSearch":{"baseUrl":"https://search.example.com"},"modelRoutes":{"chat":{"baseUrl":"https://chat.example.com/v1","model":"old-chat"}}}"#,
+        )
+        .expect("write settings with removed fields");
+
+        let (settings, warning) = load(&dir);
+        assert!(warning.is_none());
+        save(&dir, &settings).expect("save normalized settings");
+        let raw = fs::read_to_string(dir.join(SETTINGS_FILE)).expect("read normalized settings");
+        assert!(!raw.contains("webSearch"));
+        assert!(!raw.contains("old-chat"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_selected_model_migrates_to_code_route() {
         let dir = temp_dir("legacy-routes");
         fs::write(
             dir.join(SETTINGS_FILE),
@@ -557,14 +552,6 @@ mod tests {
         let (settings, warning) = load(&dir);
         assert!(warning.is_none());
         assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(
-            settings.model_routes.chat.model.as_deref(),
-            Some("mimo-v2.5")
-        );
-        assert_eq!(
-            settings.model_routes.memory.model.as_deref(),
-            Some("mimo-v2.5")
-        );
         assert_eq!(
             settings.model_routes.code.model.as_deref(),
             Some("mimo-v2.5")
@@ -578,11 +565,6 @@ mod tests {
             Some(DEFAULT_TTS_MODEL)
         );
         assert_eq!(settings.model_routes.emotion, ModelRoute::default());
-        assert!(settings
-            .model_routes
-            .memory
-            .base_url
-            .starts_with("https://api.xiaomimimo.com"));
         assert_eq!(settings.audio, AudioSettings::default());
         assert_eq!(settings.perception, PerceptionSettings::default());
         assert_eq!(settings.proactive, ProactiveSettings::default());
@@ -595,7 +577,7 @@ mod tests {
         let dir = temp_dir("replace");
         save(&dir, &PersistedSettings::default()).expect("first save");
         let mut updated = PersistedSettings::default();
-        updated.model_routes.chat.model = Some("mimo-v2.5-pro".to_string());
+        updated.model_routes.code.model = Some("mimo-v2.5-pro".to_string());
 
         save(&dir, &updated).expect("replace settings");
         let (loaded, warning) = load(&dir);
@@ -618,11 +600,11 @@ mod tests {
     }
 
     #[test]
-    fn schema_six_settings_add_an_unconfigured_emotion_route() {
+    fn schema_six_settings_ignore_removed_chat_and_add_emotion_route() {
         let dir = temp_dir("schema-six-emotion-route");
         fs::write(
             dir.join(SETTINGS_FILE),
-            r#"{"schemaVersion":6,"modelRoutes":{"chat":{"baseUrl":"https://chat.example.com/v1","model":"chat-model","authMode":"bearer"}},"audio":{"microphoneEnabled":true,"recognitionLanguage":"zh","ttsEnabled":false,"ttsVoice":"冰糖"}}"#,
+            r#"{"schemaVersion":6,"modelRoutes":{"chat":{"baseUrl":"https://chat.example.com/v1","model":"chat-model","authMode":"bearer"},"code":{"baseUrl":"https://agent.example.com/v1","model":"agent-model","authMode":"bearer"}},"audio":{"microphoneEnabled":true,"recognitionLanguage":"zh","ttsEnabled":false,"ttsVoice":"冰糖"}}"#,
         )
         .expect("write schema six settings");
 
@@ -632,10 +614,7 @@ mod tests {
         assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(settings.perception, PerceptionSettings::default());
         assert_eq!(settings.proactive, ProactiveSettings::default());
-        assert_eq!(
-            settings.model_routes.chat.model.as_deref(),
-            Some("chat-model")
-        );
+        assert_eq!(settings.model_routes.code.model.as_deref(), Some("agent-model"));
         assert_eq!(settings.model_routes.emotion, ModelRoute::default());
 
         let _ = fs::remove_dir_all(&dir);
@@ -800,5 +779,39 @@ mod tests {
             AgentPermissionMode::Yolo
         );
         assert!(serde_json::from_str::<AgentPermissionMode>(r#""allow_all""#).is_err());
+    }
+
+    #[test]
+    fn custom_instructions_normalize_and_enforce_length() {
+        assert_eq!(normalize_custom_instructions("").unwrap(), None);
+        assert_eq!(normalize_custom_instructions("   \n  ").unwrap(), None);
+        assert_eq!(
+            normalize_custom_instructions(" 称呼我为老师 ").unwrap(),
+            Some("称呼我为老师".to_string())
+        );
+        let too_long = "字".repeat(MAX_CUSTOM_INSTRUCTIONS_LEN + 1);
+        assert!(normalize_custom_instructions(&too_long).is_err());
+        let at_limit = "字".repeat(MAX_CUSTOM_INSTRUCTIONS_LEN);
+        assert_eq!(
+            normalize_custom_instructions(&at_limit).unwrap(),
+            Some(at_limit)
+        );
+    }
+
+    #[test]
+    fn schema_v15_settings_load_with_default_custom_instructions() {
+        let dir = temp_dir("v15-upgrade");
+        fs::write(
+            dir.join(SETTINGS_FILE),
+            r#"{"schemaVersion":15,"modelRoutes":{"code":{"baseUrl":"https://a.example/v1","authMode":"api_key"}},"audio":{"microphoneEnabled":false,"recognitionLanguage":"zh","ttsEnabled":false,"ttsVoice":"冰糖","ttsEngine":"mimo","localTtsUrl":"http://127.0.0.1:17860"},"perception":{"mode":"off","onboardingCompleted":false},"proactive":{"enabled":false,"quietStartHour":23,"quietEndHour":8},"agentPermissions":{"commandMode":"ask"}}"#,
+        )
+        .expect("write v15 settings");
+
+        let (settings, warning) = load(&dir);
+        assert!(warning.is_none());
+        assert_eq!(settings.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(settings.custom_instructions, None);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

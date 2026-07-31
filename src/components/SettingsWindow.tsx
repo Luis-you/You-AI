@@ -24,6 +24,7 @@ import {
 } from "../audio/audioSettings";
 import { MemoryManager } from "./MemoryManager";
 import {
+  CustomInstructionsCard,
   ModelRoutingManager,
   type ProviderSettings,
 } from "./ModelRoutingManager";
@@ -59,11 +60,6 @@ type AgentPermissionMode = "ask" | "yolo";
 
 type AgentPermissions = {
   commandMode: AgentPermissionMode;
-  persistenceWarning: string | null;
-};
-
-type WebSearchSettings = {
-  baseUrl: string;
   persistenceWarning: string | null;
 };
 
@@ -107,11 +103,6 @@ const defaultAgentPermissions: AgentPermissions = {
   persistenceWarning: null,
 };
 
-const defaultWebSearchSettings: WebSearchSettings = {
-  baseUrl: "",
-  persistenceWarning: null,
-};
-
 const defaultActionDirectory: ActionDirectory = {
   directory: null,
   persistenceWarning: null,
@@ -126,8 +117,6 @@ const defaultLocalTtsStatus: LocalTtsStatus = {
 
 const defaultProviderSettings: ProviderSettings = {
   routes: [
-    { id: "chat", label: "文本对话", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
-    { id: "memory", label: "记忆提炼", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "code", label: "Agent 推理", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "vision", label: "视觉理解", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5", authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "tts", label: "语音合成", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5-tts", authMode: "api_key", hasApiKey: false, keySource: null },
@@ -179,10 +168,6 @@ export function SettingsWindow() {
   const [isAgentPermissionsSaving, setIsAgentPermissionsSaving] = useState(false);
   const [agentPermissionsMessage, setAgentPermissionsMessage] = useState<string | null>(null);
   const [isYoloConfirming, setIsYoloConfirming] = useState(false);
-  const [webSearch, setWebSearch] = useState<WebSearchSettings>(defaultWebSearchSettings);
-  const [webSearchDraft, setWebSearchDraft] = useState("");
-  const [isWebSearchSaving, setIsWebSearchSaving] = useState(false);
-  const [webSearchMessage, setWebSearchMessage] = useState<string | null>(null);
   const [actionDirectory, setActionDirectory] = useState<ActionDirectory>(defaultActionDirectory);
   const [actionDirectoryDraft, setActionDirectoryDraft] = useState("");
   const [isActionDirectorySaving, setIsActionDirectorySaving] = useState(false);
@@ -291,13 +276,6 @@ export function SettingsWindow() {
       })
       .catch(() => setAgentPermissionsMessage("无法读取行动权限设置，已按命令审批显示。"))
       .finally(() => setIsAgentPermissionsLoading(false));
-    void invoke<WebSearchSettings>("get_web_search_settings")
-      .then((settings) => {
-        setWebSearch(settings);
-        setWebSearchDraft(settings.baseUrl);
-        setWebSearchMessage(settings.persistenceWarning);
-      })
-      .catch(() => setWebSearchMessage("无法读取网页搜索设置。"));
     void invoke<ActionDirectory>("get_action_directory")
       .then((directory) => {
         setActionDirectory(directory);
@@ -519,23 +497,6 @@ export function SettingsWindow() {
     }
   };
 
-  const saveWebSearch = async () => {
-    if (!nativeRuntime) return;
-    setIsWebSearchSaving(true);
-    try {
-      const saved = await invoke<WebSearchSettings>("save_web_search_settings", {
-        input: { baseUrl: webSearchDraft },
-      });
-      setWebSearch(saved);
-      setWebSearchDraft(saved.baseUrl);
-      setWebSearchMessage(saved.baseUrl ? "网页搜索已保存。" : "网页搜索已关闭。");
-    } catch (error) {
-      setWebSearchMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setIsWebSearchSaving(false);
-    }
-  };
-
   const chooseActionDirectory = async () => {
     if (!nativeRuntime) return;
     try {
@@ -564,14 +525,12 @@ export function SettingsWindow() {
   };
 
   const routeById = new Map(provider.routes.map((route) => [route.id, route]));
-  const routeState = (routeId: "chat" | "memory" | "code" | "vision" | "tts" | "emotion") => {
+  const routeState = (routeId: "code" | "vision" | "tts" | "emotion") => {
     const route = routeById.get(routeId);
     return route?.model && route.hasApiKey
       ? { model: route.model, state: "路由已选择", tone: "pending" }
       : { model: route?.model ?? "尚未选择", state: "等待连接", tone: "idle" };
   };
-  const chatRoute = routeState("chat");
-  const memoryRoute = routeState("memory");
   const codeRoute = routeState("code");
   const visionRoute = routeState("vision");
   const ttsRoute = routeState("tts");
@@ -583,9 +542,7 @@ export function SettingsWindow() {
     { label: "好奇", value: relationship.curiosity },
   ];
   const capabilityRows = [
-    { name: "文本对话", ...chatRoute },
-    { name: "记忆提炼", ...memoryRoute },
-    { name: "Agent 推理", ...codeRoute },
+    { name: "对话与 Agent", ...codeRoute },
     { name: "视觉理解", model: visionRoute.model, state: "安全离散单帧", tone: visionRoute.model ? "ready" : "idle" },
     { name: "情绪评估", model: emotionRoute.model, state: emotionRoute.model ? "受控语义评估" : "未配置，保持中性", tone: emotionRoute.model ? "ready" : "idle", icon: Heart },
     {
@@ -597,7 +554,7 @@ export function SettingsWindow() {
       tone: "ready",
     },
     { name: "语音识别", model: "Whisper.cpp（本地）", state: "PTT 已验证", tone: "ready" },
-    { name: "长期记忆", model: "BGE-M3 + SQLite", state: "受控召回已启用", tone: "ready" },
+    { name: "长期记忆", model: "BGE-M3 + SQLite", state: "管理可用，Agent 会话桥接待接入", tone: "pending" },
   ];
   const audioInputOptions =
     audioSettings.inputDeviceId &&
@@ -679,6 +636,7 @@ export function SettingsWindow() {
             {isProviderLoading
               ? <p className="routing-board__error" aria-live="polite">正在读取模型路由…</p>
               : <ModelRoutingManager settings={provider} onSaved={(saved) => { setProvider(saved); setModelSettingsError(saved.persistenceWarning); }} />}
+            <CustomInstructionsCard />
           </>
         )}
 
@@ -739,14 +697,8 @@ export function SettingsWindow() {
               <label><span>文件夹</span><div className="agent-search-settings__path"><input value={actionDirectoryDraft} placeholder="未设置" onChange={(event) => setActionDirectoryDraft(event.target.value)} /><button className="room-secondary-button" type="button" onClick={() => void chooseActionDirectory()}>选择文件夹</button></div></label>
               <footer><span>{actionDirectory.directory ? "已启用" : "使用程序启动目录"}</span><button className="room-secondary-button" type="button" disabled={isActionDirectorySaving} onClick={() => void saveActionDirectory()}>{isActionDirectorySaving ? "正在保存…" : "保存目录"}</button></footer>
             </section>
-            <section className="agent-search-settings" aria-label="网页搜索">
-              <div><strong>网页搜索</strong><p>用于天气、新闻和资料查询。填写支持 JSON API 的 SearXNG 地址，例如你的自建实例。</p></div>
-              <label><span>SearXNG 地址</span><input value={webSearchDraft} placeholder="https://search.example.com" onChange={(event) => setWebSearchDraft(event.target.value)} /></label>
-              <footer><span>{webSearch.baseUrl ? "已启用" : "未配置"}</span><button className="room-secondary-button" type="button" disabled={isWebSearchSaving} onClick={() => void saveWebSearch()}>{isWebSearchSaving ? "正在保存…" : "保存搜索服务"}</button></footer>
-            </section>
             <p className="voice-settings-note" aria-live="polite">{agentPermissionsMessage ?? "命令审批已启用。"}</p>
             {actionDirectoryMessage && <p className="voice-settings-note" aria-live="polite">{actionDirectoryMessage}</p>}
-            {webSearchMessage && <p className="voice-settings-note" aria-live="polite">{webSearchMessage}</p>}
           </>
         )}
 
@@ -835,14 +787,14 @@ export function SettingsWindow() {
                 mode="on_demand"
                 selected={perceptionSettings.mode === "on_demand"}
                 title="按需"
-                detail="仅在你后续主动点击“观察”时工作；不会后台持续读取屏幕。"
+                detail="点击“观察”，或在聊天中明确请阿洛娜查看屏幕时读取一次；不会后台持续观察。"
                 onSelect={(mode) => setPerceptionSettings((current) => ({ ...current, mode }))}
               />
               <PerceptionModeCard
                 mode="assist"
                 selected={perceptionSettings.mode === "assist"}
                 title="低频辅助"
-                detail="每 30 秒在本地检查一次；无明显变化不请求模型，视觉请求至少间隔 60 秒且每小时不超过 10 次。"
+                detail="每 30 秒在本地检查一次；无明显变化不请求模型。聊天中明确询问屏幕时仍会立即观察一次。"
                 onSelect={(mode) => setPerceptionSettings((current) => ({ ...current, mode }))}
               />
             </section>

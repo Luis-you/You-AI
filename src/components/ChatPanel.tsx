@@ -27,6 +27,15 @@ import { type AudioSettings, describeMicrophoneError } from "../audio/audioSetti
 import { MAX_PTT_DURATION_MS, PttRecorder } from "../audio/pttRecorder";
 import { TtsPlayer, type TtsPlaybackState } from "../audio/ttsPlayer";
 import { hermesGateway, type HermesHistoryMessage, type HermesSessionSummary } from "../hermes/gateway";
+import {
+  buildMemoryAwarePrompt,
+  buildScreenAwarePrompt,
+  observeScreenForChat,
+  requestsMemoryContext,
+  requestsScreenObservation,
+  visibleHermesUserText,
+} from "../perception/chatPerception";
+import { stopPerceptionSession } from "../perception/perceptionSettings";
 import { AgentSettingsDialog } from "./AgentSettingsDialog";
 import { ChatMarkdown } from "./ChatMarkdown";
 import type { AvatarCue } from "./Live2DCanvas";
@@ -51,6 +60,7 @@ type ChatMessage = {
   content: string;
   approval?: AssistantToolApproval;
   activity?: ToolActivity;
+  pendingLabel?: string;
 };
 type ToolActivityStatus = "running" | "completed" | "failed";
 type ToolActivity = {
@@ -97,7 +107,7 @@ function asConversation(record: HermesSessionSummary): ConversationRecord {
   return {
     id: record.id,
     title: record.title,
-    preview: record.preview,
+    preview: visibleHermesUserText(record.preview),
     startedAt: record.started_at,
     messageCount: record.message_count,
   };
@@ -105,7 +115,8 @@ function asConversation(record: HermesSessionSummary): ConversationRecord {
 
 function toChatMessages(history: HermesHistoryMessage[]): ChatMessage[] {
   return history.flatMap((message, index) => {
-    const content = String(message.text ?? "").trim();
+    const rawContent = String(message.text ?? "");
+    const content = (message.role === "user" ? visibleHermesUserText(rawContent) : rawContent).trim();
     if (!content) return [];
     const role = message.role === "user"
       ? "user"
@@ -205,6 +216,8 @@ export function ChatPanel({
   const avatarCueTimerRef = useRef<number | null>(null);
   const pttHeldRef = useRef(false);
   const pttTimeoutRef = useRef<number | null>(null);
+  const screenObservationRequestRef = useRef<string | null>(null);
+  const currentUserMessageRef = useRef<string>("");
   const nativeRuntime = isTauri();
   const isStreaming = activeRequestId !== null;
   const silenceMs = lastProgressAt === null ? 0 : Math.max(0, clock - lastProgressAt);
@@ -366,6 +379,13 @@ export function ChatPanel({
         const reply = activeReplyTextRef.current.trim();
         if (reply) {
           void invoke("appraise_agent_reply", { assistantReply: reply });
+          if (!failed) {
+            void invoke("extract_memory_candidates", {
+              hermesSessionId: hermesSessionKeyRef.current,
+              userText: currentUserMessageRef.current,
+              assistantReply: reply,
+            });
+          }
         }
         showTransientAvatarCue(failed ? "frustrated" : "completed");
         return;
@@ -655,6 +675,7 @@ export function ChatPanel({
     stopSpeech();
     setTtsError(null);
     const requestId = createRequestId();
+    const needsScreenObservation = requestsScreenObservation(message);
     setDraft("");
     activeReplyTextRef.current = "";
     toolActivityRef.current = null;
@@ -665,14 +686,50 @@ export function ChatPanel({
     setMessages((current) => [
       ...current,
       { id: "user-" + requestId, role: "user", content: message },
-      { id: "assistant-" + requestId, role: "assistant", content: "" },
+      {
+        id: "assistant-" + requestId,
+        role: "assistant",
+        content: "",
+        pendingLabel: needsScreenObservation ? "正在观察当前窗口…" : undefined,
+      },
     ]);
 
+    currentUserMessageRef.current = message;
     let activeHermesConversationId: string | null = null;
     try {
+      let hermesPrompt = message;
+      if (requestsMemoryContext(message)) {
+        try {
+          const memoryContextPack = await invoke<{ promptInjection: string }>("build_hermes_memory_context", {
+            hermesSessionId: hermesSessionKeyRef.current,
+            userText: message,
+          });
+          hermesPrompt = buildMemoryAwarePrompt(hermesPrompt, memoryContextPack);
+        } catch {
+          // 记忆上下文是增强能力，失败时不阻塞发送。
+        }
+      }
+      if (needsScreenObservation) {
+        screenObservationRequestRef.current = requestId;
+        try {
+          const screenSummary = await observeScreenForChat();
+          if (activeRequestIdRef.current !== requestId) return;
+          hermesPrompt = buildScreenAwarePrompt(hermesPrompt, screenSummary);
+          setLastProgressAt(Date.now());
+          setMessages((current) => current.map((item) =>
+            item.id === "assistant-" + requestId
+              ? { ...item, pendingLabel: "正在结合屏幕内容思考…" }
+              : item,
+          ));
+        } finally {
+          if (screenObservationRequestRef.current === requestId) {
+            screenObservationRequestRef.current = null;
+          }
+        }
+      }
       const persistentSessionId = await hermesGateway.submit(
         hermesSessionKeyRef.current,
-        message,
+        hermesPrompt,
         (sessionId) => {
           activeHermesConversationId = sessionId;
           setActiveConversationId(sessionId);
@@ -732,6 +789,9 @@ export function ChatPanel({
     const requestId = activeRequestId;
     setIsInterrupting(true);
     try {
+      if (screenObservationRequestRef.current === requestId) {
+        await stopPerceptionSession();
+      }
       await hermesGateway.interrupt(hermesSessionKeyRef.current);
     } catch (error) {
       setMessages((current) => current.map((message) =>
@@ -751,6 +811,9 @@ export function ChatPanel({
             ? { ...message, content: "已停止本轮处理。" }
             : message,
         ));
+      }
+      if (screenObservationRequestRef.current === requestId) {
+        screenObservationRequestRef.current = null;
       }
       setIsInterrupting(false);
     }
@@ -927,7 +990,9 @@ export function ChatPanel({
             .filter(Boolean)
             .join(" ")}
         >
-          {message.role === "assistant" && message.content ? <ChatMarkdown content={message.content} /> : message.content || "正在组织语言…"}
+          {message.role === "assistant" && message.content
+            ? <ChatMarkdown content={message.content} />
+            : message.content || message.pendingLabel || "正在组织语言…"}
         </article>
       );
     });

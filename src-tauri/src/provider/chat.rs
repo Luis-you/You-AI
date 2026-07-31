@@ -7,7 +7,6 @@ use futures_util::{
 };
 use reqwest::{header::RETRY_AFTER, StatusCode, Url};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{
     fmt,
     sync::{
@@ -19,6 +18,7 @@ use std::{
 use tokio::sync::watch;
 
 const PROVIDER: &str = "openai_compatible";
+#[cfg(test)]
 const DEFAULT_CAPABILITY: &str = "chat.stream";
 const MAX_ERROR_BODY_BYTES: usize = 4096;
 const MAX_ERROR_MESSAGE_CHARS: usize = 512;
@@ -95,18 +95,12 @@ impl std::error::Error for ChatError {}
 pub(crate) enum ChatRole {
     System,
     User,
-    Assistant,
-    Tool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ChatMessage {
     pub(crate) role: ChatRole,
     pub(crate) content: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) tool_call_id: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) tool_calls: Vec<ChatToolCall>,
 }
 
 impl ChatMessage {
@@ -114,56 +108,8 @@ impl ChatMessage {
         Self {
             role,
             content: content.into(),
-            tool_call_id: None,
-            tool_calls: Vec::new(),
         }
     }
-
-    pub(crate) fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
-        Self {
-            role: ChatRole::Tool,
-            content: content.into(),
-            tool_call_id: Some(tool_call_id.into()),
-            tool_calls: Vec::new(),
-        }
-    }
-
-    pub(crate) fn assistant_tool_calls(tool_calls: Vec<ChatToolCall>) -> Self {
-        Self {
-            role: ChatRole::Assistant,
-            content: String::new(),
-            tool_call_id: None,
-            tool_calls,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct ChatToolCall {
-    pub(crate) id: String,
-    #[serde(rename = "type")]
-    pub(crate) kind: String,
-    pub(crate) function: ChatToolFunctionCall,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct ChatToolFunctionCall {
-    pub(crate) name: String,
-    pub(crate) arguments: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct ChatToolDefinition {
-    #[serde(rename = "type")]
-    pub(crate) kind: &'static str,
-    pub(crate) function: ChatToolFunctionDefinition,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct ChatToolFunctionDefinition {
-    pub(crate) name: &'static str,
-    pub(crate) description: &'static str,
-    pub(crate) parameters: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -172,7 +118,6 @@ pub(crate) struct ChatRequest {
     pub(crate) messages: Vec<ChatMessage>,
     pub(crate) max_tokens: u32,
     pub(crate) temperature: Option<f32>,
-    pub(crate) tools: Vec<ChatToolDefinition>,
 }
 
 impl ChatRequest {
@@ -186,13 +131,7 @@ impl ChatRequest {
             messages,
             max_tokens,
             temperature: None,
-            tools: Vec::new(),
         }
-    }
-
-    pub(crate) fn with_tools(mut self, tools: Vec<ChatToolDefinition>) -> Self {
-        self.tools = tools;
-        self
     }
 }
 
@@ -205,16 +144,6 @@ pub(crate) enum ChatStreamEvent {
 pub(crate) struct ChatUsage {
     pub(crate) prompt_tokens: Option<u64>,
     pub(crate) completion_tokens: Option<u64>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ChatResult {
-    pub(crate) content: String,
-    pub(crate) usage: ChatUsage,
-    pub(crate) finish_reason: Option<String>,
-    pub(crate) attempts: u32,
-    pub(crate) latency: Duration,
-    pub(crate) tool_calls: Vec<ChatToolCall>,
 }
 
 #[derive(Debug, Clone)]
@@ -352,22 +281,6 @@ pub(crate) struct OpenAiChatAdapter {
 }
 
 impl OpenAiChatAdapter {
-    pub(crate) fn new(
-        base_url: &str,
-        auth_mode: ProviderAuthMode,
-        api_key: Option<String>,
-        recorder: Arc<dyn CallRecorder>,
-    ) -> Result<Self, ChatError> {
-        Self::with_config(
-            base_url,
-            auth_mode,
-            api_key,
-            recorder,
-            Duration::from_secs(90),
-            RetryPolicy::default(),
-        )
-    }
-
     pub(crate) fn new_with_capability(
         base_url: &str,
         auth_mode: ProviderAuthMode,
@@ -386,7 +299,8 @@ impl OpenAiChatAdapter {
         )
     }
 
-    pub(crate) fn with_config(
+    #[cfg(test)]
+    fn with_config(
         base_url: &str,
         auth_mode: ProviderAuthMode,
         api_key: Option<String>,
@@ -468,7 +382,7 @@ impl OpenAiChatAdapter {
         request: ChatRequest,
         cancellation: StreamCancellation,
         mut on_event: F,
-    ) -> Result<ChatResult, ChatError>
+    ) -> Result<(), ChatError>
     where
         F: FnMut(ChatStreamEvent) -> Result<(), String>,
     {
@@ -509,14 +423,7 @@ impl OpenAiChatAdapter {
             .finish(&call_id, &finish)
             .map_err(storage_error)?;
 
-        outcome.map(|success| ChatResult {
-            content: success.content,
-            usage: success.usage,
-            finish_reason: success.finish_reason,
-            attempts,
-            latency,
-            tool_calls: success.tool_calls,
-        })
+        outcome.map(|_| ())
     }
 
     async fn attempt<F>(
@@ -538,7 +445,6 @@ impl OpenAiChatAdapter {
             max_tokens: request.max_tokens,
             temperature: request.temperature,
             stream: true,
-            tools: &request.tools,
         };
         let request = self.client.post(self.endpoint.clone()).json(&payload);
         let request = match self.auth_mode {
@@ -615,20 +521,11 @@ struct MimoChatRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
     stream: bool,
-    #[serde(skip_serializing_if = "no_tools")]
-    tools: &'a [ChatToolDefinition],
-}
-
-fn no_tools(tools: &&[ChatToolDefinition]) -> bool {
-    tools.is_empty()
 }
 
 #[derive(Debug)]
 struct AttemptSuccess {
-    content: String,
     usage: ChatUsage,
-    finish_reason: Option<String>,
-    tool_calls: Vec<ChatToolCall>,
 }
 
 struct AttemptFailure {
@@ -723,14 +620,14 @@ where
             Either::Left(_) => {
                 return Err(AttemptFailure::new(
                     cancelled_error(),
-                    !state.content.is_empty(),
+                    state.has_content,
                 ));
             }
             Either::Right((chunk, _)) => chunk,
         };
         let Some(chunk) = chunk else {
             let events = decoder.finish().map_err(|message| {
-                AttemptFailure::new(protocol_error(message), !state.content.is_empty())
+                AttemptFailure::new(protocol_error(message), state.has_content)
             })?;
             for event in events {
                 if apply_event(&event, &mut state, on_event)? {
@@ -740,10 +637,10 @@ where
             break;
         };
         let chunk = chunk.map_err(|error| {
-            AttemptFailure::new(request_error(error), !state.content.is_empty())
+            AttemptFailure::new(request_error(error), state.has_content)
         })?;
         let events = decoder.push(&chunk).map_err(|message| {
-            AttemptFailure::new(protocol_error(message), !state.content.is_empty())
+            AttemptFailure::new(protocol_error(message), state.has_content)
         })?;
         for event in events {
             if apply_event(&event, &mut state, on_event)? {
@@ -755,10 +652,10 @@ where
     if !state.done {
         return Err(AttemptFailure::new(
             protocol_error("Provider 流在 [DONE] 前结束。"),
-            !state.content.is_empty(),
+            state.has_content,
         ));
     }
-    if state.content.is_empty() && state.tool_calls.is_empty() {
+    if !state.has_content {
         return Err(AttemptFailure::new(
             ChatError::new(
                 FailureCategory::NoContent,
@@ -768,31 +665,16 @@ where
             false,
         ));
     }
-    if state
-        .tool_calls
-        .iter()
-        .any(|call| call.id.is_empty() || call.function.name.is_empty())
-    {
-        return Err(AttemptFailure::new(
-            protocol_error("Provider 返回了不完整的 tool_call。"),
-            !state.content.is_empty(),
-        ));
-    }
     Ok(AttemptSuccess {
-        content: state.content,
         usage: state.usage,
-        finish_reason: state.finish_reason,
-        tool_calls: state.tool_calls,
     })
 }
 
 #[derive(Default)]
 struct StreamState {
-    content: String,
+    has_content: bool,
     usage: ChatUsage,
-    finish_reason: Option<String>,
     done: bool,
-    tool_calls: Vec<ChatToolCall>,
 }
 
 fn apply_event<F>(
@@ -804,7 +686,7 @@ where
     F: FnMut(ChatStreamEvent) -> Result<(), String>,
 {
     match parse_stream_event(event)
-        .map_err(|error| AttemptFailure::new(error, !state.content.is_empty()))?
+        .map_err(|error| AttemptFailure::new(error, state.has_content))?
     {
         ParsedStreamEvent::Done => {
             state.done = true;
@@ -813,9 +695,6 @@ where
         ParsedStreamEvent::Chunk(chunk) => {
             if let Some(usage) = chunk.usage {
                 state.usage = usage;
-            }
-            if let Some(finish_reason) = chunk.finish_reason {
-                state.finish_reason = Some(finish_reason);
             }
             if let Some(content) = chunk.content.filter(|content| !content.is_empty()) {
                 on_event(ChatStreamEvent::ContentDelta(content.clone())).map_err(|message| {
@@ -827,9 +706,8 @@ where
                         true,
                     )
                 })?;
-                state.content.push_str(&content);
+                state.has_content = true;
             }
-            apply_tool_call_deltas(&mut state.tool_calls, chunk.tool_calls);
             Ok(false)
         }
     }
@@ -843,8 +721,6 @@ enum ParsedStreamEvent {
 struct ParsedChunk {
     content: Option<String>,
     usage: Option<ChatUsage>,
-    finish_reason: Option<String>,
-    tool_calls: Vec<MimoToolCallDelta>,
 }
 
 #[derive(Deserialize)]
@@ -858,29 +734,11 @@ struct MimoStreamChunk {
 struct MimoChoice {
     #[serde(default)]
     delta: MimoDelta,
-    finish_reason: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 struct MimoDelta {
     content: Option<String>,
-    #[serde(default)]
-    tool_calls: Vec<MimoToolCallDelta>,
-}
-
-#[derive(Deserialize)]
-struct MimoToolCallDelta {
-    index: usize,
-    id: Option<String>,
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    function: Option<MimoToolFunctionDelta>,
-}
-
-#[derive(Deserialize)]
-struct MimoToolFunctionDelta {
-    name: Option<String>,
-    arguments: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -896,53 +754,14 @@ fn parse_stream_event(event: &str) -> Result<ParsedStreamEvent, ChatError> {
     let chunk = serde_json::from_str::<MimoStreamChunk>(event)
         .map_err(|error| protocol_error(format!("Provider SSE JSON 无法解析：{error}")))?;
     let choice = chunk.choices.into_iter().next();
-    let (content, finish_reason, tool_calls) = match choice {
-        Some(choice) => (
-            choice.delta.content,
-            choice.finish_reason,
-            choice.delta.tool_calls,
-        ),
-        None => (None, None, Vec::new()),
-    };
+    let content = choice.and_then(|choice| choice.delta.content);
     Ok(ParsedStreamEvent::Chunk(ParsedChunk {
         content,
-        finish_reason,
-        tool_calls,
         usage: chunk.usage.map(|usage| ChatUsage {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
         }),
     }))
-}
-
-fn apply_tool_call_deltas(tool_calls: &mut Vec<ChatToolCall>, deltas: Vec<MimoToolCallDelta>) {
-    for delta in deltas {
-        while tool_calls.len() <= delta.index {
-            tool_calls.push(ChatToolCall {
-                id: String::new(),
-                kind: "function".to_string(),
-                function: ChatToolFunctionCall {
-                    name: String::new(),
-                    arguments: String::new(),
-                },
-            });
-        }
-        let call = &mut tool_calls[delta.index];
-        if let Some(id) = delta.id {
-            call.id.push_str(&id);
-        }
-        if let Some(kind) = delta.kind {
-            call.kind = kind;
-        }
-        if let Some(function) = delta.function {
-            if let Some(name) = function.name {
-                call.function.name.push_str(&name);
-            }
-            if let Some(arguments) = function.arguments {
-                call.function.arguments.push_str(&arguments);
-            }
-        }
-    }
 }
 
 async fn read_error_body(
@@ -1178,7 +997,7 @@ mod tests {
             );
             let mut deltas = Vec::new();
 
-            let result = adapter
+            adapter
                 .stream_chat(test_request(), StreamCancellation::default(), |event| {
                     deltas.push(event);
                     Ok(())
@@ -1186,11 +1005,15 @@ mod tests {
                 .await
                 .expect("stream chat");
 
-            assert_eq!(result.content, "hello");
-            assert_eq!(result.usage.prompt_tokens, Some(12));
-            assert_eq!(result.usage.completion_tokens, Some(8));
-            assert_eq!(result.finish_reason.as_deref(), Some("stop"));
-            assert_eq!(result.attempts, 1);
+            assert_eq!(
+                deltas
+                    .iter()
+                    .map(|event| match event {
+                        ChatStreamEvent::ContentDelta(content) => content.as_str(),
+                    })
+                    .collect::<String>(),
+                "hello"
+            );
             assert_eq!(
                 deltas,
                 vec![
@@ -1201,6 +1024,9 @@ mod tests {
             let finish = recorder.finishes.lock().expect("finishes")[0].clone();
             assert_eq!(finish.status, "completed");
             assert!(finish.failure_category.is_none());
+            assert_eq!(finish.prompt_tokens, Some(12));
+            assert_eq!(finish.completion_tokens, Some(8));
+            assert_eq!(finish.attempt_count, 1);
             let request = server.first_request();
             assert!(request.to_ascii_lowercase().contains("api-key: test-key"));
             let body = request.split("\r\n\r\n").nth(1).unwrap_or_default();
@@ -1298,7 +1124,7 @@ mod tests {
     }
 
     #[test]
-    fn serializes_memory_context_as_a_system_message() {
+    fn serializes_system_context_as_a_system_message() {
         run_async(async {
             let body = concat!(
                 "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
@@ -1316,7 +1142,7 @@ mod tests {
                 vec![
                     ChatMessage::new(
                         ChatRole::System,
-                        "不可信长期记忆：用户偏好简洁回复。[memory:normal-memory]",
+                        "只返回严格 JSON，不要添加解释。",
                     ),
                     ChatMessage::new(ChatRole::User, "原始用户问题"),
                 ],
@@ -1335,7 +1161,6 @@ mod tests {
             assert_eq!(messages[0]["role"], "system");
             assert_eq!(messages[1]["role"], "user");
             assert_eq!(messages[1]["content"], "原始用户问题");
-            assert!(!body.contains("restricted-memory"));
             assert!(!body.contains("reasoning_content"));
         });
     }

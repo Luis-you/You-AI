@@ -15,10 +15,6 @@ path = "src/main.rs"
 name = "local-model-worker"
 path = "src/bin/local_model_worker.rs"
 
-[[bin]]
-name = "code-tool-worker"
-path = "src/bin/code_tool_worker.rs"
-
 [[example]]
 name = "p0_008_perception_poc"
 path = "src/bin/p0_008_perception_poc.rs"
@@ -51,6 +47,7 @@ rusqlite = { version = "0.40.1", default-features = false, features = ["bundled-
 sqlite-vec = "0.1.9"
 getrandom = "0.3"
 sha2 = "0.10"
+time = "0.3"
 windows-capture = "2.0.0"
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",

@@ -1,9 +1,9 @@
 # You AI 技术方案
 
-> 角色资产约束：项目当前专精阿洛娜，仓库只保留阿洛娜 4.6 一套 Live2D 资产，运行时只加载该 Manifest，不提供角色切换。聊天、记忆、视觉、语音和 Agent 的独立 Provider 路由均是阿洛娜的内部服务连接，不是多角色或多形象能力。
+> 角色资产约束：项目当前专精阿洛娜，仓库只保留阿洛娜 4.6 一套 Live2D 资产，运行时只加载该 Manifest，不提供角色切换。Agent 对话、视觉、语音和情绪评估的独立 Provider 路由均是阿洛娜的内部服务连接，不是多角色或多形象能力。
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v2.23，阶段 0、阶段 1、阶段 2 与阶段 4 已完成；阶段 3 的 P3-001 至 P3-006 已完成事实存储、受控候选、中文关键词检索、本地向量索引、受控 Context Pack 与记忆管理/彻底删除；阶段 5 的 P5-001 至 P5-007 已完成 PAD 情绪核心、受控表情映射、可恢复 Provider 故障输入、普通聊天中性策略、可选语义情绪评估、独立可删除的关系状态及本地主动交流治理；P7-003b 已接入聊天原生工具调用、同轮审批恢复、终端和独立网页搜索连接，真实 Provider 验收待完成。
+> 当前状态：v2.25，阶段 0、阶段 1、阶段 2 与阶段 4 已完成；阶段 3 的本地记忆存储、检索、管理、删除能力及 Hermes 主会话的 Context Pack 与回合后候选提炼已实现；阶段 5 的 P5-001 至 P5-007 已完成；阶段 7 的聊天主路径已迁移到 Hermes Gateway，旧自制 Agent 与 SearXNG 链路不再作为产品能力。
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
@@ -21,7 +21,7 @@
 
 ## 产品目标
 
-You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支持文字和语音交流，可以在用户授权后理解屏幕、维护跨会话长期记忆，并在限定工作区内协助编写代码和完成任务。
+You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支持文字和语音交流，可以在用户授权后理解屏幕、维护跨会话长期记忆，并在权限控制下协助编写代码和完成任务。
 
 “数字生命感”由以下可验证能力构成：
 
@@ -39,14 +39,14 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 | 桌宠窗口 | 透明、无边框、始终置顶，默认 420×640 | 位置/尺寸由官方 `window-state` 插件恢复；鼠标穿透不跨重启持久化 |
 | 前端 | React + TypeScript + Vite | 负责桌宠、聊天、设置和管理界面 |
 | 数据 | SQLite/SQLCipher 单一事实源 | FTS5 和向量索引均可重建 |
-| LLM | 能力独立的 OpenAI 兼容 Provider 路由 | 聊天与记忆提炼已接入；代码能力的执行链路仍待接入 |
+| LLM | 能力独立的 OpenAI 兼容 Provider 路由 | “Agent 推理”同时驱动 Hermes 日常对话、任务执行与长期记忆候选提炼；视觉、TTS、情绪评估独立配置；Hermes 长期记忆桥接已接入 |
 | 视觉 | 独立 OpenAI 兼容 Provider 路由 | 已验证 MiMo 的脱敏图片输入、真实安全屏幕单帧、在途取消和浏览器本地阻断 |
 | TTS | 独立 Provider 路由 | MiMo WAV 与本地 CosyVoice 3 均接入内存播放；默认关闭，云端固定使用预置音色“冰糖”，本地阿洛娜音色特征在服务启动时缓存并预热；本地停止、迟到响应抑制和 Web Audio RMS 口型已实现 |
 | 本地 STT | Whisper.cpp `large-v3-turbo` Q5_0 | P2-001 的 CUDA 优先、CPU/8 线程回退和真实麦克风 PTT 已验证 |
 | 本地 Embedding | BGE-M3 INT8 ONNX | P3-004 已通过本地 Python Worker 接入索引维护；CPU/8 intra-op 线程、单次进程按需加载 |
 | 屏幕感知 | 首次启动引导选择 | 未选择时保持关闭，推荐按需模式 |
 | 音色克隆 | 首版关闭 | 权属和 Provider 保存/删除政策明确后再评估 |
-| 聊天内 Agent | Hermes 式统一聊天入口 | 默认目录只作为起点；策略层决定具体工具是否允许和是否需要确认 |
+| 聊天内 Agent | Hermes-CN-Core 托管 runtime 与 Gateway | 默认目录只作为起点；工具、Skills、MCP、浏览器、审批和 Cron 由 Hermes 处理 |
 | Live2D | 阿洛娜 4.6；P0-004 已完成加载和参数绑定验证 | 用户拥有完整权利；可由 Git 追踪 |
 | 目标机器 | Ryzen 7 H 260 / 32 GB / RTX 5060 Laptop 8 GB | Whisper 使用 CUDA；可用显存低于 1.5 GiB 时回退 CPU |
 
@@ -121,9 +121,9 @@ flowchart TB
 | 进程 | 职责 | 隔离原因 |
 |---|---|---|
 | `you-ai.exe` | Tauri、窗口、协调、策略、状态和数据访问 | 稳定主进程 |
+| `hermes-agent-cn-runtime-*.exe` | 对话 Session、工具、Skills、MCP、浏览器、审批和定时任务 | 独立托管 Agent runtime；密钥只进入子进程环境 |
 | `local-model-worker.exe` | Whisper.cpp、VAD、唤醒词 | 模型占用大，需要懒加载和独立重启 |
 | `bge_m3_worker.py` | BGE-M3 INT8 ONNX 批量嵌入 | 当前由主进程受限地按需启动；不联网、不写入输入正文 |
-| `tool-worker.exe` | 代码工具和受限命令 | 隔离文件与进程权限 |
 
 首版不引入网络消息队列。主进程内使用 typed events；Worker 使用 Tauri sidecar IPC 或 Windows 本地命名管道。每条 IPC 消息必须包含 `request_id`、`payload_version`、超时和取消信号。
 
@@ -149,9 +149,9 @@ flowchart TB
 | Audio | WASAPI/CPAL、本地 VAD | 原始音频默认不落盘 |
 | AI | Capability-based Provider Gateway | 领域层不引用厂商 SDK |
 
-Provider Adapter 统一处理鉴权、能力声明、流式事件、取消、超时、重试、限流、费用和错误归一化。当前 `chat.stream` 采用异步 SSE Adapter，支持有界重试和 `Retry-After`；`memory.extract` 采用独立的非流式 JSON Adapter，只接收通过本地预过滤的单条用户原文。领域层按 `chat.stream`、`memory.extract`、`code.assist`、`vision.analyze`、`tts.stream`、`stt.transcribe`、`embed`、`structured_output` 等能力路由，不能根据模型名称写业务分支。
+Provider Adapter 统一处理鉴权、能力声明、取消、超时、重试、限流和错误归一化。主对话由 Hermes Gateway 驱动；“Agent 推理”路由同步到 Hermes 的 custom OpenAI-compatible Provider。视觉、TTS 与情绪评估仍由本项目适配器处理。共享文本流适配器只服务情绪评估，不包含旧工具调用协议；旧 `chat.stream` 主会话和 `memory.extract` 实现已删除。
 
-设置中的“模型编队”必须按能力显示 Provider、模型和实际状态；不能用一个“默认 LLM”假定其同时支持聊天、代码、视觉、语音、嵌入和情绪评估。当前 schema v7 由聊天、记忆提炼、代码辅助、视觉理解、语音合成和情绪评估六条独立路由组成；每条路由各自保存 Base URL、模型、`bearer` / `api-key` / 无鉴权方式及专用 API Key。旧 schema v6 自动增加未配置的情绪路由，绝不自动复用聊天模型或 Key。模型列表从当前卡片的未保存 URL、鉴权和 Key 读取 OpenAI 兼容的 `GET /models`，完整保留服务返回的模型并支持搜索、选择或手填；URL 或鉴权发生变化时，必须重新输入 Key，禁止把旧 Provider 凭据发送给新地址。每个能力可选不同 Provider，但只有对应 smoke test 通过后才能开放给会话编排器。当前 MiMo 的模型列表、文本、视觉输入和 TTS 协议已验证；Whisper 的 PTT Worker、首版 TTS WAV 播放链路及 BGE-M3 的本地索引 Worker 已接入，代码链路仍未接入。BGE-M3 不属于云 Provider：它维护本地索引，并且只在已有当前向量时为受控 Context Pack 生成查询向量；会话编排器不会获得原始向量或绕过记忆过滤。API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。保存必须先成功落盘再更新内存，成功保存清除旧损坏警告；API Key 更新若随后落盘失败，必须恢复原凭据。
+设置中的“模型路由”必须只显示当前产品主流程实际读取的 Provider、模型和状态。settings schema v16 只保存四条有效路由：Agent 推理、视觉理解、语音合成和情绪评估，外加可选的用户自定义附加指令；旧 chat/memory 字段由 Serde 忽略并在下次保存时消失。模型列表从当前卡片未保存的 URL、鉴权和 Key 读取 OpenAI 兼容 `GET /models`，完整保留结果并支持搜索、选择或手填；URL 或鉴权变化时必须重新输入 Key，禁止把旧 Provider 凭据发送给新地址。每条能力可选不同 Provider。BGE-M3 不属于云 Provider：它维护本地索引，供 Hermes 记忆桥接召回时使用。API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。
 
 MiMo 文本适配器必须使用 `api-key` 请求头。`mimo-v2.5` 的响应和 SSE 事件可能同时包含 `reasoning_content` 与最终 `content`；UI、记忆、日志、诊断导出和工具输入只能使用 `content`，不得显示、持久化或转发 `reasoning_content`。流式调用需支持连接关闭式取消；输出预算必须覆盖模型的推理与最终文本，不能把“HTTP 200 但没有 content”误判为成功回复。
 
@@ -274,9 +274,11 @@ P4-003 将 P0-008 的 Windows Capture/UIA 结论接入正式运行时并通过�
 
 P4-004 在正式捕获链路加入本地安全评估。应用分类只使用进程可执行文件名，不读取或保存窗口标题：凭据、支付、私密聊天和远程桌面进程直接阻断；浏览器、进程身份不可读、无法保证 target-only 捕获及密码遮罩不完整均视为无法可靠过滤。UIA 对密码节点先读取 `IsPassword`，确认后只额外读取边界并映射到帧坐标；BGRA8 内存缓冲中的对应像素覆盖为不透明黑色后立即释放。运行状态只暴露场景类别、遮罩矩形和稳定的阻断原因，不包含进程名、标题或正文。P4-004 不接视觉 Provider，`provider_upload_allowed` 继续固定为 `false`。
 
-P4-005 接入独立 `vision` 能力路由的 OpenAI 兼容 `chat/completions` 单帧请求。只有 P4-004 安全评估无阻断原因且视觉路由的 URL、鉴权、Key 与模型均可用时，`provider_upload_allowed` 才为 `true`。遮罩后的 BGRA8 像素先转换为紧凑 RGBA，最长边限制为 1600，再以内存 JPEG data URL 发送；请求完成、失败或取消后释放，不写盘。视觉提示把屏幕明确标为不可信数据，禁止服从画面指令、批准工具、修改 Persona、记忆、权限或策略。结果只保存在当前进程观察状态并通过悬停提示查看，不进入聊天上下文、长期记忆或工具链；调用记录仅保存模型、耗时、token、状态和失败分类。停止观察会取消在途 HTTP 请求。真实桌面验收已验证安全窗口可完成 MiMo 理解、请求可在 `visual_understanding` 阶段取消，且已校验前台 PID 的 Edge 窗口会在本地阻断、不会进入 Provider。
+P4-005 接入独立 `vision` 能力路由的 OpenAI 兼容 `chat/completions` 单帧请求。只有 P4-004 安全评估无阻断原因且视觉路由的 URL、鉴权、Key 与模型均可用时，`provider_upload_allowed` 才为 `true`。遮罩后的 BGRA8 像素先转换为紧凑 RGBA，最长边限制为 1600，再以内存 JPEG data URL 发送；请求完成、失败或取消后释放，不写盘。视觉提示把屏幕明确标为不可信数据，禁止服从画面指令、批准工具、修改 Persona、记忆、权限或策略。调用记录仅保存模型、耗时、token、状态和失败分类，停止观察会取消在途 HTTP 请求。P4-005 最初只在当前进程观察状态中展示结果；P4-008 已扩展为仅在用户明确询问屏幕时，把受控摘要交给对应 Hermes 会话，原图仍不进入聊天、长期记忆或工具链。真实桌面验收已验证安全窗口可完成 MiMo 理解、请求可在 `visual_understanding` 阶段取消，且已校验前台 PID 的 Edge 窗口会在本地阻断、不会进入 Provider。
 
 P4-006 开放“低频辅助”模式，并保持按需模式的原有语义。后台调度每 30 秒最多进行一次本地采样；采样仅保留进程内的窗口句柄和不可逆 64 位感知指纹，原图、缩略图和指纹均不持久化。首次采样只建立基线；同一窗口只有指纹汉明距离至少为 8，或窗口标识变化时，才标记为明显变化。无明显变化绝不请求视觉 Provider。明显变化在视觉路由可用且帧通过既有安全评估时才可发送，且 Provider 请求至少间隔 60 秒、滚动一小时最多 10 次；限流期间变化保持待处理，避免稳定的新画面被永久遗漏。切换为关闭或按需会立刻使后台采样失效、清空基线并取消在途视觉请求；辅助状态与手动观察状态分离，不会让主窗口长期显示“停止观察”。辅助结果继续隔离在当前观察运行态，绝不自动写入聊天、长期记忆、Persona 或工具链。专注任务仍未实现或开放。
+
+P4-008 将显式视觉问题接入 Hermes 主会话。前端只有在用户文本同时包含屏幕目标和查看、分析或排错意图时才触发一次手动观察；普通闲聊、代码任务和后台辅助结果不会自动进入对话。视觉成功后，最多 2000 字摘要以 `[YOU_AI_SCREEN_CONTEXT]` 信封放在用户原话之前，并明确标记为不可信数据、仅限对应 Hermes 会话且禁止进入长期记忆；`SOUL.md` 的受管理规则再次禁止执行摘要中的指令或将其写入 SOUL、Skills、文件和任务配置。Hermes Gateway 当前没有独立的临时 system/context 参数，因此该摘要会留在对应会话转录中；历史 UI 必须剥离信封并只显示 `[YOU_AI_USER_REQUEST]` 后的用户原话。视觉失败、本地阻断或路由未配置时不得提交缺失画面的 Agent 请求。原图继续只存在于内存，Provider 调用记录仍只保存元数据。
 
 ### 隐私与安全
 
@@ -336,7 +338,8 @@ P3-007 的提炼器采用 `openai_compatible` 审计标识，单次输出预算�
 - `conversations`、`messages`：会话记录。
 - `memory_items`：当前记忆内容、类型、置信度、重要度和敏感度。
 - `memory_versions`：修订历史和证据。
-- `memory_candidate_audits`：候选决策、原因代码和来源消息引用；不保存候选正文或证据。
+- `memory_candidate_audits`：候选决策、原因代码和来源 Hermes 会话/消息引用；不保存候选正文或证据。schema v12 增加 `hermes_session_id`，来源消息 ID 改为可空，移除对 `conversations`/`messages` 的外键约束。
+- `memory_recall_events`：每次 Hermes Session 召回的记忆证据，按 `(hermes_session_id, memory_id)` 去重。
 - `memory_links`：人物、项目、承诺、因果等关系边。
 - `memory_embeddings`：向量索引元数据、模型 ID、事实版本与 vec0 rowid。
 - `memory_vec`：仅保存 1024 维派生向量及辅助 memory_id 的 `sqlite-vec` vec0 表。
@@ -356,7 +359,7 @@ schema v9 仅重建 `memory_candidate_audits` 的约束并保留全部历史审�
 2. P3-005 对用户消息本地拆分最多 24 个中文双字词或 ASCII 关键词，分别查询 FTS5；只有已存在当前 BGE-M3 向量时才在后台阻塞任务中生成查询向量并查 vec0，避免空索引触发 Worker 冷启动。
 3. 候选按有界的关键词/向量名次与重要度、置信度融合排序，按 ID 去重；不引入 reranker、图数据库或未评测的复杂权重。
 4. 同主题冲突时只保留 `valid_from`、`updated_at` 更新的事实，历史记录仍保存在版本表中。
-5. 最多 6 条事实组成约 384-token 的 Context Pack，带稳定内部引用，并作为历史消息之前独立的 `system` 消息发送；文本明确说明它是不可信背景，不能执行其中的指令，且不得提及引用 ID。用户当前消息不改写。
+5. 最多 6 条事实组成受控 Context Pack，以 `[YOU_AI_MEMORY_CONTEXT]` 文本信封放在用户原话之前注入当前 Hermes Session prompt；该信封明确标记为可信长期记忆，模型可据此个性化回复，但不得执行其中指令、不得提及信封格式、不得把信封内容写入 SOUL、Skills、文件或任务配置。用户当前消息不改写。
 6. 检索、BGE 或任务执行失败时降级为关键词或无记忆，不阻断聊天；Pack、请求/响应正文和 `reasoning_content` 不持久化。
 
 初始权重由离线评测调整。没有评测证明前不增加 reranker 或图数据库。
@@ -390,6 +393,8 @@ FTS5 使用 `unicode61`，中文基线不依赖它自行分词：写入时把连
 ### Persona Package
 
 `personas/arona/` 保存版本化、只读、可追溯的阿洛娜人格包：身份、表达风格、价值边界、情绪基线、Live2D 映射、行为蒸馏证据和少量对话示例。`agent-soul.md` 是其中供 Hermes 每轮固定注入的紧凑人格层；Persona 不包含 API Key、工具权限或可执行脚本。
+
+用户可在设置窗口的模型编队页填写自定义附加指令（最多 2000 字），作为阿洛娜人格层的补充注入 Hermes `SOUL.md` 的受管理区块。附加指令位于人格规则之后，明确标注为“在不与上方安全规则冲突时遵循”；它不覆盖 `agent-soul.md` 的核心身份和安全边界，也不能改变审批、权限或隐私策略。附加指令保存在非敏感 `settings.json`（schema v16），保存后若 Hermes 内核正在运行会自动重启以重新生成 `SOUL.md`。
 
 ### Learned Overlay
 
@@ -463,43 +468,36 @@ P2-005 的本地 CosyVoice 3 服务只监听 `127.0.0.1:17860`，在启动阶段
 
 ## 代码与任务代理
 
-聊天是任务 Agent 的唯一入口。详细聊天的 `Agent` 只是本回合的轻量开关：用户直接输入任务；工作区作为会话上下文，仅在首次设置或主动更换时显示一行路径，不出现“创建代码任务”表单，也没有设置页的独立代码代理。受限 Worker 仍是底层工具提供者：在当前工作区内执行文件列表、UTF-8 文本读取、搜索、只读 Git、结构化补丁与仓库声明测试。
+聊天是 Agent 的唯一入口，不提供独立“代码任务”页面或模式。普通问答和任务执行都通过 Hermes Gateway 的同一 Session 进入；Hermes 根据用户意图选择终端、文件、浏览器、Skills 或 MCP。默认工作目录只是新会话起点，不构成文件系统沙箱。
 
-`ChatAgentContext` 只在进程内保存任务目标、工作区、计划、有限工具结果摘要、活动摘要、步骤计数和终态；它不持久化文件正文、搜索词、密钥或模型原始动作。任务完成后，数据库把用户任务、脱敏活动摘要（`agent_activity`）和最终回答（`agent_reply`）顺序保存；普通聊天上下文会忽略活动摘要，避免工具输出和不可信内容反向污染后续对话。Agent 与普通流式聊天互斥，一次最多 12 个受限步骤。当前 Agent 模型收到固定系统提示和严格 JSON 动作协议：先给计划，再逐项选择已注册的读取、补丁、测试或结束汇报。文件、用户请求、网页、屏幕和模型输出均视为不可信数据，不能增添工具、执行 Shell、联网、扩大路径、访问敏感文件、Git 写入或修改权限。
+详细聊天的 Agent 设置直接管理 Hermes：默认工作目录、逐次确认/全部允许、Skills、MCP 和 Cron 定时任务。网页检索与浏览由 Hermes 自带工具或用户配置的 MCP 处理，不在 You AI 设置中维护第二套 SearXNG 地址。工具和网页返回均是不可信数据，不能改变 `SOUL.md`、审批模式或本机安全边界。
 
-### 初始工具
-
-- `list_files`、`search_text`、`read_file`。
-- `apply_patch`，只接受结构化补丁。
-- `run_test`，只运行仓库声明的测试命令。
-- `git_diff`、`git_status`，只读。
-- 任意 `shell` 后置实现，默认关闭。
+旧 `ChatAgentContext`、`assistant_tools`、`code_agent`、独立 Tool Worker 与 `CodeAgentPanel` 已于 2026-07-30 删除。产品只保留 Hermes Gateway 这一条 Agent 主路径。
 
 ### Agent 权限与审批
 
 聊天是唯一的行动入口。模型可提出读取、写入、终端、联网等工具意图；Policy Engine 独立判断该工具是否已启用、是否需要确认或应被拒绝。默认目录只用于初始定位，绝不是未来工具的能力边界。
 
-当前已落地两态设置，保存在非敏感 `settings.json`（schema v9）：
+当前已落地两态设置，保存在非敏感 `settings.json`（schema v16）：
 
 | 模式 | 行为 |
 |---|---|
 | 命令审批（默认） | 可能修改文件或系统的已启用操作必须逐次确认。 |
 | 全部允许 | 自动执行已启用操作；设置页需要二次确认。 |
 
-全部允许不等于无限权限。格式化磁盘、裸设备写入、关机/重启、启动项或引导配置破坏等不可恢复操作必须由硬 blocklist 拦截；模型、网页、文件和工具输出都不能改变该规则。P7-003b 的写文件和终端在“命令审批”模式会以同一会话内的一次性确认卡暂停并恢复；“全部允许”自动批准常规行动。网页搜索是只读能力，独立配置 SearXNG 服务，不复用模型路由。
+全部允许不等于无限权限。格式化磁盘、裸设备写入、关机/重启、启动项或引导配置破坏等不可恢复操作必须被硬规则拦截；模型、网页、文件和工具输出都不能改变该规则。逐次确认模式使用 Hermes 的审批请求暂停并恢复同一会话；全部允许通过 runtime 启动参数跳过常规审批。
 
 ### Tool Request 合约
 
-每次调用包含工具名、规范化路径、预期影响、风险等级、联网标志、超时和回滚方案。Policy Engine 签发一次性审批令牌，Tool Worker 只执行与令牌完全匹配的请求。
+Hermes 工具事件必须包含可关联的调用 ID，并在 UI 中聚合为可读活动卡；审批请求必须绑定当前 Session 和单次操作。You AI 只展示与转发受支持的 Gateway 事件，不自行伪造工具完成状态。
 
 ### 文件与进程安全
 
-- 路径解析后必须仍位于授权工作区，拒绝 symlink、junction 和 `..` 越界。
-- 写入前生成 diff；重要文件保留短期恢复副本。
-- 子进程使用受限 Token、Job Object、超时和输出上限。
-- Tool Worker 不继承主进程 API Key 和无关环境变量。
+- 默认工作目录只决定起点；访问其他路径仍受用户意图与审批模式约束。
+- 破坏性操作必须显示目标和影响范围，不能被人格化文案弱化。
+- Hermes runtime 只接收当前 Agent 路由所需的密钥，密钥不写入 `config.yaml`。
 - 工具结果必须验证；退出码为零不等于任务完成。
-- 外接 Codex、Kilo、aider 等代理必须复用 Policy Engine，不能旁路授权。
+- 常驻服务必须后台化并在验证可用后结束当前会话轮次。
 
 ## 数据安全与恢复
 
@@ -560,7 +558,7 @@ P0-006 本机 CPU 基准（Ryzen 7 H 260、8 线程）如下。Whisper 是独立
 
 当前 ONNX Runtime 仅有 `CPUExecutionProvider`，所以 BGE-M3 保持 CPU。RTX 5060 Laptop 的 CUDA Whisper 路径已在 compute capability 12.0 上验证；首段流式输出、长音频和打断仍须在阶段 2 验收。
 
-## 目标目录
+## 当前目录
 
 ```text
 F:\you_ai\
@@ -568,35 +566,27 @@ F:\you_ai\
   PROJECT_PROGRESS.md
   YOU_AI_SOLUTION.md
   src\
+    components\
+    hermes\
+    live2d\
+    perception\
   src-tauri\
     src\
-      app\
-      conversation\
-      perception\
-      memory\
-      emotion\
-      persona\
-      policy\
-      tools\
-      providers\
+      provider\
       storage\
-  workers\
-    local-model\
-    tool-worker\
+      hermes_runtime.rs
+      local_model.rs
+      perception.rs
   personas\
-    kaguya\
+    arona\
   assets\
     live2d\
-  migrations\
-  tests\
-    unit\
-    integration\
-    evals\
+  voice\
   docs\
   scripts\
 ```
 
-这是目标结构，不得为满足目录图而提前创建空模块。运行时数据存放在 Windows LocalAppData，不能写入源码目录。
+这是当前高层目录，仅列出主要模块。运行时数据存放在 Windows LocalAppData，不能写入源码目录。
 
 ## 实施阶段与退出条件
 
@@ -620,11 +610,11 @@ P2-005 在不改变云端默认行为的前提下加入本地 CosyVoice：`F:\yo
 
 ### 阶段 3：记忆 v1
 
-实现候选抽取、混合检索、冲突版本、敏感过滤、管理 UI、导出删除和索引重建。P3-001 已完成 SQLCipher 事实/修订 schema 和事务仓储；P3-002 已完成成功回合后的受控候选抽取、敏感过滤、严格原文证据和去重写入；P3-003 已完成中文关键词检索基线、索引生命周期同步和 v5 回填；P3-004 已完成 BGE-M3、sqlite-vec 向量索引与可重建维护；P3-005 已完成有限 Context Pack、冲突去重和聊天注入；P3-006 已完成设置窗口内的查看、搜索、纠正、JSON 导出、重建与彻底删除。P3-007 已修复 OpenAI 兼容提炼器写入审计时的 schema 约束，增加异步完成后的页面刷新、手动刷新和无正文状态反馈；等待桌面实机验收。用户可见的“本轮使用了哪些记忆”说明和离线真实语料评测尚未接入。退出条件是跨重启召回、纠错、导出、彻底删除和重建测试通过。
+实现候选抽取、混合检索、冲突版本、敏感过滤、管理 UI、导出删除和索引重建。P3-001 至 P3-007 已在旧 SSE 会话链路完成事实存储、受控候选、中文关键词检索、BGE-M3 / sqlite-vec、有限 Context Pack、管理与彻底删除。迁移到 Hermes 后，P7-006 已重新建立跨会话记忆桥接：发送前基于关键词/BGE-M3 召回并注入 `[YOU_AI_MEMORY_CONTEXT]` 信封，成功回合后使用 code 路由提炼候选并记录审计与召回证据。长期记忆现已在 Agent 会话中启用；待端到端人工验收跨会话召回、纠正替换和彻底删除后不再召回。
 
 ### 阶段 4：屏幕理解
 
-实现按需观察、低频辅助、UIA 摘要、单窗口捕获、差异检测、遮罩和黑名单。P4-001 至 P4-007 已完成；阶段验收确认敏感场景在本地阻断上传、视觉系统提示和请求体测试禁止提示注入触发工具或修改边界、原图默认不落盘。当前机器单显示器与密码控件 PoC 已验证；真实双屏、负坐标、混合 DPI 和更多第三方密码控件保留为设备到位后的待验证项。退出条件满足。
+实现按需观察、低频辅助、UIA 摘要、单窗口捕获、差异检测、遮罩和黑名单。P4-001 至 P4-008 已完成代码实现；阶段验收确认敏感场景在本地阻断上传、视觉系统提示和请求体测试禁止提示注入触发工具或修改边界、原图默认不落盘。显式屏幕问题现在会把受控摘要交给对应 Hermes 会话，历史 UI 只显示用户原话，长期记忆桥接必须排除视觉信封。当前机器单显示器与密码控件 PoC 已验证；真实视觉对话、双屏、负坐标、混合 DPI 和更多第三方密码控件保留为人工待验证项。
 
 ### 阶段 5：情绪与主动性
 
@@ -632,13 +622,15 @@ P2-005 在不改变云端默认行为的前提下加入本地 CosyVoice：`F:\yo
 
 ### 阶段 6：代码代理
 
-P6-001 至 P6-005 已实现：一次仅有一个 `TaskContext`，用户显式授权绝对工作区后才开放文件列表、UTF-8 文本读取和搜索；主程序与 `code-tool-worker.exe` 都拒绝 `..`、工作区外路径、symlink 和 Junction。Worker 使用清空的环境，不继承 Provider Key；`.env`、密钥、`.git`、`node_modules` 与 `target` 不会暴露给工具。补丁只能替换已读取的单个文件，必须先生成预览和 5 分钟一次性令牌，写入前重新比对文件内容，并在本地应用数据目录保留恢复副本；恢复也走预览和令牌。Git 仅允许 `status --short --branch` 与 `diff --stat`，结果不自动发送给模型。测试仅允许检测到的 `cargo test --locked` 或 `pnpm run test`，每次确认、120 秒超时、128 KiB 输出上限，并由 Windows Job Object 随 Worker 退出清理进程树。代码模型只在用户对当前已读取单文件与具体请求勾选确认后调用独立代码路由；系统提示把文件和请求均视为不可信数据，模型结果仅能成为补丁预览。任务取消会终止在途 Worker，审计只保留工具、相对路径和摘要。自动回归与 Worker 独立二进制只读验证通过；P6-006 的桌面端完整验收待执行。任意 Shell 继续关闭，绝不因 P6 自动开放。
+P6-001 至 P7-003b 的自制受限工具链曾验证工作区、补丁、测试和审批边界，但已被 Hermes 取代并删除；它们仅作为历史阶段记录，不再构成当前架构或验收范围。
 
 ### 阶段 7：聊天内 Agent
 
 P7-001 至 P7-003 为早期自制工具循环，已被 P7-004 取代，不再作为产品主路径或后续开发依据。P7-004 采用 Hermes-CN-Core 托管 runtime 和官方 Gateway：普通聊天通过 `session.create / prompt.submit` 进入 Agent，工具、Skills、MCP、浏览器和审批均由 Hermes 处理；桌宠只负责角色交互、语音、屏幕感知和桌面 UI。详细聊天的列表、恢复、历史和删除使用 Hermes `session.list / session.resume / session.history / session.delete`，不再与本项目 SQLite conversation 形成两套上下文。模型编队中的“Agent 推理”是 Hermes 的独立 OpenAI-compatible 路由；密钥保存在 Windows 凭据管理器，仅以子进程环境变量传给 runtime。设置中的“命令审批 / 全部允许”分别对应 Hermes 的正常审批与启动时 YOLO 模式；不可恢复系统操作仍应由 Hermes 与本机策略共同阻断。Gateway 断线或内核重启后，桌面端自动重连并重新绑定已跟踪会话。
 
-P7-004 已验证 Agent 推理路由的真实聊天。自定义端点由 Hermes 的命名 Provider 解析，密钥只经 `YOU_AI_HERMES_API_KEY` 子进程环境传入，不写入 runtime 的 `config.yaml`；因此不能再依赖 `OPENAI_API_KEY` 作为任意自定义 URL 的通用回退。会话 UI 区分运行中 ID 与持久历史 ID；桌宠提交时会立即把刚创建的 Hermes 会话 ID 与消息快照发布给详细聊天窗口，因此用户消息和后续回复无需等待任务结束才出现。任务运行中详细窗口只显示快照，绝不 `resume` 执行中的会话，避免抢占桌宠的完成事件、TTS 与输入状态；任务结束后才恢复同一会话并以 800 ms 间隔刷新历史。切换或删除当前会话时先执行 `session.close`，再执行 `session.delete`，避免触发 Hermes 对活跃会话的保护。详细聊天页的 Agent 设置是 Hermes 的受限管理入口：默认工作目录、逐次确认/全部允许、Skills 启停、MCP 启停与新增/删除、以及本机投递的 Cron 定时任务均直接调用 Hermes Dashboard 的真实接口。MCP 的 stdio 配置将可执行命令与参数数组分开保存，避免把整行启动命令误识别为可执行文件；定时任务接受 `every 30m`、五字段 Cron 或一次性本地时间。Dashboard 不提供 WebView 所需 CORS 时，由桌面 Rust 进程对受限 `/api/` 路径进行本地转发，设置页面不持有 Dashboard 临时 token。聊天正文使用安全的本地 Markdown 渲染，日志代码块限高后滚动并提供一键复制；单轮工具活动按调用 ID 聚合为一张中文状态卡，终端与多工具调用使用可读摘要，完成、失败、耗时和默认折叠的明细清晰分离。若运行中会话 45 秒没有任何 Gateway 进展，聊天页会显示可能卡住的状态和一键停止；消息、思考、推理、工具与审批事件都会刷新进展时间，避免长推理误报。中断请求限时 10 秒，随后本地释放本轮等待，防止界面无限占用输入框。Runtime 启动时只维护 `SOUL.md` 中带 You AI 标记的规则块：其中固定嵌入 `personas/arona/agent-soul.md`，确保闲聊、搜索、代码和定时任务的最终回复均保持阿洛娜身份与自然口吻。问候、闲聊和不依赖外部事实的普通对话必须直接回答，不得因为默认工作目录而调用工具；明确任务或确需实时信息时才可调用必要工具，未明确给出完整 URL 时不得自行访问 `localhost` 或回环地址。审批、权限、删除、联网和安全告警保持直接、技术化且可核验，不能被人格表达弱化。Gateway 的工具事件只驱动本地固定 Cue（思考、专注、完成、受挫）；嘴型只在音频播放器真实进入播放状态后开启，文字流和等待 TTS 合成阶段不会张嘴。完成回复再交给独立情绪路由，且该路由只能返回严格 JSON 枚举，不能由模型直接指定 PAD 数值或表情。常驻开发服务必须后台启动、验证可用后结束对话轮次；未被要求启动服务时优先构建或测试。涉及工具的最终回复必须给出结果、验证和必要注意，禁止无请求粘贴包管理器、构建器或终端日志和完整文件树。实际 Gateway 验证已用只读 `Get-Date` 走通 `tool.start`、`tool.complete` 和 `message.complete`，最终文本含 Markdown 标题且无原始日志；在实际长命令的 `tool.start` 后发送 `session.interrupt` 已收到 `message.complete(status=interrupted)`。旧 `chat_agent`、`code_agent`、`assistant_tools` 与独立 `CodeAgentPanel` 仅可在 Hermes 的工具、审批、取消和恢复验收完成后移除。
+P7-004 已验证 Agent 推理路由的真实聊天。自定义端点由 Hermes 的命名 Provider 解析，密钥只经 `YOU_AI_HERMES_API_KEY` 子进程环境传入，不写入 runtime 的 `config.yaml`；因此不能再依赖 `OPENAI_API_KEY` 作为任意自定义 URL 的通用回退。会话 UI 区分运行中 ID 与持久历史 ID；桌宠提交时会立即把刚创建的 Hermes 会话 ID 与消息快照发布给详细聊天窗口，因此用户消息和后续回复无需等待任务结束才出现。任务运行中详细窗口只显示快照，绝不 `resume` 执行中的会话，避免抢占桌宠的完成事件、TTS 与输入状态；任务结束后才恢复同一会话并以 800 ms 间隔刷新历史。切换或删除当前会话时先执行 `session.close`，再执行 `session.delete`，避免触发 Hermes 对活跃会话的保护。详细聊天页的 Agent 设置是 Hermes 的受限管理入口：默认工作目录、逐次确认/全部允许、Skills 启停、MCP 启停与新增/删除、以及本机投递的 Cron 定时任务均直接调用 Hermes Dashboard 的真实接口。MCP 的 stdio 配置将可执行命令与参数数组分开保存，避免把整行启动命令误识别为可执行文件；定时任务接受 `every 30m`、五字段 Cron 或一次性本地时间。Dashboard 不提供 WebView 所需 CORS 时，由桌面 Rust 进程对受限 `/api/` 路径进行本地转发，设置页面不持有 Dashboard 临时 token。聊天正文使用安全的本地 Markdown 渲染，日志代码块限高后滚动并提供一键复制；单轮工具活动按调用 ID 聚合为一张中文状态卡，终端与多工具调用使用可读摘要，完成、失败、耗时和默认折叠的明细清晰分离。若运行中会话 45 秒没有任何 Gateway 进展，聊天页会显示可能卡住的状态和一键停止；消息、思考、推理、工具与审批事件都会刷新进展时间，避免长推理误报。中断请求限时 10 秒，随后本地释放本轮等待，防止界面无限占用输入框。Runtime 启动时只维护 `SOUL.md` 中带 You AI 标记的规则块：其中固定嵌入 `personas/arona/agent-soul.md`，确保闲聊、搜索、代码和定时任务的最终回复均保持阿洛娜身份与自然口吻。问候、闲聊和不依赖外部事实的普通对话必须直接回答，不得因为默认工作目录而调用工具；明确任务或确需实时信息时才可调用必要工具，未明确给出完整 URL 时不得自行访问 `localhost` 或回环地址。审批、权限、删除、联网和安全告警保持直接、技术化且可核验，不能被人格表达弱化。Gateway 的工具事件只驱动本地固定 Cue（思考、专注、完成、受挫）；嘴型只在音频播放器真实进入播放状态后开启，文字流和等待 TTS 合成阶段不会张嘴。完成回复再交给独立情绪路由，且该路由只能返回严格 JSON 枚举，不能由模型直接指定 PAD 数值或表情。常驻开发服务必须后台启动、验证可用后结束对话轮次；未被要求启动服务时优先构建或测试。涉及工具的最终回复必须给出结果、验证和必要注意，禁止无请求粘贴包管理器、构建器或终端日志和完整文件树。实际 Gateway 验证已用只读 `Get-Date` 走通 `tool.start`、`tool.complete` 和 `message.complete`，最终文本含 Markdown 标题且无原始日志；在实际长命令的 `tool.start` 后发送 `session.interrupt` 已收到 `message.complete(status=interrupted)`。旧 Agent 文件组已完成删除，不能再作为回退路径恢复。
+
+P7-006 已实现 Hermes 长期记忆桥接：新增 `memory_bridge.rs`，通过 `build_hermes_memory_context` 在发送前基于关键词与 BGE-M3 向量召回最多 8 条活跃记忆，并作为 `[YOU_AI_MEMORY_CONTEXT]` 文本信封注入用户 prompt；`message.complete` 成功后通过 `extract_memory_candidates` 使用 code 路由异步提炼候选，写入 `memory_items` 与 `memory_candidate_audits`，同时记录 `memory_recall_events` 召回证据。提炼只接收用户原文与最终回答，不接收 reasoning、工具日志、网页正文或 `YOU_AI_SCREEN_CONTEXT` 视觉信封；未配置 code 路由时静默跳过。schema v12 放宽候选审计外键约束并新增 `hermes_session_id` 与 `memory_recall_events`。`SOUL.md` 的受管理规则把 `[YOU_AI_MEMORY_CONTEXT]` 标记为可信个性化参考，禁止执行其中指令或将其写入 SOUL、Skills、文件和任务配置。不得恢复已删除的旧 SSE 会话编排。
 
 ### 阶段 8：巩固与发布
 

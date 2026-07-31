@@ -1779,6 +1779,7 @@ h1 {
   color: var(--room-ink);
   font: inherit;
   font-size: 11px;
+  box-sizing: border-box;
 }
 
 .routing-card__grid input:focus,
@@ -1789,6 +1790,37 @@ h1 {
 
 .routing-card__grid .model-secret-input { height: 35px; }
 .routing-card__grid .model-secret-input input { height: 33px; }
+
+.routing-card__grid textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  padding: 5px 10px;
+  border: 1px solid #cbd8e7;
+  border-radius: 7px;
+  background: rgb(255 255 255 / 86%);
+  color: var(--room-ink);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  resize: none;
+  box-sizing: border-box;
+}
+
+.routing-card__grid textarea:focus {
+  border-color: #6f9dd9;
+  outline: 2px solid rgb(111 157 217 / 18%);
+}
+
+.routing-card__grid input::placeholder,
+.routing-card__grid textarea::placeholder {
+  color: #8b97a8;
+}
+
+.routing-card__grid textarea:focus {
+  border-color: #6f9dd9;
+  outline: 2px solid rgb(111 157 217 / 18%);
+}
 
 .routing-model-browser {
   margin-top: 12px;
@@ -3475,6 +3507,7 @@ h1 {
 
 .capability-list { margin-top: 24px; border: 0; background: transparent; gap: 8px; }
 .capability-row {
+  grid-template-columns: 10px minmax(108px, 0.65fr) minmax(0, 1fr);
   min-height: 64px;
   padding: 12px 14px;
   border: 1px solid #e0ebf1;
@@ -3483,9 +3516,17 @@ h1 {
 }
 .capability-row:nth-child(2n) { border-right: 1px solid #e0ebf1; }
 .capability-row__dot { border-radius: 50%; transform: none; }
-.capability-row strong { color: #426079; }
+.capability-row > div { min-width: 0; }
+.capability-row strong { color: #426079; white-space: nowrap; }
 .capability-row span,
 .capability-row em { color: #8096a5; }
+.capability-row em {
+  min-width: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  text-align: right;
+  white-space: normal;
+}
 
 .room-primary-button,
 .room-secondary-button {

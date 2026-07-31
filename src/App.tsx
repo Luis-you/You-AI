@@ -20,6 +20,7 @@ import {
 } from "./components/Live2DCanvas";
 import { SettingsWindow } from "./components/SettingsWindow";
 import type { AronaExpression } from "./live2d/aronaManifest";
+import { describeVisionFailure } from "./perception/chatPerception";
 import {
   loadPerceptionSettings,
   loadPerceptionRuntime,
@@ -36,6 +37,43 @@ type ProactivePrompt = {
   reasonCode: "session_check_in";
   message: string;
 };
+
+function describeSnapshot(runtime: PerceptionRuntime): string {
+  const safety = runtime.snapshot?.safety;
+  if (!safety) return "按需 · 点击观察";
+  if (safety.uploadBlockReasons.includes("visual_provider_not_connected")) {
+    return `视觉模型未配置 · 遮罩 ${safety.passwordMaskRegions.length}`;
+  }
+  const sceneLabel = {
+    standard: "本地已过滤",
+    credentials: "凭据窗口已阻断",
+    payment: "支付窗口已阻断",
+    private_messaging: "私聊窗口已阻断",
+    blocked_application: "黑名单窗口已阻断",
+    unverified_application: "无法安全过滤",
+  }[safety.scene];
+  return `${sceneLabel} · 遮罩 ${safety.passwordMaskRegions.length}`;
+}
+
+function describePerceptionStatus(runtime: PerceptionRuntime): string {
+  if (runtime.status === "disabled") return "当前关闭";
+  if (runtime.status === "local_observation") return "正在本地捕获";
+  if (runtime.status === "visual_understanding") return "视觉模型正在理解";
+  if (runtime.status === "assist_observation") return "辅助 · 本地检查中";
+  if (runtime.status === "assist_understanding") return "辅助 · 正在理解变化";
+  if (runtime.understanding) {
+    const elapsed = (runtime.understanding.latencyMs / 1000).toFixed(1);
+    return runtime.status === "assist_idle" ? `辅助 · 上次理解 ${elapsed} 秒` : `已看懂 · ${elapsed} 秒`;
+  }
+  if (runtime.visionError) {
+    const failure = describeVisionFailure(runtime.visionError);
+    return runtime.status === "assist_idle" ? `辅助 · ${failure}` : failure;
+  }
+  if (runtime.status === "assist_idle") {
+    return runtime.snapshot ? "辅助 · 等待明显变化" : "辅助 · 等待首次检查";
+  }
+  return describeSnapshot(runtime);
+}
 
 function App() {
   if (!isTauri()) {
@@ -94,38 +132,7 @@ function PetWindow() {
       : live2dStatus === "error"
         ? "Live2D 不可用"
         : "正在加载 Live2D";
-  const perceptionStatusLabel = (() => {
-    if (perceptionRuntime.status === "disabled") return "当前关闭";
-    if (perceptionRuntime.status === "idle") return "按需 · 未观察";
-    if (perceptionRuntime.status === "assist_observation") return "辅助 · 本地检查中";
-    if (perceptionRuntime.status === "assist_understanding") return "辅助 · 正在理解变化";
-    if (perceptionRuntime.status === "assist_idle") {
-      if (perceptionRuntime.understanding) {
-        return `辅助 · 上次理解 ${(perceptionRuntime.understanding.latencyMs / 1000).toFixed(1)} 秒`;
-      }
-      return perceptionRuntime.snapshot ? "辅助 · 等待明显变化" : "辅助 · 等待首次检查";
-    }
-    if (perceptionRuntime.status === "visual_understanding") return "视觉模型正在理解";
-    if (!perceptionRuntime.snapshot) return "正在本地捕获";
-    if (perceptionRuntime.understanding) {
-      return `理解完成 · ${(perceptionRuntime.understanding.latencyMs / 1000).toFixed(1)} 秒`;
-    }
-    if (perceptionRuntime.visionError) return "视觉理解失败";
-
-    const { safety } = perceptionRuntime.snapshot;
-    if (safety.uploadBlockReasons.includes("visual_provider_not_connected")) {
-      return `视觉模型未配置 · 遮罩 ${safety.passwordMaskRegions.length}`;
-    }
-    const sceneLabel = {
-      standard: "本地已过滤",
-      credentials: "凭据窗口已阻断",
-      payment: "支付窗口已阻断",
-      private_messaging: "私聊窗口已阻断",
-      blocked_application: "黑名单窗口已阻断",
-      unverified_application: "无法安全过滤",
-    }[safety.scene];
-    return `${sceneLabel} · 遮罩 ${safety.passwordMaskRegions.length}`;
-  })();
+  const perceptionStatusLabel = describePerceptionStatus(perceptionRuntime);
 
   useEffect(() => {
     if (!nativeRuntime) {

@@ -1,20 +1,12 @@
 mod key;
-// P3-001 先交付存储契约，P3-002 才会从会话管线调用这些 API。
-#[allow(dead_code)]
 pub(crate) mod memory;
 mod migrations;
+mod provider_calls;
 mod relationship;
-mod repository;
 
-#[cfg(test)]
-pub(crate) use repository::NewMessage;
-pub(crate) use repository::{
-    AgentTurn, CompletedTurn, ConversationRecord, MessageRecord, NewProviderCall,
-    ProviderCallCompletion,
-};
+pub(crate) use provider_calls::{NewProviderCall, ProviderCallCompletion};
 
 use rusqlite::Connection;
-use serde::Serialize;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -28,16 +20,6 @@ const WRAPPED_KEY_FILE: &str = "you-ai.key.dpapi";
 /// 数据只写入运行时数据目录（Windows LocalAppData），不进入源码目录。
 pub(crate) struct Storage {
     connection: Mutex<Connection>,
-    database_path: PathBuf,
-    schema_version: i64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StorageStatus {
-    pub(crate) database_path: String,
-    pub(crate) schema_version: i64,
-    pub(crate) cipher_version: String,
 }
 
 impl Storage {
@@ -68,25 +50,11 @@ impl Storage {
             ));
         }
 
-        let schema_version = migrations::apply(&mut connection)?;
+        migrations::apply(&mut connection)?;
         memory::ensure_search_index(&mut connection)?;
 
         Ok(Self {
             connection: Mutex::new(connection),
-            database_path,
-            schema_version,
-        })
-    }
-
-    pub(crate) fn status(&self) -> Result<StorageStatus, String> {
-        let cipher_version: String = self
-            .connection()
-            .query_row("PRAGMA cipher_version", [], |row| row.get(0))
-            .map_err(|error| format!("无法读取 SQLCipher 版本：{error}"))?;
-        Ok(StorageStatus {
-            database_path: self.database_path.display().to_string(),
-            schema_version: self.schema_version,
-            cipher_version,
         })
     }
 
@@ -143,7 +111,7 @@ pub(crate) fn default_data_dir() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::memory::{MemoryCandidateAudit, NewMemory};
+    use super::memory::NewMemory;
     use super::*;
     use crate::{
         embeddings::{BGE_M3_MODEL_ID, EMBEDDING_DIMENSION},
@@ -162,176 +130,15 @@ mod tests {
         ))
     }
 
-    #[test]
-    fn storage_opens_migrates_and_persists_conversations() {
-        let dir = temp_data_dir("roundtrip");
-
-        {
-            let storage = Storage::open_in_dir(&dir).expect("open storage");
-            let status = storage.status().expect("storage status");
-            assert_eq!(status.schema_version, migrations::latest_version());
-            assert!(!status.cipher_version.is_empty());
-
-            let conversation = storage
-                .create_conversation(Some("第一次对话"))
-                .expect("create conversation");
-            storage
-                .append_message(NewMessage {
-                    conversation_id: &conversation.id,
-                    role: "user",
-                    content: "你好，阿洛娜。",
-                    status: "completed",
-                    model: None,
-                    prompt_tokens: None,
-                    completion_tokens: None,
-                })
-                .expect("append user message");
-            storage
-                .append_message(NewMessage {
-                    conversation_id: &conversation.id,
-                    role: "assistant",
-                    content: "老师你好！",
-                    status: "completed",
-                    model: Some("mimo-v2.5"),
-                    prompt_tokens: Some(12),
-                    completion_tokens: Some(6),
-                })
-                .expect("append assistant message");
-        }
-
-        // 重新打开：密钥从 DPAPI blob 解封，数据跨连接可读。
-        let reopened = Storage::open_in_dir(&dir).expect("reopen storage");
-        let conversation = reopened
-            .latest_conversation()
-            .expect("query latest conversation")
-            .expect("conversation persisted");
-        assert_eq!(conversation.title.as_deref(), Some("第一次对话"));
-
-        let messages = reopened
-            .list_messages(&conversation.id)
-            .expect("list messages");
-        assert_eq!(messages.len(), 2);
-        assert_eq!(messages[0].role, "user");
-        assert_eq!(messages[1].model.as_deref(), Some("mimo-v2.5"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn conversation_list_and_direct_lookup_keep_independent_threads_available() {
-        let dir = temp_data_dir("conversation-list");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let first = storage
-            .create_conversation(Some("第一个话题"))
-            .expect("create first conversation");
-        let second = storage
-            .create_conversation(Some("第二个话题"))
-            .expect("create second conversation");
-
-        let conversations = storage.list_conversations(50).expect("list conversations");
-        assert_eq!(conversations.len(), 2);
-        assert_eq!(conversations[0].id, second.id);
-        assert_eq!(conversations[1].id, first.id);
-        assert_eq!(
-            storage
-                .get_conversation(&first.id)
-                .expect("lookup first conversation")
-                .expect("first conversation exists")
-                .title
-                .as_deref(),
-            Some("第一个话题")
-        );
-        assert!(storage
-            .get_conversation("missing-conversation")
-            .expect("lookup missing conversation")
-            .is_none());
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn deleting_conversation_removes_messages_and_audits_but_keeps_long_term_memory() {
-        let dir = temp_data_dir("conversation-delete");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let conversation = storage
-            .create_conversation(Some("待删除对话"))
-            .expect("create conversation");
-        let user_message = storage
-            .append_message(NewMessage {
-                conversation_id: &conversation.id,
-                role: "user",
-                content: "用户消息",
-                status: "completed",
-                model: None,
-                prompt_tokens: None,
-                completion_tokens: None,
-            })
-            .expect("append user message");
-        let assistant_message = storage
-            .append_message(NewMessage {
-                conversation_id: &conversation.id,
-                role: "assistant",
-                content: "助手消息",
-                status: "completed",
-                model: Some("test-model"),
-                prompt_tokens: None,
-                completion_tokens: None,
-            })
-            .expect("append assistant message");
-        let memory = storage
-            .create_memory_with_candidate_audit(
-                NewMemory {
-                    memory_type: "semantic",
-                    content: "长期记忆独立保留",
-                    subject: "测试用户",
-                    source_event_id: Some(&user_message.id),
-                    confidence: 0.95,
-                    importance: 0.8,
-                    sensitivity: "normal",
-                    valid_from: None,
-                    valid_to: None,
-                },
-                MemoryCandidateAudit {
-                    conversation_id: &conversation.id,
-                    source_user_message_id: &user_message.id,
-                    source_assistant_message_id: &assistant_message.id,
-                    decision: "accepted",
-                    reason_code: "test",
-                    extractor: "local_rule",
-                },
+    fn schema_version(storage: &Storage) -> i64 {
+        storage
+            .connection()
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |row| row.get(0),
             )
-            .expect("create memory with audit");
-
-        assert!(storage
-            .delete_conversation(&conversation.id)
-            .expect("delete conversation"));
-        assert!(storage
-            .get_conversation(&conversation.id)
-            .expect("lookup deleted conversation")
-            .is_none());
-        assert!(storage
-            .list_messages(&conversation.id)
-            .expect("list deleted conversation messages")
-            .is_empty());
-        assert!(storage
-            .latest_memory_candidate_audit()
-            .expect("read remaining audit")
-            .is_none());
-        assert_eq!(
-            storage
-                .get_memory(&memory.id)
-                .expect("lookup retained memory")
-                .expect("memory remains")
-                .content,
-            "长期记忆独立保留"
-        );
-        assert!(!storage
-            .delete_conversation(&conversation.id)
-            .expect("delete missing conversation"));
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
+            .expect("read schema version")
     }
 
     #[test]
@@ -341,20 +148,6 @@ mod tests {
 
         {
             let storage = Storage::open_in_dir(&dir).expect("open storage");
-            let conversation = storage
-                .create_conversation(None)
-                .expect("create conversation");
-            storage
-                .append_message(NewMessage {
-                    conversation_id: &conversation.id,
-                    role: "user",
-                    content: secret,
-                    status: "completed",
-                    model: None,
-                    prompt_tokens: None,
-                    completion_tokens: None,
-                })
-                .expect("append message");
             storage
                 .create_memory(NewMemory {
                     memory_type: "semantic",
@@ -395,11 +188,11 @@ mod tests {
         let dir = temp_data_dir("idempotent");
 
         let first = Storage::open_in_dir(&dir).expect("first open");
-        assert_eq!(first.schema_version, migrations::latest_version());
+        assert_eq!(schema_version(&first), migrations::latest_version());
         drop(first);
 
         let second = Storage::open_in_dir(&dir).expect("second open");
-        assert_eq!(second.schema_version, migrations::latest_version());
+        assert_eq!(schema_version(&second), migrations::latest_version());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -441,172 +234,6 @@ mod tests {
         assert_eq!(reset.trust, 0.5);
 
         drop(reopened);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn messages_keep_insertion_order_when_timestamps_match() {
-        let dir = temp_data_dir("stable-order");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let conversation = storage
-            .create_conversation(None)
-            .expect("create conversation");
-        let first = storage
-            .append_message(NewMessage {
-                conversation_id: &conversation.id,
-                role: "user",
-                content: "first",
-                status: "completed",
-                model: None,
-                prompt_tokens: None,
-                completion_tokens: None,
-            })
-            .expect("append first message");
-        let second = storage
-            .append_message(NewMessage {
-                conversation_id: &conversation.id,
-                role: "assistant",
-                content: "second",
-                status: "completed",
-                model: None,
-                prompt_tokens: None,
-                completion_tokens: None,
-            })
-            .expect("append second message");
-
-        storage
-            .connection()
-            .execute(
-                "UPDATE messages
-                 SET created_at = '2026-07-26T00:00:00.000Z',
-                     id = CASE id
-                         WHEN ?1 THEN 'ffffffffffffffffffffffffffffffff'
-                         ELSE '00000000000000000000000000000000'
-                     END
-                 WHERE id IN (?1, ?2)",
-                rusqlite::params![first.id, second.id],
-            )
-            .expect("force timestamp and id collision ordering");
-
-        let messages = storage
-            .list_messages(&conversation.id)
-            .expect("list messages");
-        assert_eq!(messages[0].content, "first");
-        assert_eq!(messages[1].content, "second");
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn append_message_rolls_back_when_conversation_update_fails() {
-        let dir = temp_data_dir("append-rollback");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let conversation = storage
-            .create_conversation(None)
-            .expect("create conversation");
-        storage
-            .connection()
-            .execute_batch(
-                "CREATE TRIGGER fail_conversation_update
-                 BEFORE UPDATE ON conversations
-                 BEGIN
-                     SELECT RAISE(ABORT, 'forced update failure');
-                 END;",
-            )
-            .expect("install failure trigger");
-
-        let result = storage.append_message(NewMessage {
-            conversation_id: &conversation.id,
-            role: "user",
-            content: "must roll back",
-            status: "completed",
-            model: None,
-            prompt_tokens: None,
-            completion_tokens: None,
-        });
-        assert!(result.is_err());
-
-        storage
-            .connection()
-            .execute_batch("DROP TRIGGER fail_conversation_update")
-            .expect("remove failure trigger");
-        let messages = storage
-            .list_messages(&conversation.id)
-            .expect("list messages");
-        assert!(messages.is_empty());
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn completed_turn_is_saved_as_a_pair_or_not_at_all() {
-        let dir = temp_data_dir("completed-turn");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-
-        let (conversation, user, assistant) = storage
-            .append_completed_turn(CompletedTurn {
-                conversation_id: None,
-                new_conversation_title: "第一次聊天",
-                user_content: "你好",
-                assistant_content: "老师你好。",
-                model: "mimo-v2.5",
-                prompt_tokens: Some(8),
-                completion_tokens: Some(6),
-            })
-            .expect("save completed turn");
-        assert_eq!(conversation.title.as_deref(), Some("第一次聊天"));
-        assert_eq!(user.role, "user");
-        assert_eq!(assistant.role, "assistant");
-        assert_eq!(assistant.model.as_deref(), Some("mimo-v2.5"));
-        assert_eq!(
-            storage
-                .list_messages(&conversation.id)
-                .expect("read saved messages")
-                .len(),
-            2
-        );
-
-        storage
-            .connection()
-            .execute_batch(
-                "CREATE TRIGGER fail_conversation_update
-                 BEFORE UPDATE ON conversations
-                 BEGIN
-                     SELECT RAISE(ABORT, 'forced update failure');
-                 END;",
-            )
-            .expect("install failure trigger");
-        let result = storage.append_completed_turn(CompletedTurn {
-            conversation_id: None,
-            new_conversation_title: "不应保存",
-            user_content: "这轮会失败",
-            assistant_content: "不会落盘",
-            model: "mimo-v2.5",
-            prompt_tokens: None,
-            completion_tokens: None,
-        });
-        assert!(result.is_err());
-
-        storage
-            .connection()
-            .execute_batch("DROP TRIGGER fail_conversation_update")
-            .expect("remove failure trigger");
-        let latest = storage
-            .latest_conversation()
-            .expect("read latest conversation")
-            .expect("first conversation remains");
-        assert_eq!(latest.id, conversation.id);
-        assert_eq!(
-            storage
-                .list_messages(&conversation.id)
-                .expect("read saved messages")
-                .len(),
-            2
-        );
-
-        drop(storage);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -673,259 +300,6 @@ mod tests {
     }
 
     #[test]
-    fn accepted_candidate_memory_and_audit_commit_in_one_transaction() {
-        let dir = temp_data_dir("candidate-accept");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let (conversation, user, assistant) = storage
-            .append_completed_turn(CompletedTurn {
-                conversation_id: None,
-                new_conversation_title: "候选记忆测试",
-                user_content: "我长期偏好简洁直接的中文回复。",
-                assistant_content: "我记住这个偏好了。",
-                model: "mimo-v2.5",
-                prompt_tokens: None,
-                completion_tokens: None,
-            })
-            .expect("save source turn");
-
-        let memory = storage
-            .create_memory_with_candidate_audit(
-                NewMemory {
-                    source_event_id: Some(&user.id),
-                    ..sample_memory("用户长期偏好简洁直接的中文回复。")
-                },
-                MemoryCandidateAudit {
-                    conversation_id: &conversation.id,
-                    source_user_message_id: &user.id,
-                    source_assistant_message_id: &assistant.id,
-                    decision: "accepted",
-                    reason_code: "accepted",
-                    extractor: "mimo",
-                },
-            )
-            .expect("write accepted candidate");
-
-        assert_eq!(
-            storage
-                .list_memory_versions(&memory.id)
-                .expect("list created version")
-                .len(),
-            1
-        );
-        let audit = storage
-            .connection()
-            .query_row(
-                "SELECT decision, reason_code, memory_id
-                 FROM memory_candidate_audits
-                 WHERE source_user_message_id = ?1",
-                rusqlite::params![user.id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, Option<String>>(2)?,
-                    ))
-                },
-            )
-            .expect("read accepted audit");
-        assert_eq!(audit.0, "accepted");
-        assert_eq!(audit.1, "accepted");
-        assert_eq!(audit.2.as_deref(), Some(memory.id.as_str()));
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn candidate_memory_write_rolls_back_if_candidate_audit_cannot_be_saved() {
-        let dir = temp_data_dir("candidate-rollback");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let (conversation, user, assistant) = storage
-            .append_completed_turn(CompletedTurn {
-                conversation_id: None,
-                new_conversation_title: "候选事务测试",
-                user_content: "我长期偏好低打扰提醒。",
-                assistant_content: "好的。",
-                model: "mimo-v2.5",
-                prompt_tokens: None,
-                completion_tokens: None,
-            })
-            .expect("save source turn");
-        storage
-            .connection()
-            .execute_batch(
-                "CREATE TRIGGER fail_candidate_audit
-                 BEFORE INSERT ON memory_candidate_audits
-                 BEGIN
-                     SELECT RAISE(ABORT, 'forced candidate audit failure');
-                 END;",
-            )
-            .expect("install audit failure trigger");
-
-        assert!(storage
-            .create_memory_with_candidate_audit(
-                NewMemory {
-                    source_event_id: Some(&user.id),
-                    ..sample_memory("用户长期偏好低打扰提醒。")
-                },
-                MemoryCandidateAudit {
-                    conversation_id: &conversation.id,
-                    source_user_message_id: &user.id,
-                    source_assistant_message_id: &assistant.id,
-                    decision: "accepted",
-                    reason_code: "accepted",
-                    extractor: "mimo",
-                },
-            )
-            .is_err());
-        storage
-            .connection()
-            .execute_batch("DROP TRIGGER fail_candidate_audit")
-            .expect("remove audit failure trigger");
-
-        assert!(storage
-            .list_active_memories(10)
-            .expect("list active memories")
-            .is_empty());
-        assert_eq!(
-            storage
-                .connection()
-                .query_row("SELECT COUNT(*) FROM memory_versions", [], |row| row
-                    .get::<_, i64>(0))
-                .expect("count versions"),
-            0
-        );
-        assert_eq!(
-            storage
-                .connection()
-                .query_row("SELECT COUNT(*) FROM memory_candidate_audits", [], |row| {
-                    row.get::<_, i64>(0)
-                })
-                .expect("count candidate audits"),
-            0
-        );
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn duplicate_candidate_is_rejected_without_a_second_active_memory() {
-        let dir = temp_data_dir("candidate-duplicate");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let (conversation, user, assistant) = storage
-            .append_completed_turn(CompletedTurn {
-                conversation_id: None,
-                new_conversation_title: "候选去重测试",
-                user_content: "我长期偏好简洁的中文回复。",
-                assistant_content: "好的。",
-                model: "mimo-v2.5",
-                prompt_tokens: None,
-                completion_tokens: None,
-            })
-            .expect("save source turn");
-        let original = NewMemory {
-            source_event_id: Some(&user.id),
-            ..sample_memory("用户长期偏好 简洁的中文回复。")
-        };
-        storage
-            .create_memory_with_candidate_audit(
-                original.clone(),
-                MemoryCandidateAudit {
-                    conversation_id: &conversation.id,
-                    source_user_message_id: &user.id,
-                    source_assistant_message_id: &assistant.id,
-                    decision: "accepted",
-                    reason_code: "accepted",
-                    extractor: "mimo",
-                },
-            )
-            .expect("save original candidate");
-        let duplicate = NewMemory {
-            content: "用户长期偏好     简洁的中文回复。",
-            ..original
-        };
-
-        assert!(storage
-            .has_active_memory_duplicate(&duplicate)
-            .expect("check duplicate"));
-        storage
-            .record_memory_candidate_audit(MemoryCandidateAudit {
-                conversation_id: &conversation.id,
-                source_user_message_id: &user.id,
-                source_assistant_message_id: &assistant.id,
-                decision: "rejected_duplicate",
-                reason_code: "duplicate",
-                extractor: "mimo",
-            })
-            .expect("record duplicate rejection");
-
-        assert_eq!(
-            storage
-                .list_active_memories(10)
-                .expect("list active memories")
-                .len(),
-            1
-        );
-        assert_eq!(
-            storage
-                .connection()
-                .query_row(
-                    "SELECT COUNT(*) FROM memory_candidate_audits
-                     WHERE decision = 'rejected_duplicate'",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .expect("count duplicate audits"),
-            1
-        );
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn sensitive_candidate_rejection_audit_has_no_candidate_body_column() {
-        let dir = temp_data_dir("candidate-sensitive-audit");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let (conversation, user, assistant) = storage
-            .append_completed_turn(CompletedTurn {
-                conversation_id: None,
-                new_conversation_title: "敏感候选测试",
-                user_content: "这条消息包含敏感信息。",
-                assistant_content: "好的。",
-                model: "mimo-v2.5",
-                prompt_tokens: None,
-                completion_tokens: None,
-            })
-            .expect("save source turn");
-        storage
-            .record_memory_candidate_audit(MemoryCandidateAudit {
-                conversation_id: &conversation.id,
-                source_user_message_id: &user.id,
-                source_assistant_message_id: &assistant.id,
-                decision: "rejected_sensitive",
-                reason_code: "sensitive_source",
-                extractor: "local_rule",
-            })
-            .expect("record sensitive rejection");
-
-        let audit_columns = storage
-            .connection()
-            .prepare("PRAGMA table_info(memory_candidate_audits)")
-            .expect("prepare audit columns")
-            .query_map([], |row| row.get::<_, String>(1))
-            .expect("read audit columns")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("collect audit columns");
-        assert!(!audit_columns.contains(&"content".to_string()));
-        assert!(!audit_columns.contains(&"evidence".to_string()));
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn memories_persist_across_reopen_with_initial_version() {
         let dir = temp_data_dir("memory-roundtrip");
         let memory_id;
@@ -939,13 +313,6 @@ mod tests {
             assert_eq!(memory.status, "active");
             assert_eq!(memory.memory_type, "semantic");
             assert_eq!(memory.source_event_id.as_deref(), Some("message-001"));
-            assert_eq!(
-                storage
-                    .list_memory_versions(&memory.id)
-                    .expect("list initial version")
-                    .len(),
-                1
-            );
         }
 
         let reopened = Storage::open_in_dir(&dir).expect("reopen storage");
@@ -1005,198 +372,6 @@ mod tests {
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].id, corrected.id);
 
-        let old_versions = storage
-            .list_memory_versions(&original.id)
-            .expect("list original versions");
-        assert_eq!(old_versions.len(), 2);
-        assert_eq!(old_versions[0].operation, "created");
-        assert_eq!(old_versions[1].operation, "superseded");
-        assert_eq!(old_versions[1].memory_type, "semantic");
-        assert_eq!(old_versions[1].subject, "用户偏好");
-        assert_eq!(old_versions[1].content, "用户喜欢深色主题。");
-        assert_eq!(
-            old_versions[1].change_reason.as_deref(),
-            Some("用户主动纠正")
-        );
-
-        let corrected_versions = storage
-            .list_memory_versions(&corrected.id)
-            .expect("list corrected versions");
-        assert_eq!(corrected_versions.len(), 1);
-        assert_eq!(corrected_versions[0].operation, "created");
-        assert_eq!(
-            corrected_versions[0].change_reason.as_deref(),
-            Some("用户主动纠正")
-        );
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn soft_deleted_memory_is_hidden_from_active_queries_with_audit_version() {
-        let dir = temp_data_dir("memory-delete");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let memory = storage
-            .create_memory(sample_memory("用户不希望在深夜收到提醒。"))
-            .expect("create memory");
-
-        storage
-            .soft_delete_memory(&memory.id, "用户要求删除")
-            .expect("soft delete memory");
-
-        assert!(storage
-            .list_active_memories(10)
-            .expect("list active memories")
-            .is_empty());
-        let deleted = storage
-            .get_memory(&memory.id)
-            .expect("read deleted memory")
-            .expect("deleted memory retained for audit");
-        assert_eq!(deleted.status, "deleted");
-        assert!(deleted.deleted_at.is_some());
-
-        let versions = storage
-            .list_memory_versions(&memory.id)
-            .expect("list delete audit");
-        assert_eq!(versions.len(), 2);
-        assert_eq!(versions[1].version, 2);
-        assert_eq!(versions[1].operation, "deleted");
-        assert_eq!(versions[1].status, "deleted");
-        assert_eq!(versions[1].change_reason.as_deref(), Some("用户要求删除"));
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn hard_delete_removes_the_entire_revision_chain_without_touching_chat_history() {
-        let dir = temp_data_dir("memory-hard-delete");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let (conversation, user, assistant) = storage
-            .append_completed_turn(CompletedTurn {
-                conversation_id: None,
-                new_conversation_title: "记忆删除测试",
-                user_content: "我长期偏好在安静的环境工作。",
-                assistant_content: "我会记住这个偏好。",
-                model: "mimo-v2.5",
-                prompt_tokens: None,
-                completion_tokens: None,
-            })
-            .expect("save source turn");
-        let original = storage
-            .create_memory_with_candidate_audit(
-                NewMemory {
-                    source_event_id: Some(&user.id),
-                    ..sample_memory("用户长期偏好在安静的环境工作。")
-                },
-                MemoryCandidateAudit {
-                    conversation_id: &conversation.id,
-                    source_user_message_id: &user.id,
-                    source_assistant_message_id: &assistant.id,
-                    decision: "accepted",
-                    reason_code: "accepted",
-                    extractor: "mimo",
-                },
-            )
-            .expect("create original memory");
-        let corrected = storage
-            .supersede_memory(
-                &original.id,
-                NewMemory {
-                    content: "用户目前偏好在有轻微白噪音的环境工作。",
-                    source_event_id: Some(&user.id),
-                    ..sample_memory("unused")
-                },
-                "用户主动纠正",
-            )
-            .expect("correct memory");
-        storage
-            .replace_memory_embedding(&corrected.id, BGE_M3_MODEL_ID, &unit_embedding(7))
-            .expect("index corrected memory");
-
-        let receipt = storage
-            .hard_delete_memory_chain(&corrected.id)
-            .expect("hard delete memory chain");
-
-        assert_eq!(receipt.deleted_item_count, 2);
-        assert_eq!(receipt.deleted_version_count, 3);
-        assert_eq!(receipt.deleted_candidate_audit_count, 1);
-        assert_eq!(receipt.deleted_search_index_count, 1);
-        assert_eq!(receipt.deleted_vector_count, 1);
-        assert!(storage
-            .get_memory(&original.id)
-            .expect("read original")
-            .is_none());
-        assert!(storage
-            .get_memory(&corrected.id)
-            .expect("read corrected")
-            .is_none());
-        assert!(storage
-            .list_active_memories(10)
-            .expect("list active memories")
-            .is_empty());
-        assert_eq!(
-            storage
-                .connection()
-                .query_row("SELECT COUNT(*) FROM memory_versions", [], |row| row
-                    .get::<_, i64>(0))
-                .expect("count memory versions"),
-            0
-        );
-        assert_eq!(
-            storage
-                .connection()
-                .query_row("SELECT COUNT(*) FROM memory_fts", [], |row| row
-                    .get::<_, i64>(0))
-                .expect("count keyword index rows"),
-            0
-        );
-        assert_eq!(
-            storage
-                .connection()
-                .query_row("SELECT COUNT(*) FROM memory_embeddings", [], |row| row
-                    .get::<_, i64>(0))
-                .expect("count vector metadata rows"),
-            0
-        );
-        assert_eq!(
-            storage
-                .connection()
-                .query_row("SELECT COUNT(*) FROM memory_vec", [], |row| row
-                    .get::<_, i64>(0))
-                .expect("count vector rows"),
-            0
-        );
-        assert_eq!(
-            storage
-                .connection()
-                .query_row("SELECT COUNT(*) FROM memory_candidate_audits", [], |row| {
-                    row.get::<_, i64>(0)
-                })
-                .expect("count candidate audits"),
-            0
-        );
-        assert_eq!(
-            storage
-                .connection()
-                .query_row(
-                    "SELECT deleted_item_count, deleted_version_count
-                     FROM memory_deletion_audits",
-                    [],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-                )
-                .expect("read deletion audit"),
-            (2, 3)
-        );
-        assert_eq!(
-            storage
-                .list_messages(&conversation.id)
-                .expect("read preserved chat history")
-                .len(),
-            2
-        );
-
         drop(storage);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1238,9 +413,13 @@ mod tests {
         );
         assert_eq!(
             storage
-                .list_memory_versions(&memory.id)
-                .expect("read versions after rollback")
-                .len(),
+                .connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM memory_versions WHERE memory_id = ?1",
+                    rusqlite::params![memory.id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("count versions after rollback"),
             1
         );
         assert_eq!(
@@ -1261,84 +440,6 @@ mod tests {
         );
 
         drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn chinese_and_ascii_memory_keyword_search_are_available() {
-        let dir = temp_data_dir("memory-search");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let memory = storage
-            .create_memory(NewMemory {
-                content: "用户长期偏好简洁直接的中文回复，并在使用 MiMo v2。",
-                ..sample_memory("unused")
-            })
-            .expect("create searchable memory");
-
-        for query in ["中文回复", "简洁", "MiMo v2"] {
-            let results = storage
-                .search_active_memories(query, 10)
-                .expect("search memory");
-            assert_eq!(results.len(), 1, "query: {query}");
-            assert_eq!(results[0].id, memory.id, "query: {query}");
-        }
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn memory_keyword_search_rejects_short_or_fts_syntax_queries() {
-        let dir = temp_data_dir("memory-search-validation");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-
-        for query in ["中", "中文*", "\"中文\"", "中文 OR 回复"] {
-            assert!(
-                storage.search_active_memories(query, 10).is_err(),
-                "query should be rejected: {query}"
-            );
-        }
-        assert!(storage.search_active_memories("中文", 0).is_err());
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn corrected_or_deleted_memory_is_removed_from_keyword_search() {
-        let dir = temp_data_dir("memory-search-lifecycle");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let original = storage
-            .create_memory(sample_memory("用户偏好深色主题。"))
-            .expect("create original memory");
-        let corrected = storage
-            .supersede_memory(
-                &original.id,
-                NewMemory {
-                    content: "用户现在偏好浅色主题。",
-                    valid_from: None,
-                    ..sample_memory("unused")
-                },
-                "用户纠正",
-            )
-            .expect("correct memory");
-
-        assert!(storage
-            .search_active_memories("深色", 10)
-            .expect("search old memory")
-            .is_empty());
-        let corrected_results = storage
-            .search_active_memories("浅色", 10)
-            .expect("search corrected memory");
-        assert_eq!(corrected_results.len(), 1);
-        assert_eq!(corrected_results[0].id, corrected.id);
-
-        storage
-            .soft_delete_memory(&corrected.id, "用户要求删除")
-            .expect("delete corrected memory");
-        assert!(storage
-            .search_active_memories("浅色", 10)
-            .expect("search deleted memory")
-            .is_empty());
-
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1381,12 +482,6 @@ mod tests {
             .expect("list indexed memories")
             .is_empty());
 
-        let nearest = storage
-            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &dark_embedding, 1)
-            .expect("search nearest vector");
-        assert_eq!(nearest.len(), 1);
-        assert_eq!(nearest[0].id, dark.id);
-
         storage
             .connection()
             .execute(
@@ -1427,10 +522,6 @@ mod tests {
                 "用户纠正",
             )
             .expect("correct memory");
-        assert!(storage
-            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &original_embedding, 10)
-            .expect("search corrected vector")
-            .is_empty());
         assert_eq!(
             storage
                 .list_pending_memory_embeddings(BGE_M3_MODEL_ID, 10)
@@ -1444,12 +535,8 @@ mod tests {
             .replace_memory_embedding(&replacement.id, BGE_M3_MODEL_ID, &replacement_embedding)
             .expect("index replacement memory");
         storage
-            .soft_delete_memory(&replacement.id, "用户要求删除")
-            .expect("delete replacement memory");
-        assert!(storage
-            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &replacement_embedding, 10)
-            .expect("search deleted vector")
-            .is_empty());
+            .hard_delete_memory_chain(&replacement.id)
+            .expect("delete replacement memory chain");
 
         let active = storage
             .create_memory(sample_memory("用户偏好自动保存设置。"))
@@ -1461,10 +548,15 @@ mod tests {
         storage
             .rebuild_memory_vector_index()
             .expect("clear rebuildable vector index");
-        assert!(storage
-            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &active_embedding, 10)
-            .expect("search rebuilt vector index")
-            .is_empty());
+        assert_eq!(
+            storage
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_embeddings", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .expect("count rebuilt vector metadata"),
+            0
+        );
         let pending = storage
             .list_pending_memory_embeddings(BGE_M3_MODEL_ID, 10)
             .expect("list requeued embeddings");
@@ -1491,15 +583,6 @@ mod tests {
         assert!(storage
             .replace_memory_embedding(&memory.id, BGE_M3_MODEL_ID, &embedding[..1023])
             .is_err());
-        let mut nan_embedding = embedding.clone();
-        nan_embedding[0] = f32::NAN;
-        assert!(storage
-            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &nan_embedding, 1)
-            .is_err());
-        assert!(storage
-            .search_active_memories_by_vector(BGE_M3_MODEL_ID, &embedding, 0)
-            .is_err());
-
         storage
             .connection()
             .execute_batch(
@@ -1612,11 +695,15 @@ mod tests {
         drop(connection);
 
         let upgraded = Storage::open_in_dir(&dir).expect("upgrade storage");
-        let results = upgraded
-            .search_active_memories("中文回复", 10)
-            .expect("search rebuilt index");
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].id, "legacy-memory");
+        assert_eq!(
+            upgraded
+                .connection()
+                .query_row("SELECT COUNT(*) FROM memory_fts", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .expect("count rebuilt index"),
+            1
+        );
 
         drop(upgraded);
         let _ = fs::remove_dir_all(&dir);
@@ -1650,13 +737,7 @@ mod tests {
         drop(connection);
 
         let upgraded = Storage::open_in_dir(&dir).expect("upgrade storage");
-        assert_eq!(
-            upgraded
-                .status()
-                .expect("read storage status")
-                .schema_version,
-            migrations::latest_version()
-        );
+        assert_eq!(schema_version(&upgraded), migrations::latest_version());
         assert_eq!(
             upgraded
                 .get_memory("version-six-memory")
@@ -1680,58 +761,6 @@ mod tests {
         );
 
         drop(upgraded);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn memory_keyword_search_returns_only_active_memories_and_honors_limit() {
-        let dir = temp_data_dir("memory-search-active-limit");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let lower_importance = storage
-            .create_memory(NewMemory {
-                content: "用户偏好中文回复。",
-                subject: "回复偏好甲",
-                importance: 0.4,
-                ..sample_memory("unused")
-            })
-            .expect("create lower importance memory");
-        let higher_importance = storage
-            .create_memory(NewMemory {
-                content: "用户偏好中文回复。",
-                subject: "回复偏好乙",
-                importance: 0.9,
-                ..sample_memory("unused")
-            })
-            .expect("create higher importance memory");
-        let deleted = storage
-            .create_memory(NewMemory {
-                content: "用户偏好中文回复。",
-                subject: "回复偏好丙",
-                ..sample_memory("unused")
-            })
-            .expect("create deleted memory");
-        storage
-            .soft_delete_memory(&deleted.id, "用户要求删除")
-            .expect("delete memory");
-
-        let limited = storage
-            .search_active_memories("中文回复", 1)
-            .expect("search with limit");
-        assert_eq!(limited.len(), 1);
-        assert_eq!(limited[0].id, higher_importance.id);
-
-        let all_active = storage
-            .search_active_memories("中文回复", 10)
-            .expect("search active memories");
-        assert_eq!(all_active.len(), 2);
-        assert!(all_active
-            .iter()
-            .any(|memory| memory.id == lower_importance.id));
-        assert!(all_active
-            .iter()
-            .any(|memory| memory.id == higher_importance.id));
-        assert!(!all_active.iter().any(|memory| memory.id == deleted.id));
-
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1768,97 +797,6 @@ mod tests {
                     .get::<_, i64>(0))
                 .expect("count memory versions"),
             0
-        );
-
-        drop(storage);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn memory_correction_and_delete_roll_back_if_final_audit_fails() {
-        let dir = temp_data_dir("memory-mutation-rollback");
-        let storage = Storage::open_in_dir(&dir).expect("open storage");
-        let original = storage
-            .create_memory(sample_memory("用户喜欢安静的工作环境。"))
-            .expect("create original memory");
-
-        storage
-            .connection()
-            .execute_batch(
-                "CREATE TRIGGER fail_replacement_version
-                 BEFORE INSERT ON memory_versions
-                 WHEN NEW.operation = 'created'
-                 BEGIN
-                     SELECT RAISE(ABORT, 'forced replacement audit failure');
-                 END;",
-            )
-            .expect("install replacement failure trigger");
-        assert!(storage
-            .supersede_memory(
-                &original.id,
-                NewMemory {
-                    content: "用户现在可以接受轻音乐。",
-                    valid_from: None,
-                    ..sample_memory("unused")
-                },
-                "用户纠正",
-            )
-            .is_err());
-        storage
-            .connection()
-            .execute_batch("DROP TRIGGER fail_replacement_version")
-            .expect("remove replacement failure trigger");
-
-        let after_failed_correction = storage
-            .get_memory(&original.id)
-            .expect("read original after correction failure")
-            .expect("original remains");
-        assert_eq!(after_failed_correction.status, "active");
-        assert!(after_failed_correction.valid_to.is_none());
-        assert_eq!(
-            storage
-                .list_memory_versions(&original.id)
-                .expect("list versions after correction failure")
-                .len(),
-            1
-        );
-        let active = storage
-            .list_active_memories(10)
-            .expect("list active after correction failure");
-        assert_eq!(active.len(), 1);
-        assert_eq!(active[0].id, original.id);
-
-        storage
-            .connection()
-            .execute_batch(
-                "CREATE TRIGGER fail_delete_version
-                 BEFORE INSERT ON memory_versions
-                 WHEN NEW.operation = 'deleted'
-                 BEGIN
-                     SELECT RAISE(ABORT, 'forced delete audit failure');
-                 END;",
-            )
-            .expect("install delete failure trigger");
-        assert!(storage
-            .soft_delete_memory(&original.id, "用户要求删除")
-            .is_err());
-        storage
-            .connection()
-            .execute_batch("DROP TRIGGER fail_delete_version")
-            .expect("remove delete failure trigger");
-
-        let after_failed_delete = storage
-            .get_memory(&original.id)
-            .expect("read original after delete failure")
-            .expect("original remains after delete failure");
-        assert_eq!(after_failed_delete.status, "active");
-        assert!(after_failed_delete.deleted_at.is_none());
-        assert_eq!(
-            storage
-                .list_memory_versions(&original.id)
-                .expect("list versions after delete failure")
-                .len(),
-            1
         );
 
         drop(storage);

@@ -334,6 +334,71 @@ const MIGRATIONS: &[(i64, &str)] = &[
             ON messages(conversation_id, kind, sequence);
         ",
     ),
+    (
+        12,
+        "
+        ALTER TABLE memory_candidate_audits RENAME TO memory_candidate_audits_v11;
+
+        CREATE TABLE memory_candidate_audits (
+            id TEXT PRIMARY KEY
+                CHECK (length(id) BETWEEN 1 AND 64),
+            hermes_session_id TEXT
+                CHECK (hermes_session_id IS NULL OR length(hermes_session_id) BETWEEN 1 AND 128),
+            conversation_id TEXT
+                CHECK (conversation_id IS NULL OR length(conversation_id) BETWEEN 1 AND 64),
+            source_user_message_id TEXT
+                CHECK (source_user_message_id IS NULL OR length(source_user_message_id) BETWEEN 1 AND 64),
+            source_assistant_message_id TEXT
+                CHECK (source_assistant_message_id IS NULL OR length(source_assistant_message_id) BETWEEN 1 AND 64),
+            memory_id TEXT REFERENCES memory_items(id) ON DELETE RESTRICT,
+            decision TEXT NOT NULL CHECK (decision IN (
+                'accepted', 'rejected_sensitive', 'rejected_policy',
+                'rejected_duplicate', 'rejected_invalid', 'failed'
+            )),
+            reason_code TEXT NOT NULL
+                CHECK (length(reason_code) BETWEEN 1 AND 64),
+            extractor TEXT NOT NULL
+                CHECK (extractor IN ('local_rule', 'mimo', 'openai_compatible')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            CHECK (
+                (decision = 'accepted' AND memory_id IS NOT NULL)
+                OR (decision <> 'accepted' AND memory_id IS NULL)
+            )
+        );
+
+        INSERT INTO memory_candidate_audits (
+            id, hermes_session_id, conversation_id, source_user_message_id,
+            source_assistant_message_id, memory_id, decision, reason_code,
+            extractor, created_at
+        )
+        SELECT
+            id, NULL, conversation_id, source_user_message_id,
+            source_assistant_message_id, memory_id, decision, reason_code,
+            extractor, created_at
+        FROM memory_candidate_audits_v11;
+
+        DROP TABLE memory_candidate_audits_v11;
+
+        CREATE INDEX idx_memory_candidate_audits_hermes_session
+            ON memory_candidate_audits(hermes_session_id, created_at DESC);
+        CREATE INDEX idx_memory_candidate_audits_conversation
+            ON memory_candidate_audits(conversation_id, created_at DESC);
+
+        CREATE TABLE memory_recall_events (
+            id TEXT PRIMARY KEY
+                CHECK (length(id) BETWEEN 1 AND 64),
+            hermes_session_id TEXT NOT NULL
+                CHECK (length(hermes_session_id) BETWEEN 1 AND 128),
+            memory_id TEXT NOT NULL REFERENCES memory_items(id) ON DELETE RESTRICT,
+            recalled_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                CHECK (julianday(recalled_at) IS NOT NULL),
+            UNIQUE (hermes_session_id, memory_id)
+        );
+
+        CREATE INDEX idx_memory_recall_events_memory
+            ON memory_recall_events(memory_id, recalled_at DESC);
+        ",
+    ),
 ];
 
 // 仅测试用于断言迁移全部应用。
@@ -504,7 +569,7 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("read relationship_state columns");
 
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         assert!(columns.contains(&"model".to_string()));
         assert!(message_columns.contains(&"kind".to_string()));
         assert!(columns.contains(&"latency_ms".to_string()));
@@ -513,6 +578,7 @@ mod tests {
         assert!(memory_columns.contains(&"deleted_at".to_string()));
         assert!(memory_columns.contains(&"canonical_key".to_string()));
         assert!(candidate_columns.contains(&"decision".to_string()));
+        assert!(candidate_columns.contains(&"hermes_session_id".to_string()));
         assert!(candidate_columns.contains(&"source_user_message_id".to_string()));
         assert!(deletion_audit_columns.contains(&"requested_memory_id".to_string()));
         assert!(deletion_audit_columns.contains(&"deleted_item_count".to_string()));
@@ -521,6 +587,15 @@ mod tests {
         assert!(relationship_columns.contains(&"trust".to_string()));
         assert!(relationship_columns.contains(&"familiarity".to_string()));
         assert!(relationship_columns.contains(&"last_source".to_string()));
+        let recall_columns = connection
+            .prepare("PRAGMA table_info(memory_recall_events)")
+            .expect("prepare memory_recall_events columns")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query memory_recall_events columns")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("read memory_recall_events columns");
+        assert!(recall_columns.contains(&"hermes_session_id".to_string()));
+        assert!(recall_columns.contains(&"memory_id".to_string()));
         assert!(connection
             .query_row(
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_fts'",
