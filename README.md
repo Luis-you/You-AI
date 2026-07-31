@@ -6,7 +6,7 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 ## 当前状态
 
-项目处于 **阶段 7：聊天内 Agent**。主聊天和任务统一走 Hermes-CN-Core Gateway，设置页可管理工作目录、命令审批、Skills、MCP 和 Cron。桌宠已支持阿洛娜 4.6 Live2D、60 FPS、本地 Whisper PTT、MiMo / 本地 CosyVoice 播报、打断和真实 RMS 口型。settings schema v16 只保留 Agent 推理、视觉、TTS、情绪评估四条实际路由，外加可选的用户自定义附加指令。
+项目处于 **阶段 7：聊天内 Agent**（代码完成，桌面端到端验收中）。主聊天和任务统一走 Hermes-CN-Core Gateway，设置页可管理工作目录、命令审批、Skills、MCP 和 Cron。桌宠已支持阿洛娜 4.6 Live2D、60 FPS、本地 Whisper PTT、MiMo / 本地 CosyVoice 播报、打断和真实 RMS 口型。settings schema v16 只保留 Agent 推理、视觉、TTS、情绪评估四条实际路由，外加可选的用户自定义附加指令。
 
 聊天体验分为桌宠快捷输入和详细聊天窗口。两个窗口共享当前 Hermes Session，支持新建、切换、永久删除、完整消息流、PTT 与 TTS。API Key、`reasoning_content`、原始音频、TTS WAV、情绪评估原文和 Provider 请求/回复正文均不写入项目或 Provider 调用记录。
 
@@ -14,7 +14,9 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 阶段 4 已完成代码和单显示器阶段验收。用户在聊天中明确要求查看屏幕、当前窗口、界面或报错时，阿洛娜会先执行一次本地安全检查和视觉理解，再把摘要交给本轮 Hermes 对话；原图不落盘，受阻或失败时不会让 Agent 猜测。真实双屏、负坐标、混合 DPI 与更多第三方密码控件仍列为设备到位后的待验证项。阶段 5 的情绪和主动交流代码已完成，P5-007 桌面人工验收仍待执行。
 
-阶段 6 和 P7-003b 的自制 Agent、Tool Worker、JSON/tool-calling 循环与独立代码面板已被 Hermes 取代并删除，不再作为回退路径。2026-07-31 当前基线为 Rust 116 passed / 1 ignored，`cargo check` 零警告，前端 TypeScript 与生产构建通过。
+阶段 6 和 P7-003b 的自制 Agent、Tool Worker、JSON/tool-calling 循环与独立代码面板已被 Hermes 取代并删除，不再作为回退路径。2026-08-01 基线为 Rust 116 passed / 1 ignored，`cargo check` 零警告，前端 TypeScript 与生产构建通过。
+
+2026-08-01 起阶段规划调整：**阶段 8 改为「宠物智能」**（主动观察交流、观察上下文进对话、情绪进上下文、观察入口收编），原「巩固与发布」顺延为阶段 9。阶段 8 实施以阶段 7 验收关闭为前置。
 
 准确进度、下一任务和阻塞项见 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。不要根据方案中的目标目录推断代码已经存在。
 
