@@ -36,7 +36,9 @@ type PendingRequest = {
 };
 
 class HermesGateway {
-  private static readonly MAX_RECONNECT_ATTEMPTS = 6;
+  private static readonly HEARTBEAT_INTERVAL_MS = 30_000;
+  private static readonly HEARTBEAT_TIMEOUT_MS = 10_000;
+  private static readonly MAX_BACKOFF_MS = 30_000;
   private socket: WebSocket | null = null;
   private connecting: Promise<void> | null = null;
   private nextId = 1;
@@ -48,6 +50,7 @@ class HermesGateway {
   private reconnectTimer: number | null = null;
   private reconnectAttempts = 0;
   private reattaching = false;
+  private heartbeatTimer: number | null = null;
 
   onEvent(listener: (event: HermesGatewayEvent) => void) {
     this.listeners.add(listener);
@@ -90,33 +93,71 @@ class HermesGateway {
     }
   }
 
-  private rejectCompletions(error: Error) {
-    for (const completion of this.completions.values()) completion.reject(error);
-    this.completions.clear();
-  }
-
+  // 借鉴 cc-haha 的 WS 协议：无限重试（只有关闭会话才停）、退避 1s→30s 封顶。
+  // 服务端任务不会因客户端断开而停止，所以等待中的提交跨重连保持 pending。
   private scheduleReconnect() {
-    if (this.reconnectTimer !== null || this.reconnectAttempts >= HermesGateway.MAX_RECONNECT_ATTEMPTS) {
-      if (this.reconnectAttempts >= HermesGateway.MAX_RECONNECT_ATTEMPTS) {
-        this.rejectCompletions(new Error("与 Hermes Agent 的连接未能恢复。"));
-      }
-      return;
-    }
-    const delay = Math.min(1_000 * 2 ** this.reconnectAttempts, 12_000);
+    if (this.reconnectTimer !== null) return;
+    const delay = Math.min(1_000 * 2 ** this.reconnectAttempts, HermesGateway.MAX_BACKOFF_MS);
     this.reconnectAttempts += 1;
+    this.emit({ type: "gateway.reconnecting", payload: { attempt: this.reconnectAttempts, nextDelayMs: delay } });
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       void this.reconnect();
     }, delay);
   }
 
+  // 应用层心跳：浏览器 WebSocket 发不了协议级 ping，用轻量 RPC 代替。
+  // 半开连接（例如僵尸网关进程接受连接但不响应）不会触发 onclose，只能靠心跳发现后强制关闭走重连。
+  private startHeartbeat() {
+    this.stopHeartbeat();
+    this.heartbeatTimer = window.setInterval(() => {
+      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+      void this.request("session.list", { limit: 1 }, HermesGateway.HEARTBEAT_TIMEOUT_MS).catch(() => {
+        if (this.socket?.readyState === WebSocket.OPEN) this.socket.close();
+      });
+    }, HermesGateway.HEARTBEAT_INTERVAL_MS);
+  }
+
+  private stopHeartbeat() {
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
   private async reconnect() {
     try {
       await this.connect();
       await this.reattachSessions();
+      await this.resyncCompletions();
       this.reconnectAttempts = 0;
     } catch {
       this.scheduleReconnect();
+    }
+  }
+
+  // 断线期间任务可能已在服务端结束：若会话不再活跃而客户端还挂着等待中的提交，
+  // 主动结算并通知界面重拉历史（sync_state 的对应物），避免 submit() 永久悬挂。
+  private async resyncCompletions() {
+    if (this.completions.size === 0) return;
+    for (const [sessionId, completion] of [...this.completions]) {
+      try {
+        const info = await this.request<{ is_active?: boolean; active?: boolean; busy?: boolean; running?: boolean; status?: string }>(
+          "session.info",
+          { session_id: sessionId },
+          10_000,
+        );
+        const status = String(info.status ?? "").toLowerCase();
+        const active = info.is_active ?? info.active ?? info.busy ?? info.running
+          ?? (status ? /(?:active|running|busy|streaming)/.test(status) : true);
+        if (!active) {
+          this.completions.delete(sessionId);
+          completion.resolve();
+          this.emit({ type: "gateway.session_sync", sessionId, payload: {} });
+        }
+      } catch {
+        // 无法确认状态时保持等待；任务若仍在运行，流式事件恢复后会正常结算。
+      }
     }
   }
 
@@ -152,6 +193,7 @@ class HermesGateway {
           window.clearTimeout(timeout);
           this.socket = socket;
           this.reconnectAttempts = 0;
+          this.startHeartbeat();
           this.emit({ type: "gateway.connected", payload: {} });
           resolve();
         };
@@ -161,6 +203,7 @@ class HermesGateway {
           reject(new Error("无法连接 Hermes Agent。"));
         };
         socket.onclose = () => {
+          this.stopHeartbeat();
           if (this.socket === socket) this.socket = null;
           for (const { reject: rejectRequest, timer } of this.pending.values()) {
             window.clearTimeout(timer);

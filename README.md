@@ -10,11 +10,11 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 聊天体验分为桌宠快捷输入和详细聊天窗口。两个窗口共享当前 Hermes Session，支持新建、切换、永久删除、完整消息流、PTT 与 TTS。API Key、`reasoning_content`、原始音频、TTS WAV、情绪评估原文和 Provider 请求/回复正文均不写入项目或 Provider 调用记录。
 
-长期记忆当前提供加密存储、列表、纠正、导出、彻底删除及 FTS/BGE 索引维护，但尚未桥接 Hermes Session，因此现在不会自动提炼新记忆，也不会在对话中召回。旧 SSE 聊天、候选提炼和 Context Pack 实现已删除；P7-006 将围绕 Hermes 重新实现这条链路。
+长期记忆已通过 P7-006 接入 Hermes Session：发送前按用户问题召回最多 6 条符合阈值的有效记忆并注入受控 Context Pack，成功回合后使用 Agent 推理路由异步提炼候选，同时记录候选审计与召回证据。加密存储、列表、纠正、导出、彻底删除及 FTS/BGE 索引维护继续可用；跨会话召回、纠正替换和彻底删除后的端到端桌面验收仍待执行。
 
 阶段 4 已完成代码和单显示器阶段验收。用户在聊天中明确要求查看屏幕、当前窗口、界面或报错时，阿洛娜会先执行一次本地安全检查和视觉理解，再把摘要交给本轮 Hermes 对话；原图不落盘，受阻或失败时不会让 Agent 猜测。真实双屏、负坐标、混合 DPI 与更多第三方密码控件仍列为设备到位后的待验证项。阶段 5 的情绪和主动交流代码已完成，P5-007 桌面人工验收仍待执行。
 
-阶段 6 和 P7-003b 的自制 Agent、Tool Worker、JSON/tool-calling 循环与独立代码面板已被 Hermes 取代并删除，不再作为回退路径。2026-07-30 清理后 Rust 生产构建零警告；屏幕对话桥接加入后回归测试为 112 passed / 1 ignored，前端生产构建通过。
+阶段 6 和 P7-003b 的自制 Agent、Tool Worker、JSON/tool-calling 循环与独立代码面板已被 Hermes 取代并删除，不再作为回退路径。2026-07-31 当前基线为 Rust 116 passed / 1 ignored，`cargo check` 零警告，前端 TypeScript 与生产构建通过。
 
 准确进度、下一任务和阻塞项见 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。不要根据方案中的目标目录推断代码已经存在。
 
@@ -26,7 +26,7 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 - 按能力独立配置的 Agent、视觉、TTS 和情绪评估模型路由。
 - Whisper.cpp 本地语音识别。
 - 屏幕按需 / 低频辅助感知、隐私遮罩，以及聊天中的单次视觉问答。
-- SQLite/SQLCipher 长期记忆管理、索引、纠错与删除；Hermes 召回桥接待实现。
+- SQLite/SQLCipher 长期记忆管理、索引、纠错与删除，以及 Hermes 跨会话召回和回合后候选提炼。
 - PAD 情绪系统和可审计的 Persona 学习。
 - 聊天内任务 Agent：在会话中规划与执行已启用工具；默认目录只提供初始上下文，不是未来能力边界。
 

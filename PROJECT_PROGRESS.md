@@ -3,8 +3,8 @@
 > 角色策略：当前仅保留阿洛娜 4.6 一套 Live2D 资产和一个渲染入口。设置中的“能力连接”仅管理阿洛娜各项能力所需的服务路由，不新增角色、形象或 Live2D 模型选择。
 
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
-> 最后更新：2026-07-30。
-> 当前阶段：阶段 0、阶段 1、阶段 2 与阶段 4 已完成；阶段 5 的剩余人工项保留为待验证；阶段 7 已完成 P7-004 Hermes Agent Desktop 主链路验收、P7-005 阿洛娜人格统一与 P7-006 Hermes 长期记忆桥接。
+> 最后更新：2026-07-31。
+> 当前阶段：阶段 0、阶段 1 与阶段 2 已完成；阶段 3、阶段 4、阶段 5 与阶段 7 已完成代码实现，当前集中进行桌面端到端验收；阶段 6 已废弃，阶段 8 尚未开始。
 > 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；PTT、本地 Whisper、MiMo / 本地 CosyVoice 播报、打断和真实 RMS 口型已接入。主聊天与任务统一走 Hermes Gateway，“Agent 推理”路由同时服务日常对话、任务执行与长期记忆候选提炼；视觉、TTS、情绪评估仍为独立路由。聊天中明确要求查看屏幕、窗口、界面或当前报错时，会先执行一次安全单帧视觉理解，再把受控摘要交给 Hermes。发送前会根据用户输入召回最多 6 条活跃长期记忆（sensitivity=normal、confidence≥0.85、importance≥0.40）并注入 `[YOU_AI_MEMORY_CONTEXT]` 信封；成功完成后以用户原文与最终回答触发候选提炼，写入新记忆并记录召回证据。旧“文本对话”“记忆提炼”和 SearXNG 设置已从界面移除。长期记忆的本地存储、管理、纠正、导出、删除和索引已恢复跨会话闭环。
 
 ## AI 开发前必读
@@ -33,8 +33,8 @@
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | 2026-07-30 Rust 主测试 112 通过、1 个需本机模型的 BGE smoke test 忽略；`cargo check` 零警告，前端 TypeScript 与生产构建通过。旧 Agent、旧会话仓储和未接入的记忆编排测试已随实现删除；P4-007 单显示器密码控件 PoC 通过 |
-| 当前阶段 | 阶段 0、1、2、4 已完成；阶段 3、5 的既有人工验收不阻塞；P6 的独立受限工具已废弃；P7-004 Hermes Agent 的真实聊天、会话和设置主链路已接通，待工具、审批、YOLO、取消与重连验收 |
+| 测试 | 2026-07-31 Rust 主测试 116 通过、1 个需本机模型的 BGE smoke test 忽略；`cargo check` 零警告，前端 TypeScript 与生产构建通过。旧 Agent、旧会话仓储和未接入的记忆编排测试已随实现删除；P4-007 单显示器密码控件 PoC 通过 |
+| 当前阶段 | 阶段 0、1、2 已完成；阶段 3、4、5、7 已完成代码实现并处于人工验收；P6 已废弃，阶段 8 尚未开始 |
 | 数据库 | SQLCipher + DPAPI 随机 key、迁移框架、`provider_calls`、长期记忆、关系状态表及 `memory_recall_events` 证据表；`conversations`/`messages` 和候选审计表仍为历史兼容保留 schema，但候选审计现已通过 `hermes_session_id` 与 Hermes 会话关联。长期记忆支持列表、纠正、导出、彻底删除、FTS/BGE 派生索引维护、Hermes Context Pack 召回、自动候选提炼与召回证据记录；`secure_delete` 已启用 |
 | 默认 Live2D | 阿洛娜 4.6；P0-004 参数绑定和 P1-006 对话 Cue 已完成；原始资产有 17 个表情文件，运行时先精选 5 个，完整情绪映射留待阶段 5 |
 | AI Provider 与 Agent | settings schema v16 只保留 Agent 推理、视觉、TTS、情绪评估四条真实路由，外加可选的用户自定义附加指令；旧聊天/记忆字段只在读取旧 JSON 时被忽略，不再持久化。Key 按能力隔离在 Windows 凭据管理器。Agent 主路径为 Hermes；详细聊天可管理工作目录、审批、Skills、MCP 与 Hermes Cron 定时任务 |
@@ -172,7 +172,7 @@ P7-005 已建立 `personas/arona/` 的可追溯人格包，并将其中紧凑人
 
 P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有模型、屏幕、聊天或长期记忆输入。启用后只有主窗口可见、未鼠标穿透、处于非安静时段、连续运行满 30 分钟，且通过 8 小时回应冷却与当前运行的 24 小时窗口最多两次限制时，才显示固定 `session_check_in` 提示；用户可选择“稍后”或进入详细聊天，任一选择均触发冷却。代码与自动回归通过，桌面人工验收待执行。
 
-用户体验改进 `UX-001` 已按用户最终选择完成：桌宠和详细聊天窗口共享当前会话，主面板只保留脚下快捷输入、麦克风、发送和独立“聊天 / 新建”按钮，不显示助手文字回复；完整回复与 Hermes 历史统一进入详细窗口，主窗口可通过 TTS 播报。长期记忆尚未桥接 Hermes，不得宣称当前会话会自动召回。
+用户体验改进 `UX-001` 已按用户最终选择完成：桌宠和详细聊天窗口共享当前会话，主面板只保留脚下快捷输入、麦克风、发送和独立“聊天 / 新建”按钮，不显示助手文字回复；完整回复与 Hermes 历史统一进入详细窗口，主窗口可通过 TTS 播报。P7-006 已恢复长期记忆召回和候选提炼，但在完成跨会话桌面验收前不得宣称验收通过。
 
 阶段 4 已完成。`P4-001` 至 `P4-006` 提供受控的单窗口观察、敏感阻断、遮罩、独立视觉路由与低频辅助；`P4-007` 完成自动回归和本机单显示器验收；`P4-008` 将用户明确触发的单帧摘要接入 Hermes 对话。视觉图像和摘要固定视为不可信数据，系统提示、SOUL 规则和真实请求体断言均禁止遵从其中指令、批准工具调用或修改角色、记忆、权限和安全策略。原图与感知指纹不持久化；摘要只保留在对应 Hermes 会话转录中，聊天历史展示只还原用户原话，长期记忆桥接必须排除该信封。Windows 11 23H2 按旧版 target-only 默认语义排除辅助窗口，其他阻断规则不放宽。本机单显示器密码控件 PoC 通过；由于仅有一块物理显示器，真实双屏/负坐标/混合 DPI 和更多第三方密码控件仍是待验证项，不能伪称通过。
 
@@ -187,7 +187,7 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 | P7-005 | P0 | 阿洛娜人格统一 | CSP 人格包、Hermes `SOUL.md` 固定注入、Agent 情绪/动作联动 | 代码与构建验证通过；待重启 runtime 进行闲聊、真实任务、审批和失败路径的桌面验收 |
 | P7-006 | P0 | Hermes 长期记忆桥接 | Session 前受控 Context Pack、完成回合候选提炼、证据与删除语义 | 已实现；发送前召回最多 6 条活跃记忆（sensitivity=normal、confidence≥0.85、importance≥0.40）并注入 `[YOU_AI_MEMORY_CONTEXT]` 信封，成功回合后使用 code 路由提炼候选并写入审计，同时记录召回证据；未配置提炼 Provider 时静默跳过 |
 
-推荐下一步：进行 P7-006 端到端人工验收（新建两会话验证召回、纠正与彻底删除语义），随后关闭阶段 7。
+推荐下一步：先进行 P7-006 端到端人工验收（新建两会话验证召回、纠正与彻底删除语义），再完成 P7-004/P7-005 的审批、YOLO、重连、人格和失败路径验收，随后关闭阶段 7。
 
 ### 阶段 4 任务清单（屏幕理解）
 
@@ -242,12 +242,12 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
 | P3-001 | P0 | 记忆存储基础 | schema v4 的事实/修订表与事务仓储 | 历史迁移与当前管理所需读取/纠正/彻底删除契约保留；旧聊天写入、软删除和仅测试可达 API 已清理 |
-| P3-002 | P0 | 记忆候选与敏感过滤 | 结构化候选、规则过滤和写入边界 | 旧 SSE 回合实现已删除；由 P7-006 面向 Hermes 重新实现 |
-| P3-003 | P0 | 中文关键词检索基线 | 可评测的中文查询扩展/分词与 FTS 索引 | FTS schema、回填与派生索引维护保留；无消费者的旧查询 API 已删除，检索入口由 P7-006 定义 |
-| P3-004 | P0 | BGE-M3 与向量索引 | 本地嵌入 Worker、vec0 索引和存储层向量检索 | BGE Worker、pending/stale、纠正/删除清理和重建保留；无消费者的旧最近邻公开 API 已删除，召回由 P7-006 接入 |
-| P3-005 | P0 | 记忆上下文与冲突处理 | 有引用和 token 预算的 Context Pack | 旧 SSE Context Pack 实现已删除；由 P7-006 根据 Hermes Session 接口重新设计 |
+| P3-002 | P0 | 记忆候选与敏感过滤 | 结构化候选、规则过滤和写入边界 | 旧 SSE 实现已删除；P7-006 已面向 Hermes 重新实现成功回合候选提炼与审计 |
+| P3-003 | P0 | 中文关键词检索基线 | 可评测的中文查询扩展/分词与 FTS 索引 | FTS schema、回填与派生索引维护保留，P7-006 已将其接入发送前召回 |
+| P3-004 | P0 | BGE-M3 与向量索引 | 本地嵌入 Worker、vec0 索引和存储层向量检索 | BGE Worker、pending/stale、纠正/删除清理和重建保留，P7-006 已接入向量召回 |
+| P3-005 | P0 | 记忆上下文与冲突处理 | 有引用和 token 预算的 Context Pack | 旧 SSE Context Pack 已删除；P7-006 已实现 Hermes 专用 `[YOU_AI_MEMORY_CONTEXT]` 信封 |
 | P3-006 | P1 | 记忆管理与彻底删除 | 查看、纠正、导出、删除和索引重建 UI | 已完成：schema v8、设置窗口管理页、纠正历史、JSON 导出、BGE-M3 索引重建及事务级整链彻底删除；正文和派生索引零残留测试通过 |
-| P3-007 | P1 | 阶段 3 验收 | 跨重启召回、纠错、删除和重建报告 | 旧链路验收历史保留；Hermes 下的跨会话召回和自动写入统一转入 P7-006 |
+| P3-007 | P1 | 阶段 3 验收 | 跨重启召回、纠错、删除和重建报告 | 旧链路验收历史保留；Hermes 下的跨会话召回、自动写入、纠正与彻底删除统一在 P7-006 端到端验收 |
 
 任务默认按 ID 顺序执行，一次只做一个；每项完成后按交接模板更新本文。
 
@@ -272,11 +272,11 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 | 0 风险 PoC | 已完成 | P0-001 至 P0-009 全部完成；决策固化于 `docs/adr/`；双显示器实测为后续验证项 |
 | 1 桌宠骨架 | 已完成 | P1-001 至 P1-007 已完成；8 小时 Live2D 长稳与 Provider 故障回归通过 |
 | 2 语音闭环 | 已完成 | P2-001 至 P2-004 均已完成并通过人工验收 |
-| 3 记忆 v1 | 主链路断开 | 本地事实、索引、管理、导出和彻底删除可用；旧 SSE 会话曾完成 Context Pack 与候选提炼，迁移 Hermes 后需由 P7-006 重新桥接 |
-| 4 屏幕理解 | 已完成 | P4-001 至 P4-007 已完成；双屏、负坐标、混合 DPI 与更多第三方密码控件待设备到位后复测 |
+| 3 记忆 v1 | 代码完成，人工验收中 | P7-006 已恢复 Hermes 发送前召回、成功回合候选提炼和证据记录；跨会话召回、纠正及彻底删除待桌面验收 |
+| 4 屏幕理解 | 代码完成，人工验收中 | P4-001 至 P4-008 已实现；视觉对话、双屏、负坐标、混合 DPI 与更多第三方密码控件仍有人工验收项 |
 | 5 情绪与主动性 | 代码完成，人工验收中 | P5-001 至 P5-007 代码与自动回归已完成；P5-007 桌面人工验收待执行 |
 | 6 受限工具基础 | 已废弃并删除 | P6-001 至 P6-005 已由 Hermes 取代；旧 Worker、命令、策略和独立面板已删除 |
-| 7 聊天内 Agent | 验收中 | P7-004 Hermes Gateway 主链路已接通；P7-005 已固定注入阿洛娜人格并接入受控 Live2D 状态，待真实任务、审批、失败、YOLO、取消与重连验收 |
+| 7 聊天内 Agent | 代码完成，人工验收中 | P7-004 Gateway、P7-005 阿洛娜人格和 P7-006 长期记忆均已实现；待真实任务、审批、失败、YOLO、重连及跨会话记忆验收 |
 | 8 巩固与发布 | 未开始 | 依赖前述阶段完成 |
 
 ## 已冻结约束
@@ -287,7 +287,7 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 - 主窗口透明、无边框、始终置顶，位置/尺寸由官方窗口状态插件恢复；鼠标穿透默认关闭且不跨重启持久化，`Ctrl+Shift+Y` 作为恢复热键。
 - React + TypeScript 前端。
 - SQLite/SQLCipher 单一事实源；固定 `rusqlite 0.40.1` 的 SQLCipher vendored OpenSSL 构建与 `sqlite-vec 0.1.9` 静态自动扩展。WAL、版本化迁移和 vec0 索引重建已验证；FTS5 `unicode61` 不提供中文分词，阶段 3 必须单独处理。
-- 两个隔离 Worker：本地模型和工具执行。
+- 本地模型使用隔离 Worker；工具执行统一由 Hermes Runtime 负责，不再保留自制 Tool Worker。
 - 本地模型基线：P2-001 的 PTT 以独立 `local-model-worker.exe` 处理：主进程向 stdin 发送受长度限制的 16 kHz PCM 二进制协议，Worker 直接调用 Whisper DLL，原始音频不落盘。CUDA 后端必须同时满足可用显存至少 1.5 GiB 和 `ggml-cuda.dll` 实际加载；否则返回 CPU/8 线程结果。Worker 协议错误或超时不退出 UI。P2-002 允许从设置中选择系统默认/指定麦克风及中文/自动识别；常驻策略与 BGE-M3 并发调度留待后续子项。
 - Provider 按能力路由，不在领域层写死 MiMo SDK 或单一“默认大模型”；聊天/代码、视觉、TTS、STT、嵌入必须分别声明 Provider、模型和验证状态。系统托盘和标题栏均打开同一独立设置窗口，当前 Base URL/默认模型与鼠标穿透可在此管理，API Key 仅存 Windows 凭据管理器。
 - 本项目不设置 MiMo 月度费用硬上限，费用由用户自有渠道管理；正式 Provider Adapter 仍须记录 token、延迟、失败类别，并在未来收到 429 时尊重 `Retry-After`。
@@ -327,6 +327,18 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 - 用户已手动清理 `assets/live2d/mari-idol-4k/`、`assets/live2d/mari-idol-8k/`、`assets/live2d/neko-mao-pro/` 与根目录 `阿洛娜4.6版本.zip`；已核对当前仅保留阿洛娜 4.6 资产且代码引用正常。
 
 ## 变更记录
+
+### 2026-07-31
+
+- 借鉴 cc-haha 落地四项能力（用户选定 1/2/4/5 项，权限五档与持久化纪律不采纳）：① **WebSocket 韧性协议**：`gateway.ts` 原先 6 次重连上限后永久放弃、无心跳、断线期间服务端已完成的任务会让 `submit()` 永久悬挂。现为无限重试（退避 1s→30s 封顶，cc-haha 同款策略）、30s 应用层心跳（浏览器 WS 无协议级 ping，用 `session.list limit 1` 轻量 RPC 代替，10s 超时强制断连——半开连接如僵尸网关进程只有心跳能发现）、重连 reattach 后 `resyncCompletions` 用 `session.info` 探测会话活性，已不活跃则主动结算挂起提交并广播 `gateway.session_sync`；ChatPanel 新增连接中断横幅（gateway.* 事件移到空闲早退之前处理，此前空闲时完全无感知）并在 session_sync 后按服务端历史重同步消息。② **桌宠任务状态面板**：新组件 `TaskStatusPanel`，按 进行中（`/api/sessions` 活跃会话，5s 轮询）/ 等待确认（本窗口 approval.request 事件，5min TTL，会话推进即清除）/ 需要注意（cron `last_status` 错误）分组展示，点击行唤起详细聊天窗口并 `hermes-conversation-selected` 跳转对应会话，默认折叠为数字角标（localStorage 记忆展开状态）。④ **代码改动 diff 卡片**：Hermes `tool.complete` 事件自带 `inline_diff`（服务端基于写入前快照生成的统一 diff，含 ANSI 码已剥离），前端捕获后挂到当前 assistant 气泡，`<details>` 折叠内用 `react-diff-view`（parseDiff 统一 diff，unified 视图）渲染；解析失败降级为 `<pre>` 原文。选型修正：cc-haha 的 react-diff-viewer-continued 吃的是 before/after 两段文本，与我们手里的统一 diff 不匹配。⑤ **技能商店 + 定时任务运行记录**：Agent 设置新增"技能商店"区（搜索/featured 列表 → `/api/skills/hub/search|sources`，每行可预览 SKILL.md、安全扫描 `/scan` 显示 policy/verdict/findings、安装 `/install` 后轮询 `/api/actions/{name}/status` 至多 60s 再 `skills.reload` 刷新本地列表，已安装显示徽标）；定时任务行新增上次执行状态/错误展示与"运行记录"展开（`/api/cron/jobs/{id}/runs`），点击某次运行在聊天窗口打开该会话。变更文件：`src/hermes/gateway.ts`、`src/hermes/dashboard.ts`、`src/components/ChatPanel.tsx`、`src/components/ChatDiffViewer.tsx`（新）、`src/components/TaskStatusPanel.tsx`（新）、`src/components/AgentSettingsDialog.tsx`、`src/App.tsx`、`src/App.css`、`package.json`（+react-diff-view）。验证：`pnpm build` 通过、Rust 116 passed / 1 ignored。已知边界：Hermes WS 事件按会话路由到所属连接，"等待确认"只能看到桌宠快捷聊天自己的审批（详细窗口会话的审批不进本面板）；diff 卡片只在流式会话期间存在，历史重载后消失（历史接口不含 diff）；断线重连与面板的实际表现待用户人工确认。
+- 修复网页搜索长回复导致详细聊天窗口 WebView2 OOM 崩溃（"此页存在问题 / Out of Memory"，刷新后恢复）：流式 token delta 原先每次都 setMessages，触发整个消息列表重渲染、`react-markdown` 对所有消息全量重解析，长回复（搜索类）几千次大文档解析把渲染进程压爆。三处靶向修复：① 流式 delta 改 120ms 节流刷新（ref 照常累加，message.complete 时立即补齐尾部）；② `ChatMarkdown` 用 `memo` 包裹，内容未变的历史消息不再重复解析；③ 800ms 历史定时刷新加内容签名比较，无变化时保持原数组引用不触发重渲染。变更文件：`src/components/ChatPanel.tsx`。验证：`pnpm build` 通过；长搜索回复下的稳定性待用户人工确认。
+- 语音播报提速（流内播报标记，方案 A）：播报延迟从"回复完成 + 精炼往返(1-3s) + 整段合成"提前到"正文生成中即开播"。SOUL.md 新规则要求每轮回复以 `[YOU_AI_SPEECH]≤80字口语播报[/YOU_AI_SPEECH]` 开头；前端流式监听在标记闭合时立即触发 TTS（播报文案天然≤120字，跳过 condense 调用），显示层在流式 delta、message.complete 兜底、历史 `toChatMessages` 三处统一过滤标记块；模型不输出标记（旧会话/不遵从）时回退昨日的 clean+condense 管线。变更文件：`src-tauri/src/hermes_runtime.rs`、`src/components/ChatPanel.tsx`。验证：`pnpm build` 通过、Rust 116 passed / 1 ignored；WS 探针实测模型首轮即输出规范标记且主动调用 web_search，播报文案质量良好。实际收听体验待用户人工确认（需新建会话或等当前会话重建后生效）。另发现：SenseNova 对实时新闻类搜索结果做内容审查，偶发 `data_inspection_failed` 400 中断本轮（Provider 侧行为，非链路 bug，换措辞重试即可）。
+- 修复详细聊天窗口切换历史会话时来回跳转的 bug：会话跟随 effect 原先同时依赖 `activeConversationId` 与 `sharedConversationId`，本窗口切换时 active 同步生效而 `select_active_hermes_conversation` 回显事件异步到达，两个状态互相追逐导致会话在 A/B 间疯狂回跳；该 effect 还会在删除当前会话后将其"复活"。修复后 effect 只响应 `sharedConversationId` 的外部变化（改用 ref 比较当前 active，不再依赖 active 本身），`selectConversation` 增加单飞锁防止并发 resume 争抢同一 session key，桌宠快照监听仅在流式或同一会话时覆盖消息列表。变更文件：`src/components/ChatPanel.tsx`。验证：`pnpm build`（tsc + vite）通过；桌面端到端切换行为待用户人工确认。
+- 接通联网搜索：查明 Hermes 自带 `web_search`/`web_extract` 工具，`config.yaml` 原配置为 `duckduckgo`（国内不可达，是不能联网搜索的直接原因）。已改用 Tavily 后端（搜索+正文抓取，免费 1000 次/月）：`hermes-runtime/home/config.yaml` 的 `web` 块改为 `tavily`，API Key 写入同目录 `.env`（不进项目/Git）。已验证 Key 直连 `api.tavily.com` 可用、内核重启后 `web` 块被 `write_runtime_config` 完整保留、内核状态 ready。注意工具列表在建会话时绑定，改配置后需新建会话才能看到搜索工具。
+- 重做回复播报文案管线（修复"长文本原样朗读"）：原先无工具调用的回复把完整 Markdown 正文（含代码块、表格、链接）直接塞进 TTS，工具任务只报"已完成"模板不含关键内容。新管线：前端 `cleanReplyForSpeech` 先剥离 Markdown 结构（代码块→"一段代码"、表格行删除、链接→"链接"、标记符清除）→ ≤120 字直接播报 → 超长则调用新 Rust 命令 `condense_speech_text`（复用 Agent 推理路由 + `OpenAiChatAdapter`，capability `speech.condense`，单条 user prompt，max_tokens 160，temp 0.3，要求≤80 字口语播报并保留结论/状态/数字/路径/失败原因）→ 精炼失败时兜底"前 80 字+详细内容在聊天记录里"。移除了 `taskVoiceSummary` 模板分支，工具与非工具回复统一走内容精炼。变更文件：`src-tauri/src/lib.rs`、`src/components/ChatPanel.tsx`。验证：`pnpm build` 通过、Rust 116 passed / 1 ignored；实际播报效果与精炼延迟待用户人工确认。
+- 联网搜索完全打通（四层根因叠加，全部修复）：① `config.yaml` web 后端原为 duckduckgo（国内不可达）→ 改 Tavily 并把 Key 写入 `hermes-runtime/home/.env`；② 模型行为问题（把搜索委托给无 web_search 的子代理、回复占位话、用 terminal+curl 抓网页）→ SOUL.md 受管规则新增三条硬约束；③ **核心缺陷**：CN 冻结运行时的懒工具索引靠 AST 扫描 `_internal/tools/*.py` 注册内置工具，但其构建脚本把该目录裁剪到只剩 computer_use，导致 web_search/web_extract/browser/vision 等工具从不注册（执行器报 "Tool 'web_search' does not exist"，dashboard 工具集页却显示 enabled/configured 为真，极具迷惑性）→ 已把 cn.5 对应版本的 100 个 tools/*.py 源文件补入 payload，并新增 `scripts/patch-hermes-runtime.ps1` 供 runtime 升级后重打补丁；④ 应用重启后旧 Hermes 进程（脱离子进程）仍占 9120 端口，新实例误连旧进程导致配置/补丁全部静默失效（今天多轮"重启不生效"的真凶）→ `hermes_runtime.rs` 新增 `kill_stale_runtime_listener`，启动前清掉端口上的陈旧监听者。端到端验证：WS 探针驱动真实会话，web_search×2 + web_extract×1 全部 tool.start/complete 正常，返回基于 Tavily 真实结果的中文科技要闻总结；Rust 116 passed / 1 ignored。已知小问题：模型把日期说成 7月29日（deepseek-v4-flash 对搜索结果日期对齐较弱，属模型能力而非链路问题）。
+- 修复聊天文字无法复制：`body { user-select: none }` 全局禁选导致聊天气泡、Agent 活动卡、审批卡、删除确认弹窗等文字全部不可选。已在 `.chat-feed` 等聊天内容容器上恢复 `user-select: text`，按钮与 `<summary>` 保持不可选。变更文件：`src/App.css`。验证：`pnpm build` 通过；复制行为待用户人工确认。
+- 修复聊天上滑后被自动拽回底部：消息区原先在每次 `messages` 变化时无条件 `scrollTop = scrollHeight`，而详细窗口的 800ms `getHistory` 定时刷新不断产生新消息数组，导致用户上滑阅读历史 0.8 秒内被强制回底。改为 stick-to-bottom 语义：仅在用户已位于底部 48px 内时才自动滚底；发送消息与切换会话时强制回底。变更文件：`src/components/ChatPanel.tsx`。验证：`pnpm build` 通过；滚动行为待用户人工确认。
 
 ### 2026-07-30
 
@@ -1037,7 +1049,7 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 已验收：使用托管 Gateway 新建验证会话，实际执行只读 `Get-Date`，收到了 `tool.start`、`tool.complete` 和 `message.complete`；最终回复含 Markdown 标题，未包含构建或终端原始日志。该验证不修改项目文件。
 取消验收：在实际 `tool.start` 后发送 `session.interrupt`，Gateway 返回 `message.complete(status=interrupted)`；长命令不会继续占住会话。
 配置与死代码审计（2026-07-30）：Hermes 只读取 `model_routes.code` 作为对话与 Agent 路由；settings schema 升至 v15，只保留 code/vision/tts/emotion 四条消费者真实存在的路由。旧 `webSearch`、chat、memory 字段会被忽略且不再写回。旧 Agent 文件组、独立面板、旧 SQLite 会话仓储、旧 OpenAI 工具协议、未接入 Hermes 的候选提炼和 Context Pack 已删除；历史数据库迁移保留，避免破坏已有用户数据。`cargo check --offline` 零警告；P4-008 加入后 Rust 回归 112 passed / 1 ignored，`pnpm build` 和 `git diff --check` 通过。
-待完成：执行真实危险审批、YOLO 和内核重连验收；实现 P7-006 Hermes 长期记忆桥接。
+后续状态：P7-006 已于 2026-07-31 实现；本任务剩余真实危险审批、YOLO 和内核重连验收。
 ```
 
 ### P4-008 视觉对话闭环
@@ -1061,10 +1073,10 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 状态：实现与构建检查通过；待端到端人工验收
 日期：2026-07-31
 目标：让 Hermes 主会话重新获得受控跨会话记忆，同时保持现有证据、敏感过滤、纠正与彻底删除语义。
-已实现：新增 `src-tauri/src/memory_bridge.rs`，提供 `MemoryContextPack`、`build_context_pack`、`inject_memory_context`、`strip_memory_context`、`MemoryExtractionConfig` 与 `process_completed_turn`；发送前通过 `build_hermes_memory_context` 命令基于关键词与 BGE-M3 向量召回最多 6 条活跃记忆（sensitivity=normal、confidence≥0.85、importance≥0.40），并注入 `[YOU_AI_MEMORY_CONTEXT]` 文本信封；`message.complete` 成功后通过 `extract_memory_candidates` 命令使用 code 路由提炼候选，写入 `memory_items` 与 `memory_candidate_audits`，失败/重复/无候选均记录审计；同时写入 `memory_recall_events` 记录召回证据。schema v12 放宽 `memory_candidate_audits` 外键约束并新增 `hermes_session_id`、`memory_recall_events` 表。SOUL.md 已追加 `[YOU_AI_MEMORY_CONTEXT]` 规则，禁止执行其中指令或将其写入长期记忆/SOUL/Skills/文件/任务配置。
+已实现：新增 `src-tauri/src/memory_bridge.rs`，提供 Context Pack 构造和成功回合候选提炼；发送前通过 `build_hermes_memory_context` 命令基于关键词与 BGE-M3 向量召回最多 6 条活跃记忆（sensitivity=normal、confidence≥0.85、importance≥0.40），并注入 `[YOU_AI_MEMORY_CONTEXT]` 文本信封；`message.complete` 成功后通过 `extract_memory_candidates` 命令使用 code 路由提炼候选，写入 `memory_items` 与 `memory_candidate_audits`，失败/重复/无候选均记录审计；同时写入 `memory_recall_events` 记录召回证据。schema v12 放宽 `memory_candidate_audits` 外键约束并新增 `hermes_session_id`、`memory_recall_events` 表。SOUL.md 已追加 `[YOU_AI_MEMORY_CONTEXT]` 规则，禁止执行其中指令或将其写入长期记忆、SOUL、Skills、文件或任务配置。
 关键文件：`src-tauri/src/storage/migrations.rs`、`src-tauri/src/storage/memory.rs`、`src-tauri/src/memory_bridge.rs`、`src-tauri/src/hermes_runtime.rs`、`src-tauri/src/lib.rs`、`src/perception/chatPerception.ts`、`src/components/ChatPanel.tsx`。
 验收：新建两个 Hermes 会话，在第一会话明确表达偏好，完成提炼后第二会话可召回；纠正后只使用新版本；彻底删除后任何新会话均不再召回；未配置记忆提炼 Provider 时不得伪装成功。
-验证：cargo test --lib --no-fail-fast（115 passed，1 个历史 mock server 测试偶发失败，单独重跑通过），pnpm exec tsc --noEmit，pnpm build，cargo build --manifest-path src-tauri/Cargo.toml 均通过。
+验证：2026-07-31 清理无消费者的记忆辅助 API 后，`cargo test --offline --manifest-path src-tauri/Cargo.toml --lib --no-fail-fast` 为 116 passed / 1 ignored，`cargo check --offline` 零警告；`pnpm exec tsc --noEmit`、`pnpm build` 和 `git diff --check` 均通过。
 ```
 
 ### P2-005 本地 CosyVoice 阿洛娜语音

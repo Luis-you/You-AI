@@ -8,10 +8,7 @@ use crate::storage::{
     Storage,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashSet,
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 const MEMORY_CONTEXT_BEGIN: &str = "[YOU_AI_MEMORY_CONTEXT]";
 const MEMORY_CONTEXT_END: &str = "[/YOU_AI_MEMORY_CONTEXT]";
@@ -55,7 +52,10 @@ pub(crate) fn build_context_pack(
     user_text: &str,
 ) -> Result<MemoryContextPack, String> {
     let mut memories = storage.search_active_memories(user_text, MEMORY_CONTEXT_MAX_MEMORIES)?;
-    if storage.has_active_memory_embeddings(BGE_M3_MODEL_ID).unwrap_or(false) {
+    if storage
+        .has_active_memory_embeddings(BGE_M3_MODEL_ID)
+        .unwrap_or(false)
+    {
         if let Ok(embeddings) = embed_texts(&[memory_embedding_text("", user_text)]) {
             if let Some(embedding) = embeddings.into_iter().next() {
                 let vector_results = storage.search_active_memories_by_vector(
@@ -120,7 +120,10 @@ fn build_memory_context_block(memories: &[MemoryRecord]) -> String {
             memory.memory_type, memory.subject, memory.content
         );
         if entry.chars().count() > remaining_chars {
-            let truncated: String = entry.chars().take(remaining_chars.saturating_sub(1)).collect();
+            let truncated: String = entry
+                .chars()
+                .take(remaining_chars.saturating_sub(1))
+                .collect();
             if !truncated.is_empty() {
                 lines.push(format!("{truncated}…"));
             }
@@ -134,26 +137,6 @@ fn build_memory_context_block(memories: &[MemoryRecord]) -> String {
     lines.join("\n")
 }
 
-/// 将 Context Pack 注入到 prompt 开头；若无召回记忆则原样返回。
-pub(crate) fn inject_memory_context(prompt: &str, context_pack: &MemoryContextPack) -> String {
-    if context_pack.prompt_injection.is_empty() {
-        return prompt.to_string();
-    }
-    format!("{}{}", context_pack.prompt_injection, prompt)
-}
-
-/// 从 prompt 中剥离记忆上下文信封，返回原始用户请求。
-pub(crate) fn strip_memory_context(prompt: &str) -> String {
-    if !prompt.starts_with(MEMORY_CONTEXT_BEGIN) {
-        return prompt.to_string();
-    }
-    let separator = format!("\n{MEMORY_CONTEXT_END}\n{USER_REQUEST_BEGIN}\n");
-    let Some(separator_pos) = prompt.find(&separator) else {
-        return prompt.to_string();
-    };
-    prompt[separator_pos + separator.len()..].to_string()
-}
-
 /// 在对话轮次结束后异步提炼记忆候选并写入存储。
 pub(crate) async fn process_completed_turn(
     storage: Arc<Storage>,
@@ -165,7 +148,9 @@ pub(crate) async fn process_completed_turn(
     user_text: String,
     assistant_reply: String,
 ) {
-    let Ok(candidates) = run_extraction(&config, Arc::clone(&storage), &user_text, &assistant_reply).await else {
+    let Ok(candidates) =
+        run_extraction(&config, Arc::clone(&storage), &user_text, &assistant_reply).await
+    else {
         let _ = record_audit(
             &storage,
             hermes_session_id.as_deref(),
@@ -318,7 +303,10 @@ If no new facts should be extracted, output exactly: NO_CANDIDATES\n\n\
 User: {user_text}\n\
 Assistant: {assistant_reply}",
     );
-    vec![ChatMessage::new(crate::provider::chat::ChatRole::User, prompt)]
+    vec![ChatMessage::new(
+        crate::provider::chat::ChatRole::User,
+        prompt,
+    )]
 }
 
 fn parse_extraction_response(response: &str) -> Result<Vec<ExtractedCandidate>, String> {
@@ -332,8 +320,8 @@ fn parse_extraction_response(response: &str) -> Result<Vec<ExtractedCandidate>, 
         if line.is_empty() {
             continue;
         }
-        let candidate: ExtractedCandidate = serde_json::from_str(line)
-            .map_err(|error| format!("无法解析提炼候选：{error}"))?;
+        let candidate: ExtractedCandidate =
+            serde_json::from_str(line).map_err(|error| format!("无法解析提炼候选：{error}"))?;
         candidates.push(candidate);
     }
     Ok(candidates)

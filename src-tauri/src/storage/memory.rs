@@ -93,15 +93,6 @@ pub(crate) struct MemoryCandidateAudit<'a> {
     pub(crate) extractor: &'a str,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MemoryCandidateAuditSummary {
-    pub(crate) decision: String,
-    pub(crate) reason_code: String,
-    pub(crate) extractor: String,
-    pub(crate) created_at: String,
-}
-
 impl Storage {
     #[cfg(test)]
     pub(crate) fn create_memory(&self, memory: NewMemory<'_>) -> Result<MemoryRecord, String> {
@@ -153,16 +144,6 @@ impl Storage {
             .map_err(|error| format!("记忆记录解析失败：{error}"))
     }
 
-    pub(crate) fn has_active_memory_duplicate(
-        &self,
-        memory: &NewMemory<'_>,
-    ) -> Result<bool, String> {
-        validate_memory(memory)?;
-        let canonical_key = canonical_memory_key(memory);
-        let connection = self.connection();
-        has_active_memory_duplicate(&connection, &canonical_key)
-    }
-
     pub(crate) fn record_memory_candidate_audit(
         &self,
         audit: MemoryCandidateAudit<'_>,
@@ -210,29 +191,6 @@ impl Storage {
             .commit()
             .map_err(|error| format!("无法提交记忆候选写入事务：{error}"))?;
         Ok(saved)
-    }
-
-    pub(crate) fn latest_memory_candidate_audit(
-        &self,
-    ) -> Result<Option<MemoryCandidateAuditSummary>, String> {
-        self.connection()
-            .query_row(
-                "SELECT decision, reason_code, extractor, created_at
-                 FROM memory_candidate_audits
-                 ORDER BY created_at DESC, rowid DESC
-                 LIMIT 1",
-                [],
-                |row| {
-                    Ok(MemoryCandidateAuditSummary {
-                        decision: row.get(0)?,
-                        reason_code: row.get(1)?,
-                        extractor: row.get(2)?,
-                        created_at: row.get(3)?,
-                    })
-                },
-            )
-            .optional()
-            .map_err(|error| format!("无法读取最近记忆提炼状态：{error}"))
     }
 
     pub(crate) fn search_active_memories(
@@ -319,28 +277,7 @@ impl Storage {
             .map_err(|error| format!("无法检查记忆向量索引：{error}"))
     }
 
-    pub(crate) fn memory_is_effective_now(&self, id: &str) -> Result<bool, String> {
-        validate_record_id(id)?;
-        self.connection()
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1
-                    FROM memory_items
-                    WHERE id = ?1
-                      AND status = 'active'
-                      AND julianday(valid_from) <= julianday('now')
-                      AND (valid_to IS NULL OR julianday(valid_to) >= julianday('now'))
-                )",
-                params![id],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(|error| format!("无法校验记忆有效期：{error}"))
-    }
-
-    pub(crate) fn update_last_recalled_at(
-        &self,
-        memory_ids: &[String],
-    ) -> Result<usize, String> {
+    pub(crate) fn update_last_recalled_at(&self, memory_ids: &[String]) -> Result<usize, String> {
         if memory_ids.is_empty() {
             return Ok(0);
         }
@@ -732,7 +669,6 @@ impl Storage {
             cleanup_warning,
         })
     }
-
 }
 
 fn memory_lineage_ids(
@@ -1298,7 +1234,10 @@ fn normalize_memory_key_part(value: &str) -> String {
         .collect()
 }
 
-fn has_active_memory_duplicate(connection: &Connection, canonical_key: &str) -> Result<bool, String> {
+fn has_active_memory_duplicate(
+    connection: &Connection,
+    canonical_key: &str,
+) -> Result<bool, String> {
     connection
         .query_row(
             "SELECT EXISTS(

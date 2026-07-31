@@ -24,6 +24,10 @@ const YOU_AI_SOUL_RULES: &str = r#"<!-- YOU_AI_AGENT_RULES_BEGIN -->
 
 - 始终使用中文回答。先完成用户目标，再给出简短、可核验的结果；不要倾倒原始命令输出、完整目录树或冗长调试日志。
 - 问候、寒暄、情感交流、闲聊或“你能做什么”等不需要外部事实的对话，必须直接回答，绝不因为会话带有默认工作目录就读取文件、列出目录、运行命令、访问浏览器或调用任何工具。只有用户明确要求执行/检查任务，或回答确实依赖实时外部信息时，才选择必要的工具；未明确给出完整地址时，禁止自行打开 `localhost`、回环地址或本机网页。
+- 需要新闻、实时信息或网页内容时，必须直接调用 `web_search` 搜索、用 `web_extract` 读取网页正文；禁止改用 terminal 执行 `curl`、`Invoke-WebRequest`、`wget` 等命令抓取网页。
+- 搜索、总结、翻译、问答等单步即可完成的任务必须在本轮内自己完成，禁止使用 `delegate_task` / `agent_swarm` 委托子代理；只有多步骤、可并行的大型任务才可委托。委托后主会话回复的只是占位话，用户看不到子代理结果。
+- 不要回复“稍等”“马上就好”“正在为你处理”这类没有实质内容的占位消息。要么直接回答，要么调用工具后在本轮给出真实结果。
+- 每轮回复必须以 `[YOU_AI_SPEECH]…[/YOU_AI_SPEECH]` 开头：标记内写本轮回复的口语化语音播报文案（一两句、不超过 80 字、涵盖关键结论或状态、以「老师，」开头）。播报文案会被语音合成直接朗读，必须是纯口语，严禁出现文件路径、盘符、命令、代码、URL、带扩展名的文件名或英文标识符；必须提及时改用「刚才那个项目」「你指定的文件夹」这类口语代称。标记闭合后再写展示给用户的正文；短闲聊回复的播报文案可与正文同义。
 - 涉及修改时，先检查现有内容；完成后执行适当的构建、测试或检查，并在最终回复中说明结果与未验证项。
 - `dev`、`watch`、`serve`、`start` 等常驻命令不能作为前台最后一步。未被明确要求启动服务时，优先用构建或测试验证；确需启动时，以后台方式运行，确认端口或 HTTP 服务可用后立即结束本轮，并明确说明服务地址和它仍在后台运行。
 - 对涉及工具的任务，最终回复使用简洁 Markdown，清楚给出结果、验证与必要注意项；遵循已注入的人格层的自然口吻，但不得隐藏失败、风险、权限或验证范围。不要复制包管理器、构建器或终端的原始日志，也不要列出完整文件树；只说明修改了什么、关键路径、验证结论和用户需要采取的下一步。用户明确要求完整日志或完整清单时才例外。
@@ -232,6 +236,32 @@ impl HermesRuntime {
         Some(rest[..end].to_string())
     }
 
+    /// 上一个应用实例遗留的 Hermes 运行时会占住 9120 端口（应用退出不会回收子进程），
+    /// 使新实例误连旧进程，导致运行时升级、配置与补丁静默失效。启动前清掉陈旧监听者。
+    #[cfg(windows)]
+    fn kill_stale_runtime_listener() {
+        let output = match Command::new("netstat").args(["-ano", "-p", "tcp"]).output() {
+            Ok(output) => output,
+            Err(_) => return,
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for line in stdout.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let is_listener = parts.len() >= 5
+                && parts[1].ends_with(&format!(":{DASHBOARD_PORT}"))
+                && parts[3].eq_ignore_ascii_case("LISTENING");
+            if !is_listener {
+                continue;
+            }
+            if let Ok(pid) = parts[4].parse::<u32>() {
+                let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn kill_stale_runtime_listener() {}
+
     fn wait_for_dashboard() -> Option<String> {
         let deadline = Instant::now() + Duration::from_secs(45);
         while Instant::now() < deadline {
@@ -346,6 +376,7 @@ impl HermesRuntime {
                 }
             }
             Self::emit_status(&app, "starting", "正在启动 Hermes Agent 内核…");
+            Self::kill_stale_runtime_listener();
             let yolo_mode = state.0.lock().expect("Hermes runtime lock").yolo_mode;
             let mut command = Command::new(&executable);
             command.args(["dashboard", "--host", "127.0.0.1", "--port", &DASHBOARD_PORT.to_string()])

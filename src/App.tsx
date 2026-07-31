@@ -19,6 +19,7 @@ import {
   type Live2DStatus,
 } from "./components/Live2DCanvas";
 import { SettingsWindow } from "./components/SettingsWindow";
+import { TaskStatusPanel } from "./components/TaskStatusPanel";
 import type { AronaExpression } from "./live2d/aronaManifest";
 import { describeVisionFailure } from "./perception/chatPerception";
 import {
@@ -503,6 +504,8 @@ function PetWindow() {
             speechLevel={speechLevel}
           />
         </div>
+
+        <TaskStatusPanel />
 
         <ChatPanel
           clickThrough={clickThrough}

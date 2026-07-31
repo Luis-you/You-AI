@@ -17,6 +17,7 @@ import {
 import {
   type FormEvent,
   type KeyboardEvent,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -27,6 +28,7 @@ import { type AudioSettings, describeMicrophoneError } from "../audio/audioSetti
 import { MAX_PTT_DURATION_MS, PttRecorder } from "../audio/pttRecorder";
 import { TtsPlayer, type TtsPlaybackState } from "../audio/ttsPlayer";
 import { hermesGateway, type HermesHistoryMessage, type HermesSessionSummary } from "../hermes/gateway";
+import { listHermesSessionRows } from "../hermes/dashboard";
 import {
   buildMemoryAwarePrompt,
   buildScreenAwarePrompt,
@@ -37,6 +39,7 @@ import {
 } from "../perception/chatPerception";
 import { stopPerceptionSession } from "../perception/perceptionSettings";
 import { AgentSettingsDialog } from "./AgentSettingsDialog";
+import { ChatDiffViewer } from "./ChatDiffViewer";
 import { ChatMarkdown } from "./ChatMarkdown";
 import type { AvatarCue } from "./Live2DCanvas";
 
@@ -54,12 +57,18 @@ type ConversationRecord = {
   startedAt: number;
   messageCount: number;
 };
+type ChatDiff = {
+  id: string;
+  title: string;
+  diff: string;
+};
 type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "agent" | "approval" | "error";
   content: string;
   approval?: AssistantToolApproval;
   activity?: ToolActivity;
+  diffs?: ChatDiff[];
   pendingLabel?: string;
 };
 type ToolActivityStatus = "running" | "completed" | "failed";
@@ -103,11 +112,17 @@ function describeFailure(error: unknown): string {
   return message || "这次没有顺利收到回复，请检查网络或模型设置后再试。";
 }
 
+// 运行时注入的内部通知（给 agent 看，不是用户消息），历史里要滤掉，否则渲染成蓝色用户气泡。
+// 覆盖 process_registry.py format_process_notification 的全部变体：
+// [IMPORTANT: ...]（后台进程完成/被杀/丢失、watch 命中、watch 停用）与 [ASYNC DELEGATION ... COMPLETE]（子代理结果回注）。
+const BACKGROUND_TASK_NOTICE = /^\[(?:IMPORTANT:|ASYNC DELEGATION(?: BATCH)? COMPLETE\b)/i;
+
 function asConversation(record: HermesSessionSummary): ConversationRecord {
+  const preview = visibleHermesUserText(record.preview).trim();
   return {
     id: record.id,
     title: record.title,
-    preview: visibleHermesUserText(record.preview),
+    preview: BACKGROUND_TASK_NOTICE.test(preview) ? "" : preview,
     startedAt: record.started_at,
     messageCount: record.message_count,
   };
@@ -116,8 +131,9 @@ function asConversation(record: HermesSessionSummary): ConversationRecord {
 function toChatMessages(history: HermesHistoryMessage[]): ChatMessage[] {
   return history.flatMap((message, index) => {
     const rawContent = String(message.text ?? "");
-    const content = (message.role === "user" ? visibleHermesUserText(rawContent) : rawContent).trim();
+    const content = (message.role === "user" ? visibleHermesUserText(rawContent) : splitSpeechMarker(rawContent).body).trim();
     if (!content) return [];
+    if (message.role === "user" && BACKGROUND_TASK_NOTICE.test(content)) return [];
     const role = message.role === "user"
       ? "user"
       : message.role === "assistant"
@@ -169,12 +185,62 @@ function formatElapsed(milliseconds: number) {
   return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 }
 
-function taskVoiceSummary(task: string, failed: boolean) {
-  const label = task.replace(/\s+/g, " ").trim();
-  const shortLabel = label.length > 22 ? `${label.slice(0, 22)}…` : label || "这个";
-  return failed
-    ? `老师，${shortLabel}没有完全完成。原因和下一步我已经放在聊天记录里了。`
-    : `老师，${shortLabel}已经完成啦。详细结果我放在聊天记录里了。`;
+const MemoizedChatMarkdown = memo(ChatMarkdown);
+
+// diff 内容只在用户展开 <details> 时才解析渲染。
+// 创建整个项目的会话会产生几十段全文件 diff，全部隐藏渲染曾把 WebView2 内存打爆（Out of Memory）。
+function LazyDiffDetails({ diffs }: { diffs: ChatDiff[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="chat-diff-block"
+      onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}
+    >
+      <summary>查看代码改动（{diffs.length} 处）</summary>
+      {open && diffs.map((entry) => <ChatDiffViewer key={entry.id} title={entry.title} diff={entry.diff} />)}
+    </details>
+  );
+}
+
+const SPEECH_DIRECT_LIMIT = 120;
+const SPEECH_MARKER_OPEN = "[YOU_AI_SPEECH]";
+const SPEECH_MARKER_CLOSE = "[/YOU_AI_SPEECH]";
+
+// 主模型按 SOUL 规则在回复开头输出 [YOU_AI_SPEECH]播报文案[/YOU_AI_SPEECH]，
+// 标记闭合即可提前触发 TTS（正文还在生成），显示层则只保留正文。
+function splitSpeechMarker(text: string): { speech: string | null; body: string } {
+  const trimmed = text.trimStart();
+  if (SPEECH_MARKER_OPEN.startsWith(trimmed)) return { speech: null, body: "" };
+  if (!trimmed.startsWith(SPEECH_MARKER_OPEN)) return { speech: null, body: text };
+  const closeIndex = trimmed.indexOf(SPEECH_MARKER_CLOSE);
+  if (closeIndex === -1) return { speech: null, body: "" };
+  const speech = trimmed.slice(SPEECH_MARKER_OPEN.length, closeIndex).trim();
+  const body = trimmed.slice(closeIndex + SPEECH_MARKER_CLOSE.length).replace(/^\s+/, "");
+  return { speech: speech || null, body };
+}
+
+function cleanReplyForSpeech(text: string): string {
+  let value = text;
+  value = value.replace(/```[\s\S]*?```/g, "，一段代码，");
+  value = value.replace(/`([^`]*)`/g, "$1");
+  value = value.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
+  value = value.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  value = value.replace(/https?:\/\/\S+/g, "链接");
+  // 播报兜底：模型偶尔仍会往语音文案里塞路径/命令/文件名，朗读出来非常奇怪，统一换成口语代称。
+  value = value.replace(/[A-Za-z]:\\[^\s，。；、：""''（）()]+/g, "这个目录");
+  value = value.replace(/(?<![\w:/])\/(?:[\w.-]+\/)+[\w.-]+/g, "这个目录");
+  value = value.replace(/\b(?:npm|pnpm|yarn|bun|cargo|pip|uv|git|node|python)\s+(?:run|install|build|test|add|exec|init|create)?\s*[\w@/.-]*/gi, "相关命令");
+  value = value.replace(/\b[\w.-]+\.(?:exe|bat|cmd|ps1|sh|py|jsx?|tsx?|json|ya?ml|toml|html?|css|less|s[ac]ss|md|txt|log|zip|tar|gz|7z|rar|png|jpe?g|gif|webp|svg|mp[34]|wav|ogg|pdf|docx?|xlsx?|pptx?|csv|ini|cfg|lock|rs|go|java|kt|c|h|cpp|hpp|vue|sql|db)\b/gi, "文件");
+  value = value.replace(/^\s*\|.*\|\s*$/gm, "");
+  value = value.replace(/^\s{0,3}#{1,6}\s+/gm, "");
+  value = value.replace(/^\s{0,3}>\s?/gm, "");
+  value = value.replace(/\*\*([^*]+)\*\*/g, "$1");
+  value = value.replace(/\*([^*]+)\*/g, "$1");
+  value = value.replace(/<[^>]+>/g, "");
+  value = value.replace(/^\s*[-*+]\s+/gm, "");
+  value = value.replace(/^\s*\d+\.\s+/gm, "");
+  value = value.replace(/-{3,}/g, "");
+  return value.replace(/\s+/g, " ").trim();
 }
 
 export function ChatPanel({
@@ -205,9 +271,15 @@ export function ChatPanel({
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
   const [sharedConversationId, setSharedConversationId] = useState<string | null>(null);
   const [sharedConversationStreaming, setSharedConversationStreaming] = useState(false);
+  const [connectionIssue, setConnectionIssue] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
   const activeRequestIdRef = useRef<string | null>(null);
+  const activeConversationIdRef = useRef<string | null>(null);
+  const selectionInFlightRef = useRef(false);
   const activeReplyTextRef = useRef("");
+  const speechMarkerHandledRef = useRef<string | null>(null);
+  const streamFlushTimerRef = useRef<number | null>(null);
   const toolActivityRef = useRef<ActiveToolActivity | null>(null);
   const hermesSessionKeyRef = useRef(`chat-${createRequestId()}`);
   const recorderRef = useRef<PttRecorder | null>(null);
@@ -328,7 +400,39 @@ export function ChatPanel({
   useEffect(() => {
     if (!nativeRuntime) return;
 
-    return hermesGateway.onEvent((event) => {
+    const unsubscribe = hermesGateway.onEvent((event) => {
+      // 连接层事件与具体请求无关，即使空闲也要处理（横幅提示 + 断线重同步）。
+      if (event.type === "gateway.reconnecting" || event.type === "gateway.disconnected") {
+        const attempt = Number(event.payload.attempt ?? 0);
+        setConnectionIssue(attempt > 1 ? `与阿洛娜的连接中断，正在重连（第 ${attempt} 次）…` : "与阿洛娜的连接中断，正在重连…");
+        return;
+      }
+      if (event.type === "gateway.connected") {
+        setConnectionIssue(null);
+        return;
+      }
+      if (event.type === "gateway.session_sync") {
+        // 断线期间服务端已完成的任务以历史记录为准，延迟片刻等 send() 收尾再重拉。
+        window.setTimeout(() => {
+          if (activeRequestIdRef.current !== null) return;
+          void hermesGateway.getHistory(hermesSessionKeyRef.current)
+            .then((history) => {
+              const next = toChatMessages(history);
+              setMessages((current) =>
+                current.length === next.length &&
+                current.every((message, index) => {
+                  const incoming = next[index];
+                  return message.role === incoming.role && message.content === incoming.content;
+                })
+                  ? current
+                  : next,
+              );
+              void refreshConversations();
+            })
+            .catch(() => {});
+        }, 600);
+        return;
+      }
       if (activeRequestIdRef.current === null) return;
       const requestId = activeRequestIdRef.current;
       if (event.type !== "gateway.connected" && event.type !== "gateway.disconnected") {
@@ -358,22 +462,47 @@ export function ChatPanel({
         const content = String(event.payload.delta ?? event.payload.content ?? event.payload.text ?? "");
         if (!content) return;
         activeReplyTextRef.current += content;
-        setMessages((current) => current.map((message) =>
-          message.id === "assistant-" + requestId ? { ...message, content: message.content + content } : message,
-        ));
+        const marker = splitSpeechMarker(activeReplyTextRef.current);
+        if (marker.speech && speechMarkerHandledRef.current !== requestId) {
+          speechMarkerHandledRef.current = requestId;
+          void speakReply(marker.speech);
+        }
+        // 长回复的 token 级 delta 全量刷新会让 react-markdown 反复解析整个文档，
+        // 曾在网页搜索长回复时把 WebView2 渲染进程压到 OOM。120ms 节流刷新。
+        if (streamFlushTimerRef.current === null) {
+          streamFlushTimerRef.current = window.setTimeout(() => {
+            streamFlushTimerRef.current = null;
+            const currentRequestId = activeRequestIdRef.current;
+            if (!currentRequestId) return;
+            const body = splitSpeechMarker(activeReplyTextRef.current).body;
+            setMessages((current) => current.map((message) =>
+              message.id === "assistant-" + currentRequestId ? { ...message, content: body } : message,
+            ));
+          }, 120);
+        }
         return;
       }
       if (event.type === "message.complete") {
         const terminalStatus = String(event.payload.status ?? "").toLowerCase();
         const failed = /^(?:error|failed|denied|cancelled|interrupted)$/.test(terminalStatus);
         updateToolActivity(failed ? "failed" : "completed");
+        if (streamFlushTimerRef.current !== null) {
+          window.clearTimeout(streamFlushTimerRef.current);
+          streamFlushTimerRef.current = null;
+          const body = splitSpeechMarker(activeReplyTextRef.current).body;
+          setMessages((current) => current.map((message) =>
+            message.id === "assistant-" + requestId ? { ...message, content: body } : message,
+          ));
+        }
         // Hermes may intentionally suppress token deltas for short answers and
         // deliver the entire reply in the terminal event.
         const content = String(event.payload.text ?? event.payload.content ?? event.payload.message ?? "");
         if (content && !activeReplyTextRef.current) {
           activeReplyTextRef.current = content;
+          const marker = splitSpeechMarker(content);
+          const body = marker.body;
           setMessages((current) => current.map((message) =>
-            message.id === "assistant-" + requestId ? { ...message, content } : message,
+            message.id === "assistant-" + requestId ? { ...message, content: body } : message,
           ));
         }
         const reply = activeReplyTextRef.current.trim();
@@ -418,6 +547,36 @@ export function ChatPanel({
         const hasFailedTool = Array.from(toolActivityRef.current?.tools.values() ?? []).some((tool) => tool.failed);
         updateToolActivity(hasFailedTool ? "failed" : "running");
         onAvatarCueChange(hasFailedTool ? "frustrated" : "focused");
+        // tool.complete 的 inline_diff 是服务端基于写入前快照生成的统一 diff，直接渲染成代码改动卡片。
+        if (event.type === "tool.complete" && typeof event.payload.inline_diff === "string") {
+          let diffText = event.payload.inline_diff.replace(/\x1b\[[0-9;]*m/g, "").trim();
+          // 新建文件的 diff 会包含全文，行数无上限；截断到 1500 行，防止单次渲染/存储失控。
+          const MAX_DIFF_LINES = 1500;
+          const diffLineCount = diffText.split("\n").length;
+          if (diffLineCount > MAX_DIFF_LINES) {
+            diffText = diffText.split("\n").slice(0, MAX_DIFF_LINES).join("\n")
+              + `\n…（diff 共 ${diffLineCount} 行，仅展示前 ${MAX_DIFF_LINES} 行）`;
+          }
+          if (diffText) {
+            const args = (event.payload.args ?? {}) as Record<string, unknown>;
+            const filePath = String(args.path ?? args.file ?? args.file_path ?? "").trim();
+            const diffEntry: ChatDiff = {
+              id: `diff-${String(event.payload.tool_id ?? event.payload.tool_call_id ?? Date.now())}`,
+              title: filePath ? `${name} · ${filePath}` : name,
+              diff: diffText,
+            };
+            const targetId = "assistant-" + requestId;
+            setMessages((current) => {
+              const index = current.findIndex((message) => message.id === targetId);
+              if (index === -1) {
+                return [...current, { id: targetId, role: "assistant", content: "", diffs: [diffEntry] }];
+              }
+              return current.map((message) =>
+                message.id === targetId ? { ...message, diffs: [...(message.diffs ?? []), diffEntry] } : message,
+              );
+            });
+          }
+        }
         return;
       }
       if (event.type === "error") {
@@ -436,6 +595,13 @@ export function ChatPanel({
         onAvatarCueChange("focused");
       }
     });
+    return () => {
+      unsubscribe();
+      if (streamFlushTimerRef.current !== null) {
+        window.clearTimeout(streamFlushTimerRef.current);
+        streamFlushTimerRef.current = null;
+      }
+    };
   }, [nativeRuntime, onAvatarCueChange]);
 
   useEffect(() => {
@@ -462,8 +628,12 @@ export function ChatPanel({
     void listen<ChatSnapshot>("hermes-chat-snapshot", ({ payload }) => {
       if (!disposed) {
         setSharedConversationId(payload.conversationId);
-        setMessages(payload.messages);
         setSharedConversationStreaming(payload.isStreaming);
+        // 桌宠运行中的快照用于实时展示；非流式快照只在同一会话时应用，
+        // 避免覆盖本窗口正在浏览的其他历史会话。
+        if (payload.isStreaming || payload.conversationId === activeConversationIdRef.current) {
+          setMessages(payload.messages);
+        }
       }
     }).then((stopListening) => {
       if (disposed) stopListening();
@@ -474,6 +644,33 @@ export function ChatPanel({
       unlisteners.forEach((stopListening) => stopListening());
     };
   }, [nativeRuntime, variant]);
+
+  // WebView 崩溃/整页重载会中断 submit 的 finally，把 Rust 侧的 isStreaming 永久卡在 true，
+  // 进而挡住下方历史轮询（sharedConversationStreaming 条件），回复就再也刷不出来。
+  // 本地空闲时定期用 REST 查服务端会话真实状态：不活跃即判定标记过期并清除。
+  useEffect(() => {
+    if (!nativeRuntime || variant !== "detail" || !sharedConversationStreaming || isStreaming || !activeConversationId) return;
+    let disposed = false;
+    const clearStaleStreamingFlag = async () => {
+      try {
+        const rows = await listHermesSessionRows(200);
+        const row = rows.find((item) => item.id === activeConversationId);
+        if (!disposed && row && !row.is_active) {
+          setSharedConversationStreaming(false);
+          void invoke("select_active_hermes_conversation", { conversationId: activeConversationId, isStreaming: false });
+        }
+      } catch {
+        // 查不到状态时保守不动，等待下一轮复查。
+      }
+    };
+    const firstCheck = window.setTimeout(() => void clearStaleStreamingFlag(), 1_500);
+    const recheck = window.setInterval(() => void clearStaleStreamingFlag(), 15_000);
+    return () => {
+      disposed = true;
+      window.clearTimeout(firstCheck);
+      window.clearInterval(recheck);
+    };
+  }, [activeConversationId, isStreaming, nativeRuntime, sharedConversationStreaming, variant]);
 
   const respondToToolApproval = useCallback(async (approval: AssistantToolApproval, approved: boolean) => {
     setApprovalError(null);
@@ -529,9 +726,15 @@ export function ChatPanel({
     };
   }, [stopPtt]);
 
+  const handleFeedScroll = useCallback(() => {
+    const feed = feedRef.current;
+    if (!feed) return;
+    stickToBottomRef.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+  }, []);
+
   useLayoutEffect(() => {
     const feed = feedRef.current;
-    if (feed) feed.scrollTop = feed.scrollHeight;
+    if (feed && stickToBottomRef.current) feed.scrollTop = feed.scrollHeight;
   }, [messages]);
 
   const stopSpeech = () => {
@@ -545,7 +748,22 @@ export function ChatPanel({
     try {
       const settings = await invoke<AudioSettings>("get_audio_settings");
       if (generation !== speechGenerationRef.current || !settings.ttsEnabled) return;
-      await ttsPlayerRef.current?.speak(text);
+      const cleaned = cleanReplyForSpeech(text);
+      if (!cleaned) return;
+      let speech = cleaned;
+      if (cleaned.length > SPEECH_DIRECT_LIMIT) {
+        try {
+          const condensed = await invoke<string>("condense_speech_text", {
+            input: { text: cleaned.slice(0, 3000) },
+          });
+          if (generation !== speechGenerationRef.current) return;
+          speech = condensed.trim() || `${cleaned.slice(0, 80)}。详细内容我放在聊天记录里了。`;
+        } catch {
+          if (generation !== speechGenerationRef.current) return;
+          speech = `${cleaned.slice(0, 80)}。详细内容我放在聊天记录里了。`;
+        }
+      }
+      await ttsPlayerRef.current?.speak(speech);
     } catch (error) {
       if (generation === speechGenerationRef.current) {
         setTtsError(describeFailure(error));
@@ -554,47 +772,60 @@ export function ChatPanel({
   };
 
   const selectConversation = async (conversationId: string | null) => {
-    if (!nativeRuntime || isStreaming) return;
+    if (!nativeRuntime || isStreaming || selectionInFlightRef.current) return;
 
+    selectionInFlightRef.current = true;
     stopSpeech();
-    await hermesGateway.closeSession(hermesSessionKeyRef.current);
-    hermesGateway.forgetSession(hermesSessionKeyRef.current);
-    hermesSessionKeyRef.current = `chat-${createRequestId()}`;
-    setIsHistoryLoading(true);
     try {
-      if (conversationId) {
-        const persistentId = await hermesGateway.resumeSession(hermesSessionKeyRef.current, conversationId);
-        const history = await hermesGateway.getHistory(hermesSessionKeyRef.current);
-        setMessages(toChatMessages(history));
-        setActiveConversationId(persistentId);
-        void invoke("select_active_hermes_conversation", { conversationId: persistentId, isStreaming: false });
-      } else {
-        setMessages([]);
-        setActiveConversationId(null);
+      await hermesGateway.closeSession(hermesSessionKeyRef.current);
+      hermesGateway.forgetSession(hermesSessionKeyRef.current);
+      hermesSessionKeyRef.current = `chat-${createRequestId()}`;
+      stickToBottomRef.current = true;
+      setIsHistoryLoading(true);
+      try {
+        if (conversationId) {
+          const persistentId = await hermesGateway.resumeSession(hermesSessionKeyRef.current, conversationId);
+          const history = await hermesGateway.getHistory(hermesSessionKeyRef.current);
+          setMessages(toChatMessages(history));
+          setActiveConversationId(persistentId);
+          void invoke("select_active_hermes_conversation", { conversationId: persistentId, isStreaming: false });
+        } else {
+          setMessages([]);
+          setActiveConversationId(null);
+        }
+        setDraft("");
+        setHistoryError(null);
+        onAvatarCueChange("idle");
+        void refreshConversations();
+      } catch (error) {
+        setHistoryError(describeFailure(error));
+      } finally {
+        setIsHistoryLoading(false);
       }
-      setDraft("");
-      setHistoryError(null);
-      onAvatarCueChange("idle");
-      void refreshConversations();
-    } catch (error) {
-      setHistoryError(describeFailure(error));
     } finally {
-      setIsHistoryLoading(false);
+      selectionInFlightRef.current = false;
     }
   };
 
   useEffect(() => {
+    activeConversationIdRef.current = activeConversationId;
+  }, [activeConversationId]);
+
+  // 只跟随 sharedConversationId 的外部变化（桌宠窗口选择、初始同步）。
+  // 不能把 activeConversationId 列入依赖：本窗口自己切换会话时 active 同步生效，
+  // 而 select_active 的回显事件异步到达，两者互相追逐会造成会话来回跳转。
+  useEffect(() => {
     if (
       variant !== "detail" ||
       !sharedConversationId ||
-      sharedConversationId === activeConversationId ||
       sharedConversationStreaming ||
-      isStreaming
+      isStreaming ||
+      sharedConversationId === activeConversationIdRef.current
     ) {
       return;
     }
     void selectConversation(sharedConversationId);
-  }, [activeConversationId, isStreaming, sharedConversationId, sharedConversationStreaming, variant]);
+  }, [isStreaming, sharedConversationId, sharedConversationStreaming, variant]);
 
   useEffect(() => {
     if (variant !== "detail" || !activeConversationId || isStreaming || sharedConversationStreaming) return;
@@ -602,7 +833,18 @@ export function ChatPanel({
     const refreshSharedHistory = () => {
       void hermesGateway.getHistory(hermesSessionKeyRef.current)
         .then((history) => {
-          if (!disposed) setMessages(toChatMessages(history));
+          if (disposed) return;
+          const next = toChatMessages(history);
+          // 内容没变时保持原数组引用，避免 800ms 定时刷新触发整表重渲染。
+          setMessages((current) =>
+            current.length === next.length &&
+            current.every((message, index) => {
+              const incoming = next[index];
+              return message.role === incoming.role && message.content === incoming.content;
+            })
+              ? current
+              : next,
+          );
         })
         .catch(() => {});
     };
@@ -678,11 +920,13 @@ export function ChatPanel({
     const needsScreenObservation = requestsScreenObservation(message);
     setDraft("");
     activeReplyTextRef.current = "";
+    speechMarkerHandledRef.current = null;
     toolActivityRef.current = null;
     activeRequestIdRef.current = requestId;
     setActiveRequestId(requestId);
     setLastProgressAt(Date.now());
     onAvatarCueChange("thinking");
+    stickToBottomRef.current = true;
     setMessages((current) => [
       ...current,
       { id: "user-" + requestId, role: "user", content: message },
@@ -748,14 +992,15 @@ export function ChatPanel({
       );
       const reply = activeReplyTextRef.current.trim();
       if (reply) {
-        const taskActivity = toolActivityRef.current as ActiveToolActivity | null;
-        const speech = taskActivity?.requestId === requestId
-          ? taskVoiceSummary(
-            message,
-            Array.from(taskActivity.tools.values()).some((tool) => tool.failed),
-          )
-          : reply;
-        void speakReply(speech);
+        const marker = splitSpeechMarker(reply);
+        if (marker.speech) {
+          if (speechMarkerHandledRef.current !== requestId) {
+            speechMarkerHandledRef.current = requestId;
+            void speakReply(marker.speech);
+          }
+        } else if (marker.body) {
+          void speakReply(marker.body);
+        }
       }
     } catch (error) {
       if (activeRequestIdRef.current !== requestId) return;
@@ -991,8 +1236,11 @@ export function ChatPanel({
             .join(" ")}
         >
           {message.role === "assistant" && message.content
-            ? <ChatMarkdown content={message.content} />
+            ? <MemoizedChatMarkdown content={message.content} />
             : message.content || message.pendingLabel || "正在组织语言…"}
+          {message.diffs && message.diffs.length > 0 && (
+            <LazyDiffDetails diffs={message.diffs} />
+          )}
         </article>
       );
     });
@@ -1175,8 +1423,9 @@ export function ChatPanel({
               <Settings2 size={15} aria-hidden="true" />
               <span>Agent 设置</span>
             </button>
-          </header>
-           <div ref={feedRef} className="chat-feed chat-feed--detail" aria-live="polite" aria-label="聊天记录">
+           </header>
+           {connectionIssue && <p className="chat-connection-issue" role="alert">{connectionIssue}</p>}
+           <div ref={feedRef} className="chat-feed chat-feed--detail" aria-live="polite" aria-label="聊天记录" onScroll={handleFeedScroll}>
              {renderMessages()}
              {renderStallNotice()}
            </div>
@@ -1264,6 +1513,7 @@ export function ChatPanel({
         </button>
       </div>
       <section className="companion-panel companion-panel--quick" aria-label="阿洛娜快捷输入">
+        {connectionIssue && <p className="chat-connection-issue chat-connection-issue--quick" role="alert">{connectionIssue}</p>}
         {renderComposer(true)}
       </section>
       {approvalError && <p className="assistant-tool-approval-error" role="alert">{approvalError}</p>}

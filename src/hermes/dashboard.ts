@@ -30,6 +30,51 @@ export type HermesCronJob = {
   next_run?: string;
   last_run_at?: string;
   last_run?: string;
+  last_status?: string;
+  last_error?: string;
+};
+
+export type HermesSessionRow = {
+  id: string;
+  title?: string;
+  preview?: string;
+  is_active?: boolean;
+  active?: boolean;
+  started_at?: number;
+  last_active?: number;
+  message_count?: number;
+  source?: string;
+};
+
+export type HermesCronRun = {
+  id: string;
+  started_at?: number;
+  last_active?: number;
+  ended_at?: number;
+  is_active?: boolean;
+};
+
+export type HermesHubSkill = {
+  name: string;
+  description?: string;
+  source?: string;
+  identifier: string;
+  trust_level?: string;
+  repo?: string;
+  tags?: string[];
+  installed?: boolean;
+};
+
+export type HermesHubScanResult = {
+  name?: string;
+  source?: string;
+  trust_level?: string;
+  verdict?: string;
+  summary?: string;
+  policy?: string;
+  policy_reason?: string;
+  findings?: Array<{ severity?: string; category?: string; file?: string; line?: number; description?: string }>;
+  severity_counts?: Record<string, number>;
 };
 
 type DashboardRequestOptions = {
@@ -107,4 +152,63 @@ export async function triggerHermesCronJob(id: string) {
 
 export async function removeHermesCronJob(id: string) {
   return dashboardRequest(`/api/cron/jobs/${encodeURIComponent(id)}?profile=default`, { method: "DELETE" });
+}
+
+export async function listHermesCronJobRuns(id: string, limit = 10) {
+  const result = await dashboardRequest<{ runs?: HermesCronRun[] }>(
+    `/api/cron/jobs/${encodeURIComponent(id)}/runs?profile=default&limit=${limit}`,
+  );
+  return Array.isArray(result.runs) ? result.runs : [];
+}
+
+export async function listHermesSessionRows(limit = 50) {
+  const result = await dashboardRequest<HermesSessionRow[] | { sessions?: HermesSessionRow[] }>(
+    `/api/sessions?limit=${limit}&offset=0&order=desc`,
+  );
+  if (Array.isArray(result)) return result;
+  return Array.isArray(result.sessions) ? result.sessions : [];
+}
+
+export async function listHermesHubFeatured() {
+  const result = await dashboardRequest<{ featured?: HermesHubSkill[] }>("/api/skills/hub/sources");
+  return Array.isArray(result.featured) ? result.featured : [];
+}
+
+export async function searchHermesSkillHub(query: string, limit = 20) {
+  const result = await dashboardRequest<{ results?: HermesHubSkill[] }>(
+    `/api/skills/hub/search?q=${encodeURIComponent(query)}&source=all&limit=${limit}`,
+  );
+  return Array.isArray(result.results) ? result.results : [];
+}
+
+export async function previewHermesHubSkill(identifier: string) {
+  return dashboardRequest<{ name?: string; description?: string; skill_md?: string; source?: string }>(
+    `/api/skills/hub/preview?identifier=${encodeURIComponent(identifier)}`,
+  );
+}
+
+export async function scanHermesHubSkill(identifier: string) {
+  return dashboardRequest<HermesHubScanResult>(
+    `/api/skills/hub/scan?identifier=${encodeURIComponent(identifier)}`,
+  );
+}
+
+export async function installHermesHubSkill(identifier: string) {
+  return dashboardRequest<{ ok?: boolean; pid?: number; name?: string }>("/api/skills/hub/install", {
+    method: "POST",
+    body: { identifier },
+  });
+}
+
+export async function uninstallHermesHubSkill(name: string) {
+  return dashboardRequest<{ ok?: boolean; pid?: number; name?: string }>("/api/skills/hub/uninstall", {
+    method: "POST",
+    body: { name },
+  });
+}
+
+export async function getHermesActionStatus(name: string) {
+  return dashboardRequest<{ status?: string; state?: string; running?: boolean; exit_code?: number | null }>(
+    `/api/actions/${encodeURIComponent(name)}/status`,
+  );
 }

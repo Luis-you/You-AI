@@ -360,6 +360,21 @@ h1 {
   scrollbar-width: thin;
 }
 
+.chat-feed,
+.chat-empty,
+.chat-stall-notice,
+.chat-delete-dialog,
+.assistant-tool-approval,
+.chat-voice-error {
+  user-select: text;
+}
+
+.chat-feed button,
+.chat-delete-dialog button,
+.assistant-tool-approval button {
+  user-select: none;
+}
+
 .chat-empty {
   margin: 8px 3px;
   color: #64708a;
@@ -3747,3 +3762,65 @@ h1 {
   .agent-settings-intro,.agent-settings-notice { margin-left: 18px; margin-right: 18px; }
   .agent-settings-scroll { padding: 0 18px 18px; }
 }
+
+/* 桌宠任务状态面板：借鉴 cc-haha，按 进行中/等待确认/需要注意 分组 */
+.task-panel { position: absolute; top: 14px; right: 8px; z-index: 3; width: 208px; font-size: 10px; }
+.task-panel__badge { display: flex; align-items: center; gap: 5px; margin-left: auto; padding: 5px 9px; border: 1px solid rgb(36 36 34 / 14%); border-radius: 999px; background: rgb(250 250 248 / 92%); color: #555550; font-size: 10px; font-weight: 700; cursor: pointer; box-shadow: 0 3px 10px rgb(36 36 34 / 10%); }
+.task-panel__badge:hover, .task-panel__badge:focus-visible { background: #fff; outline: none; }
+.task-panel__body { margin-top: 6px; padding: 7px; border: 1px solid rgb(36 36 34 / 14%); border-radius: 10px; background: rgb(250 250 248 / 94%); box-shadow: 0 6px 18px rgb(36 36 34 / 14%); display: grid; gap: 7px; max-height: 240px; overflow-y: auto; }
+.task-panel__group header { display: flex; align-items: center; gap: 4px; margin-bottom: 3px; color: #555550; font-weight: 750; }
+.task-panel__group--working header { color: #4d7fb8; }
+.task-panel__group--waiting header { color: #a97b2f; }
+.task-panel__group--attention header { color: #b0584f; }
+.task-panel__group--working header svg { animation: task-panel-spin 1.4s linear infinite; }
+@keyframes task-panel-spin { to { transform: rotate(360deg); } }
+.task-panel__row { display: grid; gap: 1px; width: 100%; padding: 5px 7px; border: 1px solid rgb(36 36 34 / 10%); border-radius: 7px; background: #fff; color: #3a3a36; text-align: left; cursor: pointer; }
+.task-panel__row strong { font-size: 10px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-panel__row small { color: #8a8a82; font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-panel__row:hover:not(:disabled), .task-panel__row:focus-visible { border-color: rgb(77 127 184 / 45%); outline: none; }
+.task-panel__row:disabled { cursor: default; opacity: .75; }
+
+/* 连接中断横幅 */
+.chat-connection-issue { margin: 4px 12px 0; padding: 7px 10px; border: 1px solid #e4c591; border-radius: 8px; background: #fff9ee; color: #89653b; font-size: 11px; line-height: 1.5; }
+.chat-connection-issue--quick { margin: 0 0 6px; font-size: 10px; }
+
+/* 代码改动 diff 卡片 */
+.chat-diff-block { margin-top: 8px; border: 1px solid rgb(36 36 34 / 14%); border-radius: 8px; background: #fbfbf9; overflow: hidden; }
+.chat-diff-block > summary { padding: 6px 10px; font-size: 11px; font-weight: 700; color: #555550; cursor: pointer; user-select: none; }
+.chat-diff-block[open] > summary { border-bottom: 1px solid rgb(36 36 34 / 10%); }
+.chat-diff-viewer { border-top: 1px solid rgb(36 36 34 / 8%); }
+.chat-diff-viewer:first-of-type { border-top: 0; }
+.chat-diff-viewer > header { padding: 4px 10px; font-size: 10px; font-weight: 700; color: #6a6a62; background: rgb(36 36 34 / 4%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-diff-viewer .diff { font-size: 10px; }
+.chat-diff-viewer__raw { margin: 0; padding: 8px 10px; max-height: 260px; overflow: auto; font-size: 10px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; user-select: text; }
+.chat-diff-viewer .diff-gutter, .chat-diff-viewer .diff-code { user-select: text; }
+
+/* 技能商店 */
+.agent-hub-toolbar { display: flex; gap: 6px; margin-bottom: 8px; }
+.agent-hub-toolbar input { flex: 1; min-width: 0; min-height: 30px; padding: 0 9px; border: 1px solid var(--room-line, #d8e0e9); border-radius: 8px; background: #fff; color: inherit; font: inherit; font-size: 12px; }
+.agent-hub-toolbar button { display: flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 11px; border: 1px solid var(--room-line, #d8e0e9); border-radius: 8px; background: #fff; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.agent-hub-toolbar button:hover:not(:disabled) { background: var(--room-sky, #d9eaff); }
+.agent-hub-row { flex-wrap: wrap; }
+.agent-hub-desc { display: block; margin-top: 2px; }
+.agent-hub-actions { display: flex; align-items: center; gap: 4px; }
+.agent-hub-badge { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; }
+.agent-hub-badge--installed { background: #e5f3e8; color: #3d7a4a; }
+.agent-hub-detail { flex-basis: 100%; display: grid; gap: 6px; margin-top: 6px; }
+.agent-hub-scan { margin: 0; padding: 5px 8px; border-radius: 6px; font-size: 11px; background: #f0f4f8; color: #4a5a6a; }
+.agent-hub-scan--allow { background: #e5f3e8; color: #3d7a4a; }
+.agent-hub-scan--ask { background: #fdf3dc; color: #8a6d24; }
+.agent-hub-scan--block { background: #fbe7e5; color: #a6473f; }
+.agent-hub-findings { margin: 0; padding-left: 16px; font-size: 10px; color: #7a6a52; display: grid; gap: 2px; }
+.agent-hub-preview { margin: 0; padding: 8px 10px; max-height: 180px; overflow: auto; border: 1px solid var(--room-line, #d8e0e9); border-radius: 8px; background: #fbfbf9; font-size: 10px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; user-select: text; }
+
+/* 定时任务运行记录 */
+.agent-cron-item { display: grid; gap: 4px; }
+.agent-cron-last { display: block; margin-top: 1px; }
+.agent-cron-last--error { color: #a6473f; }
+.agent-cron-runs { display: grid; gap: 4px; padding: 6px 8px; border: 1px solid var(--room-line, #d8e0e9); border-radius: 8px; background: #fbfbf9; }
+.agent-cron-runs p { margin: 0; font-size: 11px; }
+.agent-cron-run-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid rgb(36 36 34 / 8%); border-radius: 6px; background: #fff; font: inherit; font-size: 11px; cursor: pointer; text-align: left; }
+.agent-cron-run-row small { color: #8a8a82; }
+.agent-cron-run-row:hover { border-color: var(--room-blue, #5b84c7); }
+.agent-hub-caret { transition: transform .15s ease; }
+.agent-hub-caret--open { transform: rotate(180deg); }

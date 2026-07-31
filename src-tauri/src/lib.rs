@@ -2159,6 +2159,73 @@ fn appraise_agent_reply(
     Ok(())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CondenseSpeechInput {
+    text: String,
+}
+
+#[tauri::command]
+async fn condense_speech_text(
+    provider_state: State<'_, ProviderState>,
+    storage_state: State<'_, StorageState>,
+    input: CondenseSpeechInput,
+) -> Result<String, String> {
+    let text = input.text.trim();
+    if text.is_empty() {
+        return Err("没有可精炼的播报内容。".to_string());
+    }
+    let Some(config) = memory_extraction_config(&provider_state) else {
+        return Err("播报精炼模型未配置。".to_string());
+    };
+    let storage = storage_state.0.as_ref().map_err(Clone::clone)?.clone();
+    let recorder: Arc<dyn CallRecorder> = storage;
+    let adapter = OpenAiChatAdapter::new_with_capability(
+        &config.base_url,
+        config.auth_mode,
+        config.api_key,
+        recorder,
+        "speech.condense",
+    )
+    .map_err(|error| format!("无法初始化播报精炼适配器：{error}"))?;
+    let prompt = format!(
+        "你是语音播报精炼助手。把下面这段 AI 助手回复压缩成口语化语音播报：\n\
+        - 一两句话，不超过 80 个汉字。\n\
+        - 保留关键结论、完成状态、数字、文件路径或失败原因，其余省略。\n\
+        - 去掉 Markdown 标记、代码内容、URL 和表格。\n\
+        - 以「老师，」开头，语气自然亲切。\n\
+        - 只输出播报文本，不要任何解释。\n\n\
+        回复原文：\n{}",
+        text.chars().take(3_000).collect::<String>(),
+    );
+    let mut request = ChatRequest::new(
+        config.model,
+        vec![provider::chat::ChatMessage::new(
+            provider::chat::ChatRole::User,
+            prompt,
+        )],
+        160,
+    );
+    request.temperature = Some(0.3);
+    let mut response = String::new();
+    adapter
+        .stream_chat(request, StreamCancellation::default(), |event| {
+            let ChatStreamEvent::ContentDelta(delta) = event;
+            response.push_str(&delta);
+            Ok(())
+        })
+        .await
+        .map_err(|error| format!("播报精炼请求失败：{error}"))?;
+    let condensed = response
+        .trim()
+        .trim_matches(['"', '“', '”', '「', '」'])
+        .trim();
+    if condensed.is_empty() {
+        return Err("播报精炼没有返回可用内容。".to_string());
+    }
+    Ok(condensed.chars().take(300).collect())
+}
+
 #[tauri::command]
 async fn transcribe_ptt(
     model_state: State<'_, local_model::LocalModelState>,
@@ -2661,6 +2728,7 @@ pub fn run() {
             stop_perception_session,
             list_provider_models,
             appraise_agent_reply,
+            condense_speech_text,
             transcribe_ptt,
             synthesize_tts,
             cancel_tts_synthesis

@@ -1,19 +1,30 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Check, ChevronDown, Clock3, FolderOpen, Pause, Play, Plus, RefreshCw, Server, ShieldCheck, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { emit } from "@tauri-apps/api/event";
+import { Check, ChevronDown, Clock3, Download, FolderOpen, History, Pause, Play, Plus, RefreshCw, Search, Server, ShieldCheck, SlidersHorizontal, Store, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   addHermesMcpServer,
   createHermesCronJob,
+  getHermesActionStatus,
+  installHermesHubSkill,
+  listHermesCronJobRuns,
   listHermesCronJobs,
+  listHermesHubFeatured,
   listHermesMcpServers,
   listHermesSkills,
+  previewHermesHubSkill,
   removeHermesCronJob,
   removeHermesMcpServer,
+  scanHermesHubSkill,
+  searchHermesSkillHub,
   setHermesCronJobPaused,
   setHermesMcpEnabled,
   triggerHermesCronJob,
   toggleHermesSkill,
   type HermesCronJob,
+  type HermesCronRun,
+  type HermesHubScanResult,
+  type HermesHubSkill,
   type HermesMcpServer,
   type HermesSkill,
 } from "../hermes/dashboard";
@@ -58,6 +69,16 @@ export function AgentSettingsDialog({ open, onClose }: Props) {
   const [cronPrompt, setCronPrompt] = useState("");
   const [cronSchedule, setCronSchedule] = useState("0 9 * * *");
   const [removeCronCandidate, setRemoveCronCandidate] = useState<HermesCronJob | null>(null);
+  const [hubSkills, setHubSkills] = useState<HermesHubSkill[]>([]);
+  const [hubQuery, setHubQuery] = useState("");
+  const [hubOpen, setHubOpen] = useState(false);
+  const [hubLoading, setHubLoading] = useState(false);
+  const [hubExpanded, setHubExpanded] = useState<string | null>(null);
+  const [hubPreview, setHubPreview] = useState<Record<string, string>>({});
+  const [hubScan, setHubScan] = useState<Record<string, HermesHubScanResult>>({});
+  const [hubBusy, setHubBusy] = useState<string | null>(null);
+  const [cronRunsOpen, setCronRunsOpen] = useState<string | null>(null);
+  const [cronRuns, setCronRuns] = useState<Record<string, HermesCronRun[]>>({});
 
   const load = async () => {
     setLoading(true);
@@ -279,6 +300,121 @@ export function AgentSettingsDialog({ open, onClose }: Props) {
     }
   };
 
+  const toggleHubOpen = async () => {
+    const next = !hubOpen;
+    setHubOpen(next);
+    // featured 列表改为首次展开时才拉取，避免打开设置就多一次市场请求。
+    if (next && hubSkills.length === 0 && !hubQuery.trim()) {
+      setHubLoading(true);
+      try {
+        setHubSkills(await listHermesHubFeatured());
+      } catch (loadError) {
+        setError(failure(loadError));
+      } finally {
+        setHubLoading(false);
+      }
+    }
+  };
+
+  const searchHub = async () => {
+    setHubLoading(true);
+    setError(null);
+    try {
+      const query = hubQuery.trim();
+      setHubSkills(query ? await searchHermesSkillHub(query) : await listHermesHubFeatured());
+    } catch (searchError) {
+      setError(failure(searchError));
+    } finally {
+      setHubLoading(false);
+    }
+  };
+
+  const toggleHubPreview = async (skill: HermesHubSkill) => {
+    if (hubExpanded === skill.identifier) {
+      setHubExpanded(null);
+      return;
+    }
+    setHubExpanded(skill.identifier);
+    if (hubPreview[skill.identifier]) return;
+    try {
+      const preview = await previewHermesHubSkill(skill.identifier);
+      setHubPreview((current) => ({
+        ...current,
+        [skill.identifier]: (preview.skill_md ?? preview.description ?? "这个技能没有提供说明文档。").slice(0, 4000),
+      }));
+    } catch (previewError) {
+      setHubPreview((current) => ({ ...current, [skill.identifier]: `预览加载失败：${failure(previewError)}` }));
+    }
+  };
+
+  const runHubScan = async (skill: HermesHubSkill) => {
+    setHubExpanded(skill.identifier);
+    if (hubScan[skill.identifier]) return;
+    setHubBusy(skill.identifier);
+    setError(null);
+    try {
+      const result = await scanHermesHubSkill(skill.identifier);
+      setHubScan((current) => ({ ...current, [skill.identifier]: result }));
+    } catch (scanError) {
+      setError(failure(scanError));
+    } finally {
+      setHubBusy(null);
+    }
+  };
+
+  const installHubSkill = async (skill: HermesHubSkill) => {
+    setHubBusy(skill.identifier);
+    setError(null);
+    try {
+      const installed = await installHermesHubSkill(skill.identifier);
+      // 安装是子进程异步执行，轮询动作状态直到退出（最多 60 秒）。
+      const actionName = installed.name ?? skill.name;
+      const deadline = Date.now() + 60_000;
+      while (Date.now() < deadline) {
+        const status = await getHermesActionStatus(actionName).catch(() => null);
+        if (status && (status.exit_code !== null && status.exit_code !== undefined)) break;
+        if (status && /(?:done|finish|complete|exit|fail|error)/i.test(String(status.status ?? status.state ?? ""))) break;
+        if (status && status.running === false) break;
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+      }
+      await hermesGateway.request("skills.reload").catch(() => {});
+      setSkills(await listHermesSkills());
+      setHubSkills((current) => current.map((item) => item.identifier === skill.identifier ? { ...item, installed: true } : item));
+      setMessage(`技能「${skill.name}」已安装，默认保持停用，可在上方 Skills 列表启用。`);
+    } catch (installError) {
+      setError(failure(installError));
+    } finally {
+      setHubBusy(null);
+    }
+  };
+
+  const toggleCronRuns = async (job: HermesCronJob) => {
+    if (cronRunsOpen === job.id) {
+      setCronRunsOpen(null);
+      return;
+    }
+    setCronRunsOpen(job.id);
+    if (cronRuns[job.id]) return;
+    try {
+      const runs = await listHermesCronJobRuns(job.id);
+      setCronRuns((current) => ({ ...current, [job.id]: runs }));
+    } catch {
+      setCronRuns((current) => ({ ...current, [job.id]: [] }));
+    }
+  };
+
+  const openCronRun = async (run: HermesCronRun) => {
+    try {
+      await invoke("open_chat_window");
+      await emit("hermes-conversation-selected", {
+        conversationId: run.id,
+        isStreaming: run.is_active ?? false,
+      });
+    } catch (openError) {
+      setError(failure(openError));
+    }
+  };
+
   if (!open) return null;
   return (
     <div className="agent-settings-backdrop" role="presentation" onMouseDown={(event) => event.currentTarget === event.target && onClose()}>
@@ -307,6 +443,51 @@ export function AgentSettingsDialog({ open, onClose }: Props) {
             <div className="agent-skill-list">{skills.length === 0 ? <p>没有读取到可用 Skills。</p> : skills.map((skill) => <label key={skill.name} className="agent-skill-row"><input type="checkbox" checked={skill.enabled} disabled={saving} onChange={() => void changeSkill(skill)} /><span><strong>{skill.name}</strong><small>{skill.category || skill.provenance || "通用"}{skill.description ? ` · ${skill.description}` : ""}</small></span></label>)}</div>
           </section>
           <section className="agent-settings-section">
+            <div className="agent-settings-section__title"><Store size={16} /><div><h3>技能商店</h3><p>从 Hermes 技能市场发现新专长，安装后默认停用，可在上方 Skills 列表启用。</p></div><button type="button" className="agent-settings-refresh" onClick={() => void toggleHubOpen()} title={hubOpen ? "收起" : "展开"} aria-expanded={hubOpen}><ChevronDown size={14} className={hubOpen ? "agent-hub-caret agent-hub-caret--open" : "agent-hub-caret"} /></button></div>
+            {hubOpen && <>
+            <div className="agent-hub-toolbar">
+              <input value={hubQuery} onChange={(event) => setHubQuery(event.target.value)} placeholder="搜索技能，例如 weather、ppt、翻译…" onKeyDown={(event) => { if (event.key === "Enter") void searchHub(); }} />
+              <button type="button" disabled={hubLoading} onClick={() => void searchHub()}><Search size={14} />{hubLoading ? "搜索中…" : "搜索"}</button>
+            </div>
+            <div className="agent-mcp-list">
+              {hubSkills.length === 0 ? <p>{hubLoading ? "正在加载技能市场…" : "没有匹配的技能，换个关键词试试。"}</p> : hubSkills.map((skill) => {
+                const scan = hubScan[skill.identifier];
+                const policy = String(scan?.policy ?? "").toLowerCase();
+                const expanded = hubExpanded === skill.identifier;
+                return (
+                  <article key={skill.identifier} className="agent-mcp-row agent-hub-row">
+                    <div>
+                      <strong>{skill.name}</strong>
+                      <small>{[skill.source, skill.trust_level, ...(skill.tags ?? []).slice(0, 3)].filter(Boolean).join(" · ") || "社区技能"}</small>
+                      {skill.description && <small className="agent-hub-desc">{skill.description}</small>}
+                    </div>
+                    <div className="agent-hub-actions">
+                      {skill.installed
+                        ? <span className="agent-hub-badge agent-hub-badge--installed"><Check size={12} />已安装</span>
+                        : <button type="button" className="agent-cron-run" disabled={hubBusy !== null} onClick={() => void installHubSkill(skill)} title="安装" aria-label={`安装 ${skill.name}`}>{hubBusy === skill.identifier ? <RefreshCw size={13} /> : <Download size={13} />}</button>}
+                      <button type="button" className="agent-cron-run" disabled={hubBusy !== null} onClick={() => void runHubScan(skill)} title="安全扫描" aria-label={`安全扫描 ${skill.name}`}><ShieldCheck size={13} /></button>
+                      <button type="button" className="agent-cron-run" onClick={() => void toggleHubPreview(skill)} title="预览说明" aria-label={`预览 ${skill.name}`}><ChevronDown size={13} /></button>
+                    </div>
+                    {expanded && (
+                      <div className="agent-hub-detail">
+                        {scan && (
+                          <p className={`agent-hub-scan agent-hub-scan--${policy || "unknown"}`}>
+                            安全扫描：{scan.verdict ?? scan.policy ?? "未知"}{scan.policy_reason ? ` · ${scan.policy_reason}` : ""}{scan.severity_counts ? ` · 高危 ${scan.severity_counts.critical ?? 0}/${scan.severity_counts.high ?? 0}` : ""}
+                          </p>
+                        )}
+                        {scan?.findings && scan.findings.length > 0 && (
+                          <ul className="agent-hub-findings">{scan.findings.slice(0, 5).map((finding, index) => <li key={index}>[{finding.severity ?? "?"}] {finding.description ?? finding.category ?? "未知问题"}</li>)}</ul>
+                        )}
+                        <pre className="agent-hub-preview">{hubPreview[skill.identifier] ?? "正在加载说明…"}</pre>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+            </>}
+          </section>
+          <section className="agent-settings-section">
             <div className="agent-settings-section__title"><Server size={16} /><div><h3>MCP 服务</h3><p>为 Agent 添加本地或远程的外部工具。</p></div><button type="button" className="agent-settings-refresh" disabled={saving} onClick={() => void reloadMcp()} title="重新载入 MCP"><RefreshCw size={14} /></button></div>
             <div className="agent-mcp-list">{mcpServers.length === 0 ? <p>还没有 MCP 服务。添加后会在新对话中生效。</p> : mcpServers.map((server) => <article key={server.name} className="agent-mcp-row"><span className={server.enabled ? "agent-mcp-status" : "agent-mcp-status agent-mcp-status--off"} /><div><strong>{server.name}</strong><small>{server.transport === "http" ? server.url : [server.command, ...(server.args ?? [])].filter(Boolean).join(" ")}</small></div><label className="agent-switch" title={server.enabled ? "停用" : "启用"}><input type="checkbox" checked={server.enabled} disabled={saving} onChange={() => void toggleMcp(server)} /><span /></label><button type="button" className="agent-mcp-delete" disabled={saving} onClick={() => setRemoveCandidate(server.name)} aria-label={`删除 ${server.name}`}><Trash2 size={14} /></button></article>)}</div>
             <button type="button" className="agent-mcp-add" disabled={saving} onClick={() => setMcpEditorOpen((value) => !value)}><Plus size={15} />添加 MCP 服务<ChevronDown size={14} /></button>
@@ -314,7 +495,32 @@ export function AgentSettingsDialog({ open, onClose }: Props) {
           </section>
           <section className="agent-settings-section">
             <div className="agent-settings-section__title"><Clock3 size={16} /><div><h3>定时任务</h3><p>按设定时间让 Agent 主动执行任务，结果投递到本机。</p></div><button type="button" className="agent-settings-refresh" disabled={saving} onClick={() => void reloadCron()} title="刷新定时任务"><RefreshCw size={14} /></button></div>
-            <div className="agent-cron-list">{cronJobs.length === 0 ? <p>还没有定时任务。</p> : cronJobs.map((job) => <article key={job.id} className="agent-cron-row"><span className={cronPaused(job) ? "agent-mcp-status agent-mcp-status--off" : "agent-mcp-status"} /><div><strong>{job.name || job.prompt || "未命名任务"}</strong><small>{cronScheduleDisplay(job)}{job.next_run_at || job.next_run ? ` · 下次 ${job.next_run_at || job.next_run}` : ""}</small></div><button type="button" className="agent-cron-run" disabled={saving} onClick={() => void triggerCron(job)} title="立即执行" aria-label={`立即执行 ${job.name || job.id}`}><Play size={13} /></button><button type="button" className="agent-cron-run" disabled={saving} onClick={() => void toggleCron(job)} title={cronPaused(job) ? "恢复" : "暂停"} aria-label={`${cronPaused(job) ? "恢复" : "暂停"} ${job.name || job.id}`}>{cronPaused(job) ? <Play size={13} /> : <Pause size={13} />}</button><button type="button" className="agent-mcp-delete" disabled={saving} onClick={() => setRemoveCronCandidate(job)} aria-label={`删除 ${job.name || job.id}`}><Trash2 size={14} /></button></article>)}</div>
+            <div className="agent-cron-list">{cronJobs.length === 0 ? <p>还没有定时任务。</p> : cronJobs.map((job) => (
+              <div key={job.id} className="agent-cron-item">
+                <article className="agent-cron-row">
+                  <span className={cronPaused(job) ? "agent-mcp-status agent-mcp-status--off" : "agent-mcp-status"} />
+                  <div>
+                    <strong>{job.name || job.prompt || "未命名任务"}</strong>
+                    <small>{cronScheduleDisplay(job)}{job.next_run_at || job.next_run ? ` · 下次 ${job.next_run_at || job.next_run}` : ""}</small>
+                    {job.last_status && <small className={/(?:error|failed|failure)/i.test(job.last_status) ? "agent-cron-last agent-cron-last--error" : "agent-cron-last"}>上次 {job.last_status}{job.last_error ? `：${job.last_error.slice(0, 40)}` : ""}</small>}
+                  </div>
+                  <button type="button" className="agent-cron-run" disabled={saving} onClick={() => void triggerCron(job)} title="立即执行" aria-label={`立即执行 ${job.name || job.id}`}><Play size={13} /></button>
+                  <button type="button" className="agent-cron-run" disabled={saving} onClick={() => void toggleCron(job)} title={cronPaused(job) ? "恢复" : "暂停"} aria-label={`${cronPaused(job) ? "恢复" : "暂停"} ${job.name || job.id}`}>{cronPaused(job) ? <Play size={13} /> : <Pause size={13} />}</button>
+                  <button type="button" className="agent-cron-run" onClick={() => void toggleCronRuns(job)} title="运行记录" aria-label={`查看 ${job.name || job.id} 的运行记录`}><History size={13} /></button>
+                  <button type="button" className="agent-mcp-delete" disabled={saving} onClick={() => setRemoveCronCandidate(job)} aria-label={`删除 ${job.name || job.id}`}><Trash2 size={14} /></button>
+                </article>
+                {cronRunsOpen === job.id && (
+                  <div className="agent-cron-runs">
+                    {(cronRuns[job.id] ?? []).length === 0 ? <p>还没有运行记录。</p> : (cronRuns[job.id] ?? []).map((run) => (
+                      <button key={run.id} type="button" className="agent-cron-run-row" onClick={() => void openCronRun(run)} title="在聊天窗口中查看这次执行">
+                        <span>{run.started_at ? new Date(run.started_at * 1000).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : run.id}</span>
+                        <small>{run.is_active ? "执行中" : run.ended_at ? "已结束" : "已中断"}</small>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}</div>
             <button type="button" className="agent-mcp-add" disabled={saving} onClick={() => setCronEditorOpen((value) => !value)}><Plus size={15} />新建定时任务<ChevronDown size={14} /></button>
             {cronEditorOpen && <div className="agent-mcp-editor"><input value={cronName} onChange={(event) => setCronName(event.target.value)} placeholder="任务名称（可选），例如 每日待办" /><textarea value={cronPrompt} onChange={(event) => setCronPrompt(event.target.value)} placeholder="到时间后让阿洛娜做什么？" rows={3} /><input value={cronSchedule} onChange={(event) => setCronSchedule(event.target.value)} placeholder="例如 0 9 * * *" /><p className="agent-cron-hint">支持 <code>every 30m</code>、五字段 Cron <code>0 9 * * *</code>，或一次性时间 <code>2026-08-01T09:00</code>。</p><button type="button" className="agent-mcp-save" disabled={saving} onClick={() => void addCron()}>创建任务</button></div>}
           </section>
