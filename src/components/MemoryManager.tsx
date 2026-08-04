@@ -122,6 +122,7 @@ const [dialogError, setDialogError] = useState<string | null>(null);
     };
   }, [loadMemories, nativeRuntime]);
 
+
   const filteredMemories = useMemo(() => {
     const normalizedQuery = query.trim().toLocaleLowerCase("zh-CN");
     if (!normalizedQuery) return memories;

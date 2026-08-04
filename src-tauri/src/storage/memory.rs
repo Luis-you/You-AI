@@ -587,6 +587,13 @@ impl Storage {
                     params![memory_id],
                 )
                 .map_err(|error| format!("无法清除记忆候选审计：{error}"))?;
+            // 召回事件也引用 memory_items（RESTRICT），漏清会导致被召回过的记忆无法彻底删除。
+            transaction
+                .execute(
+                    "DELETE FROM memory_recall_events WHERE memory_id = ?1",
+                    params![memory_id],
+                )
+                .map_err(|error| format!("无法清除记忆召回记录：{error}"))?;
             deleted_search_index_count += transaction
                 .execute(
                     "DELETE FROM memory_fts WHERE memory_id = ?1",
