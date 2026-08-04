@@ -4,7 +4,7 @@ mod migrations;
 mod provider_calls;
 mod relationship;
 
-pub(crate) use provider_calls::{NewProviderCall, ProviderCallCompletion};
+pub(crate) use provider_calls::{NewProviderCall, ProviderCallCompletion, UsageStatsView};
 
 use rusqlite::Connection;
 use std::{
@@ -275,6 +275,102 @@ mod tests {
         assert_eq!(saved.completion_tokens, Some(8));
         assert_eq!(saved.attempt_count, 2);
         assert!(saved.failure_category.is_none());
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_stats_aggregate_metadata_without_content() {
+        let dir = temp_data_dir("usage-stats");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+
+        let empty = storage.usage_stats().expect("empty usage stats");
+        assert_eq!(empty.total_calls, 0);
+        assert!(empty.by_capability.is_empty());
+        assert!(empty.by_day.is_empty());
+
+        let begin = |capability: &str, model: &str| {
+            storage
+                .begin_provider_call(NewProviderCall {
+                    provider: "openai_compatible",
+                    capability,
+                    model,
+                })
+                .expect("begin provider call")
+        };
+        let finish = |id: String, status: &str, latency: i64, category: Option<&str>| {
+            storage
+                .finish_provider_call(
+                    &id,
+                    ProviderCallCompletion {
+                        status,
+                        latency_ms: latency,
+                        prompt_tokens: Some(100),
+                        completion_tokens: Some(50),
+                        attempt_count: 1,
+                        http_status: Some(200),
+                        failure_category: category,
+                    },
+                )
+                .expect("finish provider call")
+        };
+
+        finish(
+            begin("chat.stream", "deepseek-v4-flash"),
+            "completed",
+            1200,
+            None,
+        );
+        finish(
+            begin("chat.stream", "deepseek-v4-flash"),
+            "failed",
+            900,
+            Some("rate_limited"),
+        );
+        finish(
+            begin("vision.single_frame", "vision-model"),
+            "cancelled",
+            400,
+            None,
+        );
+        // 未收尾的 started 记录不参与统计，避免崩溃残留污染计数。
+        begin("tts.synthesize", "tts-model");
+
+        let stats = storage.usage_stats().expect("usage stats");
+        assert_eq!(stats.total_calls, 3);
+        assert_eq!(stats.completed_calls, 1);
+        assert_eq!(stats.failed_calls, 1);
+        assert_eq!(stats.cancelled_calls, 1);
+        assert_eq!(stats.prompt_tokens, 300);
+        assert_eq!(stats.completion_tokens, 150);
+        assert_eq!(stats.avg_latency_ms, Some(1200.0));
+
+        let chat = stats
+            .by_capability
+            .iter()
+            .find(|row| row.name == "chat.stream")
+            .expect("chat capability row");
+        assert_eq!(chat.calls, 2);
+        assert_eq!(chat.failed_calls, 1);
+        assert_eq!(chat.prompt_tokens, 200);
+
+        let flash = stats
+            .by_model
+            .iter()
+            .find(|row| row.name == "deepseek-v4-flash")
+            .expect("model row");
+        assert_eq!(flash.calls, 2);
+
+        let limited = stats
+            .failure_categories
+            .iter()
+            .find(|row| row.category == "rate_limited")
+            .expect("failure category row");
+        assert_eq!(limited.calls, 1);
+
+        assert_eq!(stats.by_day.len(), 1);
+        assert_eq!(stats.by_day[0].calls, 3);
 
         drop(storage);
         let _ = fs::remove_dir_all(&dir);

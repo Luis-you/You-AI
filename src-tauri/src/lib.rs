@@ -1,4 +1,5 @@
 pub mod embeddings;
+mod cron_delivery;
 mod emotion;
 mod emotion_appraisal;
 mod hermes_runtime;
@@ -60,7 +61,7 @@ const ASSIST_PROVIDER_MAX_CALLS_PER_HOUR: usize = 10;
 const ASSIST_FINGERPRINT_CHANGE_THRESHOLD: u32 = 8;
 const INSIGHT_JUDGE_MAX_TOKENS: u32 = 256;
 
-fn unix_time_ms() -> u64 {
+pub(crate) fn unix_time_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -871,6 +872,13 @@ fn list_memories(
     state: State<'_, StorageState>,
 ) -> Result<Vec<storage::memory::MemoryRecord>, String> {
     memory_storage(&state)?.list_active_memories(200)
+}
+
+#[tauri::command]
+fn get_usage_stats(
+    state: State<'_, StorageState>,
+) -> Result<storage::UsageStatsView, String> {
+    memory_storage(&state)?.usage_stats()
 }
 
 #[tauri::command]
@@ -2779,6 +2787,7 @@ pub fn run() {
         .manage(TtsSynthesisState::default())
         .manage(local_tts_runtime::LocalTtsRuntime::default())
         .manage(local_model::LocalModelState::default())
+        .manage(cron_delivery::CronDeliveryState::default())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::POSITION | StateFlags::SIZE)
@@ -2823,12 +2832,15 @@ pub fn run() {
                 let _ = local_tts_runtime.ensure_started(&audio.local_tts_url);
             }
             spawn_assist_scheduler(app.handle().clone());
+            cron_delivery::spawn_cron_delivery(app.handle().clone());
             hermes_runtime::HermesRuntime::start_background(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_emotion_presentation,
             list_memories,
+            get_usage_stats,
+            cron_delivery::forget_cron_delivery,
             get_relationship_state,
             reset_relationship_state,
             correct_memory,

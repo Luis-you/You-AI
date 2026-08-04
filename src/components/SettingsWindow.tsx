@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   BookOpen,
+  BarChart3,
   Bell,
   BrainCircuit,
   Database,
@@ -23,6 +24,7 @@ import {
   listAudioInputDevices,
 } from "../audio/audioSettings";
 import { MemoryManager } from "./MemoryManager";
+import { UsageStatsPanel } from "./UsageStatsPanel";
 import {
   CustomInstructionsCard,
   ModelRoutingManager,
@@ -36,7 +38,7 @@ import {
   type PerceptionSettings,
 } from "../perception/perceptionSettings";
 
-type SettingsPage = "home" | "models" | "agent" | "interaction" | "perception" | "voice" | "memory" | "privacy";
+type SettingsPage = "home" | "models" | "agent" | "interaction" | "perception" | "voice" | "memory" | "usage" | "privacy";
 
 type RelationshipSource = "initial" | "warmth" | "embarrassment" | "delight" | "concern" | "frustration";
 
@@ -133,6 +135,7 @@ const navigation = [
   { id: "perception", label: "屏幕感知", icon: Eye },
   { id: "voice", label: "声音", icon: Volume2 },
   { id: "memory", label: "长期记忆", icon: Database },
+  { id: "usage", label: "用量统计", icon: BarChart3 },
   { id: "privacy", label: "隐私与数据", icon: ShieldCheck },
 ] as const;
 
@@ -986,6 +989,7 @@ export function SettingsWindow() {
           </>
         )}
         {page === "memory" && <MemoryManager />}
+        {page === "usage" && <UsageStatsPanel />}
         {page === "privacy" && <ComingSoon icon={<ShieldCheck size={22} />} title="数据由你掌控" detail="API Key 使用 Windows 凭据管理器，会话和长期记忆使用 SQLCipher 加密；截图、音频和完整数据导出仍待后续接入。" />}
       </section>
     </main>

@@ -3826,3 +3826,78 @@ h1 {
 .agent-cron-run-row:hover { border-color: var(--room-blue, #5b84c7); }
 .agent-hub-caret { transition: transform .15s ease; }
 .agent-hub-caret--open { transform: rotate(180deg); }
+
+/* 用量统计 */
+.usage-toolbar { display: flex; align-items: center; gap: 12px; max-width: 860px; }
+.usage-status { display: flex; align-items: center; gap: 6px; margin: 0; color: #61788a; font-size: 11px; line-height: 1.7; }
+.usage-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; max-width: 860px; margin-top: 16px; }
+.usage-summary__card { display: grid; gap: 4px; padding: 14px 16px; border: 1px solid #b9d2df; border-radius: 0; background: #fff; box-shadow: 6px 6px 0 #dceff8; }
+.usage-summary__card span { color: #6c8494; font-size: 10px; letter-spacing: .04em; }
+.usage-summary__card strong { color: #17364f; font-size: 21px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.usage-summary__card em { color: #718896; font-size: 10px; font-style: normal; font-variant-numeric: tabular-nums; }
+.usage-card { max-width: 860px; margin-top: 16px; padding: 16px 18px; border: 1px solid #b9d2df; border-radius: 0; background: #fff; box-shadow: 6px 6px 0 #dceff8; }
+.usage-card__heading { display: flex; align-items: center; gap: 10px; padding-bottom: 11px; border-bottom: 1px solid #d7e4eb; }
+.usage-card__heading > span { display: grid; place-items: center; width: 30px; height: 30px; background: #dceff8; color: #1676bf; }
+.usage-card__heading strong { display: block; color: #17364f; font-size: 13px; }
+.usage-card__heading p { margin: 2px 0 0; color: #6c8494; font-size: 10px; line-height: 1.6; }
+.usage-table { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 11px; }
+.usage-table th { padding: 6px 8px; border-bottom: 1px solid #d7e4eb; color: #6c8494; font-weight: 700; text-align: left; }
+.usage-table th:not(:first-child), .usage-table td:not(:first-child) { text-align: right; }
+.usage-table td { padding: 6px 8px; border-bottom: 1px solid #eef4f7; color: #17364f; font-variant-numeric: tabular-nums; }
+.usage-table tr:last-child td { border-bottom: 0; }
+.usage-table td:first-child { color: #315d9c; font-weight: 700; }
+.usage-bars { display: flex; align-items: flex-end; gap: 6px; min-height: 148px; margin-top: 14px; padding-top: 6px; }
+.usage-bar { display: grid; flex: 1 1 0; min-width: 0; gap: 3px; text-align: center; }
+.usage-bar__track { display: flex; align-items: flex-end; height: 100px; border-bottom: 1px solid #c9dce6; background: #f6fafc; }
+.usage-bar__fill { width: 100%; min-height: 2px; background: #7fb7d9; transition: height 220ms ease; }
+.usage-bar__fill--failed { background: #d99a93; }
+.usage-bar span { color: #718896; font-size: 9px; white-space: nowrap; }
+.usage-bar em { color: #17364f; font-size: 9px; font-style: normal; font-variant-numeric: tabular-nums; }
+.usage-failures { display: grid; gap: 4px; margin: 12px 0 0; padding: 0; list-style: none; }
+.usage-failures li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid rgb(36 36 34 / 8%); background: #fbfbf9; font-size: 11px; }
+.usage-failures span { color: #17364f; }
+.usage-failures em { color: #718896; font-size: 10px; font-style: normal; font-variant-numeric: tabular-nums; }
+.usage-empty-note { margin: 12px 0 0; color: #718896; font-size: 11px; }
+
+/* 定时提醒（桌面端自投递） */
+.cron-reminder {
+  position: absolute;
+  right: 8px;
+  bottom: 80px;
+  z-index: 6;
+  width: min(252px, calc(100% - 18px));
+  padding: 11px 12px;
+  border: 1px solid rgb(22 118 191 / 30%);
+  border-radius: 12px;
+  background: rgb(248 252 255 / 95%);
+  box-shadow: 0 10px 25px rgb(22 51 77 / 18%);
+  color: #26475e;
+}
+.cron-reminder > span { color: #1676bf; font-size: 10px; font-weight: 800; letter-spacing: .06em; }
+.cron-reminder p { margin: 4px 0 9px; font-size: 12px; line-height: 1.55; }
+.cron-reminder footer { display: flex; justify-content: flex-end; }
+.cron-reminder button {
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid #1676bf;
+  border-radius: 7px;
+  background: #1676bf;
+  color: #fff;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cron-reminder button:hover, .cron-reminder button:focus-visible { background: #125d98; outline: 2px solid rgb(22 118 191 / 22%); outline-offset: 1px; }
+.chat-bubble--cron { border: 1px solid #b9d2df; background: #f2f8fb; color: #26475e; box-shadow: 3px 3px 0 #e0f1f7; }
+.chat-bubble__cron-tag {
+  display: inline-block;
+  margin-bottom: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #dceff8;
+  color: #1676bf;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .05em;
+}

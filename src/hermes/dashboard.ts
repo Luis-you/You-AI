@@ -151,7 +151,13 @@ export async function triggerHermesCronJob(id: string) {
 }
 
 export async function removeHermesCronJob(id: string) {
-  return dashboardRequest(`/api/cron/jobs/${encodeURIComponent(id)}?profile=default`, { method: "DELETE" });
+  const result = await dashboardRequest(
+    `/api/cron/jobs/${encodeURIComponent(id)}?profile=default`,
+    { method: "DELETE" },
+  );
+  // 同步丢弃桌面端投递缓存，避免「删了还提醒」。
+  await invoke("forget_cron_delivery", { jobId: id }).catch(() => undefined);
+  return result;
 }
 
 export async function listHermesCronJobRuns(id: string, limit = 10) {
@@ -163,7 +169,9 @@ export async function listHermesCronJobRuns(id: string, limit = 10) {
 
 export async function listHermesSessionRows(limit = 50) {
   const result = await dashboardRequest<HermesSessionRow[] | { sessions?: HermesSessionRow[] }>(
-    `/api/sessions?limit=${limit}&offset=0&order=desc`,
+    // 运行时 0.19.0 的 /api/sessions 只接受列名作 order（desc/asc 会 400），
+    // 用 created 保证 TaskStatusPanel「进行中」分组与 isStreaming 恢复探测可用。
+    `/api/sessions?limit=${limit}&offset=0&order=created`,
   );
   if (Array.isArray(result)) return result;
   return Array.isArray(result.sessions) ? result.sessions : [];

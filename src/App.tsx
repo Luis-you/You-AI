@@ -11,7 +11,7 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { type MouseEvent, useCallback, useEffect, useState } from "react";
+import { type MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ChatPanel } from "./components/ChatPanel";
 import {
   Live2DCanvas,
@@ -39,6 +39,13 @@ type ProactivePrompt = {
   message: string;
   /** P8-002 预留：点「去聊天」时随轮次注入的观察摘要（不可信数据）。 */
   contextSummary?: string | null;
+};
+
+type CronReminder = {
+  jobId: string;
+  jobName: string;
+  prompt: string;
+  scheduledAtMs: number;
 };
 
 function describeSnapshot(runtime: PerceptionRuntime): string {
@@ -128,6 +135,8 @@ function PetWindow() {
   });
   const [isChangingPerception, setIsChangingPerception] = useState(false);
   const [proactivePrompt, setProactivePrompt] = useState<ProactivePrompt | null>(null);
+  const [cronReminder, setCronReminder] = useState<CronReminder | null>(null);
+  const cronReminderTimerRef = useRef<number | null>(null);
   const nativeRuntime = isTauri();
   const live2dStatusLabel =
     live2dStatus === "ready"
@@ -279,6 +288,29 @@ function PetWindow() {
     };
   }, [nativeRuntime]);
 
+  useEffect(() => {
+    if (!nativeRuntime) {
+      return;
+    }
+
+    let disposed = false;
+    void listen<CronReminder>("cron-reminder", ({ payload }) => {
+      if (disposed) return;
+      setCronReminder(payload);
+      if (cronReminderTimerRef.current) window.clearTimeout(cronReminderTimerRef.current);
+      cronReminderTimerRef.current = window.setTimeout(() => {
+        if (!disposed) setCronReminder(null);
+      }, 30_000);
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+    });
+
+    return () => {
+      disposed = true;
+      if (cronReminderTimerRef.current) window.clearTimeout(cronReminderTimerRef.current);
+    };
+  }, [nativeRuntime]);
+
   const minimizeWindow = async () => {
     try {
       await getCurrentWindow().minimize();
@@ -351,6 +383,14 @@ function PetWindow() {
     } catch {
       setProactivePrompt(null);
       setWindowError("无法处理主动提醒，已保持安静。");
+    }
+  };
+
+  const dismissCronReminder = () => {
+    setCronReminder(null);
+    if (cronReminderTimerRef.current) {
+      window.clearTimeout(cronReminderTimerRef.current);
+      cronReminderTimerRef.current = null;
     }
   };
 
@@ -494,6 +534,16 @@ function PetWindow() {
             <footer>
               <button type="button" onClick={() => void respondToProactivePrompt("dismiss")}>稍后</button>
               <button type="button" onClick={() => void respondToProactivePrompt("open_chat")}>去聊天</button>
+            </footer>
+          </section>
+        )}
+
+        {cronReminder && (
+          <section className="cron-reminder" role="status" aria-live="polite">
+            <span>定时提醒</span>
+            <p>{cronReminder.prompt}</p>
+            <footer>
+              <button type="button" onClick={dismissCronReminder}>知道了</button>
             </footer>
           </section>
         )}

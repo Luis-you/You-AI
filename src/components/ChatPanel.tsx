@@ -64,7 +64,7 @@ type ChatDiff = {
 };
 type ChatMessage = {
   id: string;
-  role: "user" | "assistant" | "agent" | "approval" | "error";
+  role: "user" | "assistant" | "agent" | "approval" | "error" | "cron";
   content: string;
   approval?: AssistantToolApproval;
   activity?: ToolActivity;
@@ -93,6 +93,13 @@ type ChatSnapshot = {
   conversationId: string;
   messages: ChatMessage[];
   isStreaming: boolean;
+};
+
+type CronReminder = {
+  jobId: string;
+  jobName: string;
+  prompt: string;
+  scheduledAtMs: number;
 };
 type ChatPanelProps = {
   variant?: "quick" | "detail";
@@ -213,12 +220,37 @@ function splitSpeechMarker(text: string): { speech: string | null; body: string 
   if (SPEECH_MARKER_OPEN.startsWith(trimmed)) return { speech: null, body: "" };
   if (!trimmed.startsWith(SPEECH_MARKER_OPEN)) return { speech: null, body: text };
   const closeIndex = trimmed.indexOf(SPEECH_MARKER_CLOSE);
-  // 未闭合标记是模型格式错误（某些 Provider 只写开头标签）：剥掉开头标记把剩余内容当正文，
-  // 绝不能返回空 body 让整条回复不可见。流式期间这也只是暂时把语音文案显示为正文，闭合后自动归位。
-  if (closeIndex === -1) return { speech: null, body: trimmed.slice(SPEECH_MARKER_OPEN.length).replace(/^\s+/, "") };
+  if (closeIndex === -1) {
+    // 未闭合标记是模型格式错误，两种变体：
+    // ① 把闭合标签写成开头标签（[YOU_AI_SPEECH]…[YOU_AI_SPEECH]）：开头标记后
+    //    120 字内再次出现 [YOU_AI_SPEECH] 时，把它当作实际的闭合位置，
+    //    避免语音文案里带上 [YOU_AI_SPEECH] 字面量被 TTS 念成字母；
+    // ② 完全没写闭合：首段很短且后面有空行时按「漏写闭合」处理（第一段当语音文案）；
+    //    否则把剩余内容当正文显示，绝不能返回空 body 让整条回复不可见。
+    const secondOpen = trimmed.indexOf(SPEECH_MARKER_OPEN, SPEECH_MARKER_OPEN.length);
+    if (secondOpen !== -1 && secondOpen <= SPEECH_DIRECT_LIMIT) {
+      const speech = trimmed.slice(SPEECH_MARKER_OPEN.length, secondOpen).trim();
+      const body = trimmed.slice(secondOpen + SPEECH_MARKER_OPEN.length).replace(/^\s+/, "");
+      return { speech: stripMarkerTokens(speech), body };
+    }
+    const rest = trimmed.slice(SPEECH_MARKER_OPEN.length).replace(/^\s+/, "");
+    const paragraphBreak = rest.search(/\n\s*\n/);
+    if (paragraphBreak > 0 && paragraphBreak <= SPEECH_DIRECT_LIMIT) {
+      const speech = rest.slice(0, paragraphBreak).trim();
+      const body = rest.slice(paragraphBreak).replace(/^\s+/, "");
+      return { speech: stripMarkerTokens(speech), body };
+    }
+    return { speech: null, body: rest };
+  }
   const speech = trimmed.slice(SPEECH_MARKER_OPEN.length, closeIndex).trim();
   const body = trimmed.slice(closeIndex + SPEECH_MARKER_CLOSE.length).replace(/^\s+/, "");
-  return { speech: speech || null, body };
+  return { speech: stripMarkerTokens(speech), body };
+}
+
+// 防御性清理：语音文案尾部残留的标记字面量（[YOU_AI_SPEECH] / [/YOU_AI_SPEECH]）
+// 会被 TTS 念成字母，一律剥掉。
+function stripMarkerTokens(speech: string): string {
+  return speech.replace(/\[\/?YOU_AI_SPEECH\]\s*$/g, "").trim();
 }
 
 function cleanReplyForSpeech(text: string): string {
@@ -253,6 +285,9 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // 桌面端自行投递的定时提醒气泡：纯 UI 呈现，不写 Hermes 历史，
+  // 历史刷新/会话切换后仍保留在本窗口。
+  const [cronBubbles, setCronBubbles] = useState<ChatMessage[]>([]);
   const [conversations, setConversations] = useState<ConversationRecord[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
@@ -512,6 +547,29 @@ export function ChatPanel({
             message.id === "assistant-" + requestId ? { ...message, content: body } : message,
           ));
         }
+        // 兜底播报：流式期间 speech 为 null 的两种情况——① 短回复由 Hermes 在 complete
+        // 事件整包下发（无 delta 流，标记从未被流式解析到）；② 模型漏写闭合标签
+        // （回复以 [YOU_AI_SPEECH] 开头但从未闭合）。complete 时文本已完整：
+        // 有闭合标签播标记内文案；未闭合且剩余内容是一句 ≤120 字短句则整句视为语音文案。
+        if (speechMarkerHandledRef.current !== requestId && !failed) {
+          const raw = activeReplyTextRef.current.trimStart();
+          if (raw.startsWith(SPEECH_MARKER_OPEN)) {
+            const closeIndex = raw.indexOf(SPEECH_MARKER_CLOSE);
+            if (closeIndex !== -1) {
+              const speech = raw.slice(SPEECH_MARKER_OPEN.length, closeIndex).trim();
+              if (speech) {
+                speechMarkerHandledRef.current = requestId;
+                void speakReply(speech);
+              }
+            } else {
+              const rest = raw.slice(SPEECH_MARKER_OPEN.length).trim();
+              if (rest.length > 0 && rest.length <= SPEECH_DIRECT_LIMIT && !/\n\s*\n/.test(rest)) {
+                speechMarkerHandledRef.current = requestId;
+                void speakReply(rest);
+              }
+            }
+          }
+        }
         const reply = activeReplyTextRef.current.trim();
         if (reply) {
           void invoke("appraise_agent_reply", { assistantReply: reply });
@@ -662,6 +720,33 @@ export function ChatPanel({
     };
   }, [nativeRuntime, variant]);
 
+  // 定时提醒投递：详细窗口插入「定时提醒」气泡；桌宠窗口（quick）负责语音播报。
+  useEffect(() => {
+    if (!nativeRuntime) return;
+    let disposed = false;
+    void listen<CronReminder>("cron-reminder", ({ payload }) => {
+      if (disposed) return;
+      const text = payload.prompt.trim();
+      if (!text) return;
+      if (variant === "detail") {
+        const id = `cron-${payload.jobId}-${payload.scheduledAtMs}`;
+        setCronBubbles((current) =>
+          current.some((message) => message.id === id)
+            ? current
+            : [...current, { id, role: "cron", content: text }],
+        );
+        stickToBottomRef.current = true;
+      } else {
+        void speakReply(text);
+      }
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [nativeRuntime, variant]);
+
   // WebView 崩溃/整页重载会中断 submit 的 finally，把 Rust 侧的 isStreaming 永久卡在 true，
   // 进而挡住下方历史轮询（sharedConversationStreaming 条件），回复就再也刷不出来。
   // 本地空闲时定期用 REST 查服务端会话真实状态：不活跃即判定标记过期并清除。
@@ -752,7 +837,7 @@ export function ChatPanel({
   useLayoutEffect(() => {
     const feed = feedRef.current;
     if (feed && stickToBottomRef.current) feed.scrollTop = feed.scrollHeight;
-  }, [messages]);
+  }, [messages, cronBubbles]);
 
   const stopSpeech = () => {
     speechGenerationRef.current += 1;
@@ -1017,7 +1102,10 @@ export function ChatPanel({
             speechMarkerHandledRef.current = requestId;
             void speakReply(marker.speech);
           }
-        } else if (marker.body) {
+        } else if (marker.body && speechMarkerHandledRef.current !== requestId) {
+          // 与 complete 事件兜底播报共享同一守卫：未闭合标记短句场景下
+          // complete 兜底已播过，这里再播会白做一次 TTS 合成。
+          speechMarkerHandledRef.current = requestId;
           void speakReply(marker.body);
         }
       }
@@ -1193,10 +1281,10 @@ export function ChatPanel({
     if (historyError) {
       return <p className="chat-empty">聊天记录暂时不可用：{historyError}</p>;
     }
-    if (messages.length === 0) {
+    if (messages.length === 0 && cronBubbles.length === 0) {
       return <p className="chat-empty">开始新的对话。</p>;
     }
-    return messages.map((message) => {
+    return [...messages, ...cronBubbles].map((message) => {
       if (message.role === "approval" && message.approval) {
         return renderApprovalCard(message.approval, message.id);
       }
@@ -1240,6 +1328,14 @@ export function ChatPanel({
           <article key={message.id} className="chat-agent-message" aria-label="Agent 活动">
             <header><Sparkles size={14} aria-hidden="true" /><strong>{heading}</strong></header>
             {lines.length > 0 ? <ul>{lines.map((line, index) => <li key={`${message.id}-${index}`}>{line.replace(/^-\s*/, "")}</li>)}</ul> : <p>{message.content}</p>}
+          </article>
+        );
+      }
+      if (message.role === "cron") {
+        return (
+          <article key={message.id} className="chat-bubble chat-bubble--cron">
+            <span className="chat-bubble__cron-tag">定时提醒</span>
+            <MemoizedChatMarkdown content={message.content} />
           </article>
         );
       }

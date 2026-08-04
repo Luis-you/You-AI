@@ -182,7 +182,7 @@ const [dialogError, setDialogError] = useState<string | null>(null);
       setDialogError(errorMessage(error));
       if (isTauri()) {
         void invoke("diag_frontend_log", {
-          input: { message: `hard_delete_memory failed: ${errorMessage(error)}` },
+          message: `hard_delete_memory failed: ${errorMessage(error)}`,
         }).catch(() => undefined);
       }
     } finally {
