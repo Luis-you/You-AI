@@ -2496,6 +2496,7 @@ h1 {
 
 .memory-dialog--danger .memory-dialog__icon { background: #f8e5e2; color: #b75f59; }
 .memory-dialog--danger .memory-dialog__note { margin-top: -9px; color: #9b5a55; font-weight: 700; }
+.memory-dialog__error { margin: 8px 0 0; padding: 8px 10px; border: 1px solid #ecc7c4; border-radius: 8px; background: #fdf1f0; color: #a44540; font-size: 12px; line-height: 1.6; word-break: break-all; }
 
 .memory-danger-button {
   display: inline-flex;

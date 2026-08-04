@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const BGE_M3_MODEL_ID: &str = "bge-m3-int8-onnx-cpu-v1";
+pub const BGE_M3_MODEL_ID: &str = "bge-m3-int8-onnx-cpu-v1";
 pub(crate) const EMBEDDING_DIMENSION: usize = 1_024;
 
 const MODEL_ROOT_ENV: &str = "YOU_AI_LOCAL_MODEL_ROOT";
@@ -29,7 +29,7 @@ struct WorkerResponse {
     error: Option<String>,
 }
 
-pub(crate) fn embed_texts(texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+pub fn embed_texts(texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
     validate_texts(texts)?;
     let model_root = resolve_model_root()?;
     let script_path = ensure_worker_script()?;
@@ -115,7 +115,7 @@ pub(crate) fn embed_texts(texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
     Ok(embeddings)
 }
 
-pub(crate) fn memory_embedding_text(subject: &str, content: &str) -> String {
+pub fn memory_embedding_text(subject: &str, content: &str) -> String {
     format!("{subject}\n{content}")
 }
 

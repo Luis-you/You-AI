@@ -1,4 +1,4 @@
-mod embeddings;
+pub mod embeddings;
 mod emotion;
 mod emotion_appraisal;
 mod hermes_runtime;
@@ -11,7 +11,7 @@ mod proactive;
 mod provider;
 mod relationship;
 mod settings;
-mod storage;
+pub mod storage;
 
 use provider::chat::{
     CallRecorder, ChatRequest, ChatStreamEvent, OpenAiChatAdapter, StreamCancellation,
@@ -58,6 +58,7 @@ const ASSIST_PROVIDER_MIN_INTERVAL_MS: u64 = 60_000;
 const ASSIST_PROVIDER_WINDOW_MS: u64 = 60 * 60 * 1_000;
 const ASSIST_PROVIDER_MAX_CALLS_PER_HOUR: usize = 10;
 const ASSIST_FINGERPRINT_CHANGE_THRESHOLD: u32 = 8;
+const INSIGHT_JUDGE_MAX_TOKENS: u32 = 256;
 
 fn unix_time_ms() -> u64 {
     SystemTime::now()
@@ -108,6 +109,9 @@ struct PerceptionAssistState(Mutex<PerceptionAssistData>);
 
 #[derive(Default)]
 struct ProactiveRuntimeState(Mutex<proactive::ProactiveRuntime>);
+
+#[derive(Default)]
+struct ObservationInsightGateState(Mutex<proactive::ObservationInsightGate>);
 
 #[derive(Default)]
 struct PerceptionAssistData {
@@ -912,10 +916,21 @@ async fn hard_delete_memory(
     state: State<'_, StorageState>,
     input: HardDeleteMemoryInput,
 ) -> Result<storage::memory::MemoryDeletionReceipt, String> {
+    memory_bridge::diag_log(&format!(
+        "hard_delete_memory invoked: id={}",
+        input.memory_id
+    ));
     let storage = memory_storage(&state)?;
-    tauri::async_runtime::spawn_blocking(move || storage.hard_delete_memory_chain(&input.memory_id))
-        .await
-        .map_err(|error| format!("记忆删除任务异常退出：{error}"))?
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        storage.hard_delete_memory_chain(&input.memory_id)
+    })
+    .await
+    .map_err(|error| format!("记忆删除任务异常退出：{error}"))?;
+    memory_bridge::diag_log(&format!(
+        "hard_delete_memory result: {}",
+        result.as_ref().map(|_| "ok").unwrap_or("err")
+    ));
+    result
 }
 
 #[tauri::command]
@@ -980,18 +995,30 @@ struct BuildHermesMemoryContextInput {
 }
 
 #[tauri::command]
+fn diag_frontend_log(message: String) {
+    memory_bridge::diag_log(&format!("frontend: {message}"));
+}
+
+#[tauri::command]
 async fn build_hermes_memory_context(
     state: State<'_, StorageState>,
     input: BuildHermesMemoryContextInput,
 ) -> Result<memory_bridge::MemoryContextPack, String> {
+    memory_bridge::diag_log("build_hermes_memory_context entered");
     let storage = memory_storage(&state)?;
     let hermes_session_id = input.hermes_session_id.clone();
     let user_text = input.user_text.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let pack = tauri::async_runtime::spawn_blocking(move || {
         memory_bridge::build_context_pack(&storage, hermes_session_id.as_deref(), &user_text)
     })
     .await
-    .map_err(|error| format!("构建记忆上下文任务异常退出：{error}"))?
+    .map_err(|error| format!("构建记忆上下文任务异常退出：{error}"))??;
+    memory_bridge::diag_log(&format!(
+        "build_hermes_memory_context invoked: recalled={} injection_len={}",
+        pack.memories.len(),
+        pack.prompt_injection.chars().count()
+    ));
+    Ok(pack)
 }
 
 #[derive(Deserialize)]
@@ -1012,10 +1039,16 @@ fn extract_memory_candidates(
     input: ExtractMemoryCandidatesInput,
 ) -> Result<(), String> {
     let reply = input.assistant_reply.trim();
+    memory_bridge::diag_log(&format!(
+        "extract_memory_candidates invoked: reply_len={} user_len={}",
+        reply.chars().count(),
+        input.user_text.chars().count()
+    ));
     if reply.is_empty() {
         return Ok(());
     }
     let Some(config) = memory_extraction_config(&provider_state) else {
+        memory_bridge::diag_log("memory extraction skipped: agent/code route model or API key not configured");
         return Ok(());
     };
     let storage = memory_storage(&storage_state)?.clone();
@@ -1451,6 +1484,7 @@ fn save_perception_settings(
     state: State<'_, ProviderState>,
     runtime: State<'_, PerceptionRuntimeState>,
     assist: State<'_, PerceptionAssistState>,
+    insight_gate: State<'_, ObservationInsightGateState>,
     input: PerceptionSettingsInput,
 ) -> Result<PerceptionSettingsView, String> {
     let updated = {
@@ -1462,6 +1496,9 @@ fn save_perception_settings(
     };
     state.persist_settings(updated)?;
     assist.reset();
+    // 观察模式切换会重置洞察门的驻留/去重状态，避免陈旧驻留时长触发立刻开口。
+    *insight_gate.0.lock().expect("observation insight gate lock") =
+        proactive::ObservationInsightGate::default();
     if input.mode != settings::PerceptionMode::Assist {
         runtime.stop();
     } else {
@@ -1867,6 +1904,7 @@ async fn run_perception_session(
         }
     }
     let signature = capture.signature;
+    let observed_scene = capture.snapshot.safety.scene;
     if !runtime.set_snapshot(session_id, capture.snapshot) {
         return Ok(current_perception_view_for_state(settings_state, runtime));
     }
@@ -1935,6 +1973,8 @@ async fn run_perception_session(
         .await
     {
         Ok(result) => {
+            let insight_summary = matches!(invocation, PerceptionInvocation::Assist(_))
+                .then(|| result.content.clone());
             runtime.finish_visual(
                 session_id,
                 VisionUnderstandingView {
@@ -1944,6 +1984,9 @@ async fn run_perception_session(
                     latency_ms: result.latency.as_millis().min(u128::from(u64::MAX)) as u64,
                 },
             );
+            if let Some(summary) = insight_summary {
+                maybe_offer_observation_insight(app, observed_scene, signature.window_id, &summary);
+            }
         }
         Err(error) => {
             runtime.fail_visual(session_id, error.message);
@@ -1999,6 +2042,104 @@ fn spawn_assist_scheduler(app: tauri::AppHandle) {
             tokio::time::sleep(ASSIST_CAPTURE_INTERVAL).await;
         }
     });
+}
+
+/// P8-001 主动观察交流：辅助摘要先过本地启发式门（场景/驻留/去重/并发），
+/// 通过后才调用一次 LLM 开口判断；判断说开口才把文案投入治理门排队。
+/// 任何一步失败都只记录诊断日志，绝不影响观察主链路。
+fn maybe_offer_observation_insight(
+    app: &tauri::AppHandle,
+    scene: perception::SensitiveScene,
+    window_id: u64,
+    summary: &str,
+) {
+    let gate = app.state::<ObservationInsightGateState>();
+    let candidate = {
+        gate.0
+            .lock()
+            .expect("observation insight gate lock")
+            .evaluate(
+                scene == perception::SensitiveScene::Standard,
+                window_id,
+                summary,
+                unix_time_ms(),
+            )
+    };
+    let Ok(candidate) = candidate else {
+        return;
+    };
+    let provider_state = app.state::<ProviderState>();
+    let storage_state = app.state::<StorageState>();
+    let (Some(config), Ok(storage)) = (
+        memory_extraction_config(&provider_state),
+        memory_storage(&storage_state),
+    ) else {
+        gate.0
+            .lock()
+            .expect("observation insight gate lock")
+            .complete_judge();
+        return;
+    };
+    let app_handle = app.clone();
+    let summary = summary.to_string();
+    tauri::async_runtime::spawn(async move {
+        let judged = run_insight_judge(&config, storage, &summary, candidate.dwell_ms).await;
+        app_handle
+            .state::<ObservationInsightGateState>()
+            .0
+            .lock()
+            .expect("observation insight gate lock")
+            .complete_judge();
+        match judged {
+            Ok(Some(message)) => {
+                let offered = app_handle
+                    .state::<ProactiveRuntimeState>()
+                    .0
+                    .lock()
+                    .expect("proactive runtime lock")
+                    .offer_insight(message, summary);
+                memory_bridge::diag_log(&format!("observation insight offered={offered}"));
+            }
+            Ok(None) => memory_bridge::diag_log("observation insight judge chose silence"),
+            Err(error) => {
+                memory_bridge::diag_log(&format!("observation insight judge failed: {error}"));
+            }
+        }
+    });
+}
+
+async fn run_insight_judge(
+    config: &memory_bridge::MemoryExtractionConfig,
+    storage: Arc<storage::Storage>,
+    summary: &str,
+    dwell_ms: u64,
+) -> Result<Option<String>, String> {
+    let recorder: Arc<dyn CallRecorder> = storage;
+    let adapter = OpenAiChatAdapter::new_with_capability(
+        &config.base_url,
+        config.auth_mode,
+        config.api_key.clone(),
+        recorder,
+        "proactive.observation_insight",
+    )
+    .map_err(|error| format!("无法初始化观察洞察适配器：{error}"))?;
+    let mut request = ChatRequest::new(
+        config.model.clone(),
+        proactive::insight_judge_messages(summary, dwell_ms),
+        INSIGHT_JUDGE_MAX_TOKENS,
+    );
+    request.temperature = Some(0.0);
+
+    let mut response = String::new();
+    adapter
+        .stream_chat(request, StreamCancellation::default(), |event| {
+            let ChatStreamEvent::ContentDelta(delta) = event;
+            response.push_str(&delta);
+            Ok(())
+        })
+        .await
+        .map_err(|error| format!("观察洞察判断请求失败：{error}"))?;
+    Ok(proactive::parse_insight_judge_response(&response))
 }
 
 #[tauri::command]
@@ -2598,6 +2739,7 @@ fn sync_hermes_model_config(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    memory_bridge::diag_log("app startup: diag channel alive");
     let shortcut_plugin = tauri_plugin_global_shortcut::Builder::new()
         .with_shortcut(CLICK_THROUGH_SHORTCUT)
         .expect("failed to register click-through recovery shortcut")
@@ -2624,6 +2766,7 @@ pub fn run() {
         .manage(PerceptionRuntimeState::default())
         .manage(PerceptionAssistState::default())
         .manage(ProactiveRuntimeState::default())
+        .manage(ObservationInsightGateState::default())
         .manage(emotion::EmotionRuntime::default())
         .manage(ProviderState::initialize())
         .manage(StorageState(
@@ -2694,6 +2837,7 @@ pub fn run() {
             export_memories,
             build_hermes_memory_context,
             extract_memory_candidates,
+            diag_frontend_log,
             get_click_through,
             set_click_through,
             open_settings_window,

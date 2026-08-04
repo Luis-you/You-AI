@@ -31,66 +31,66 @@ const CANDIDATE_EXTRACTORS: &[&str] = &["local_rule", "mimo", "openai_compatible
 static MEMORY_EMBEDDING_INDEX_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone)]
-pub(crate) struct NewMemory<'a> {
-    pub(crate) memory_type: &'a str,
-    pub(crate) content: &'a str,
-    pub(crate) subject: &'a str,
-    pub(crate) source_event_id: Option<&'a str>,
-    pub(crate) confidence: f64,
-    pub(crate) importance: f64,
-    pub(crate) sensitivity: &'a str,
-    pub(crate) valid_from: Option<&'a str>,
-    pub(crate) valid_to: Option<&'a str>,
+pub struct NewMemory<'a> {
+    pub memory_type: &'a str,
+    pub content: &'a str,
+    pub subject: &'a str,
+    pub source_event_id: Option<&'a str>,
+    pub confidence: f64,
+    pub importance: f64,
+    pub sensitivity: &'a str,
+    pub valid_from: Option<&'a str>,
+    pub valid_to: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct MemoryRecord {
-    pub(crate) id: String,
-    pub(crate) memory_type: String,
-    pub(crate) content: String,
-    pub(crate) subject: String,
-    pub(crate) source_event_id: Option<String>,
-    pub(crate) confidence: f64,
-    pub(crate) importance: f64,
-    pub(crate) sensitivity: String,
-    pub(crate) valid_from: String,
-    pub(crate) valid_to: Option<String>,
-    pub(crate) supersedes_id: Option<String>,
-    pub(crate) last_recalled_at: Option<String>,
-    pub(crate) status: String,
-    pub(crate) created_at: String,
-    pub(crate) updated_at: String,
-    pub(crate) deleted_at: Option<String>,
+pub struct MemoryRecord {
+    pub id: String,
+    pub memory_type: String,
+    pub content: String,
+    pub subject: String,
+    pub source_event_id: Option<String>,
+    pub confidence: f64,
+    pub importance: f64,
+    pub sensitivity: String,
+    pub valid_from: String,
+    pub valid_to: Option<String>,
+    pub supersedes_id: Option<String>,
+    pub last_recalled_at: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct MemoryDeletionReceipt {
-    pub(crate) deleted_item_count: usize,
-    pub(crate) deleted_version_count: usize,
-    pub(crate) deleted_candidate_audit_count: usize,
-    pub(crate) deleted_search_index_count: usize,
-    pub(crate) deleted_vector_count: usize,
-    pub(crate) cleanup_warning: Option<String>,
+pub struct MemoryDeletionReceipt {
+    pub deleted_item_count: usize,
+    pub deleted_version_count: usize,
+    pub deleted_candidate_audit_count: usize,
+    pub deleted_search_index_count: usize,
+    pub deleted_vector_count: usize,
+    pub cleanup_warning: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct PendingMemoryEmbedding {
     pub(crate) memory_id: String,
-    pub(crate) subject: String,
-    pub(crate) content: String,
+    pub subject: String,
+    pub content: String,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct MemoryCandidateAudit<'a> {
-    pub(crate) hermes_session_id: Option<&'a str>,
-    pub(crate) conversation_id: Option<&'a str>,
-    pub(crate) source_user_message_id: Option<&'a str>,
-    pub(crate) source_assistant_message_id: Option<&'a str>,
-    pub(crate) decision: &'a str,
-    pub(crate) reason_code: &'a str,
-    pub(crate) extractor: &'a str,
+pub struct MemoryCandidateAudit<'a> {
+    pub hermes_session_id: Option<&'a str>,
+    pub conversation_id: Option<&'a str>,
+    pub source_user_message_id: Option<&'a str>,
+    pub source_assistant_message_id: Option<&'a str>,
+    pub decision: &'a str,
+    pub reason_code: &'a str,
+    pub extractor: &'a str,
 }
 
 impl Storage {
@@ -160,7 +160,7 @@ impl Storage {
             .map_err(|error| format!("无法提交记忆候选审计事务：{error}"))
     }
 
-    pub(crate) fn create_memory_with_candidate_audit(
+    pub fn create_memory_with_candidate_audit(
         &self,
         memory: NewMemory<'_>,
         audit: MemoryCandidateAudit<'_>,
@@ -193,7 +193,7 @@ impl Storage {
         Ok(saved)
     }
 
-    pub(crate) fn search_active_memories(
+    pub fn search_active_memories(
         &self,
         query: &str,
         limit: usize,
@@ -223,7 +223,7 @@ impl Storage {
             .map_err(|error| format!("记忆关键词检索记录解析失败：{error}"))
     }
 
-    pub(crate) fn search_active_memories_by_vector(
+    pub fn search_active_memories_by_vector(
         &self,
         model_id: &str,
         embedding: &[f32],
@@ -262,7 +262,7 @@ impl Storage {
             .map_err(|error| format!("记忆向量检索记录解析失败：{error}"))
     }
 
-    pub(crate) fn has_active_memory_embeddings(&self, model_id: &str) -> Result<bool, String> {
+    pub fn has_active_memory_embeddings(&self, model_id: &str) -> Result<bool, String> {
         validate_embedding_model_id(model_id)?;
         self.connection()
             .query_row(
@@ -444,7 +444,7 @@ impl Storage {
     }
 
     /// 为已提交的活跃事实补齐 BGE-M3 向量；调用方应在后台任务中执行。
-    pub(crate) fn index_pending_memory_embeddings(&self, limit: usize) -> Result<usize, String> {
+    pub fn index_pending_memory_embeddings(&self, limit: usize) -> Result<usize, String> {
         let _index_guard = MEMORY_EMBEDDING_INDEX_LOCK
             .lock()
             .map_err(|_| "记忆向量索引任务状态异常。".to_string())?;
@@ -562,7 +562,7 @@ impl Storage {
         Ok(replacement_record)
     }
 
-    pub(crate) fn hard_delete_memory_chain(
+    pub fn hard_delete_memory_chain(
         &self,
         requested_id: &str,
     ) -> Result<MemoryDeletionReceipt, String> {

@@ -27,6 +27,8 @@ const YOU_AI_SOUL_RULES: &str = r#"<!-- YOU_AI_AGENT_RULES_BEGIN -->
 - 需要新闻、实时信息或网页内容时，必须直接调用 `web_search` 搜索、用 `web_extract` 读取网页正文；禁止改用 terminal 执行 `curl`、`Invoke-WebRequest`、`wget` 等命令抓取网页。
 - 搜索、总结、翻译、问答等单步即可完成的任务必须在本轮内自己完成，禁止使用 `delegate_task` / `agent_swarm` 委托子代理；只有多步骤、可并行的大型任务才可委托。委托后主会话回复的只是占位话，用户看不到子代理结果。
 - 不要回复“稍等”“马上就好”“正在为你处理”这类没有实质内容的占位消息。要么直接回答，要么调用工具后在本轮给出真实结果。
+- 禁止使用 `clarify` 交互工具：它会让会话干等一个桌宠界面无法回答的提问。信息不足时直接在回复正文里向老师提问，或按最合理的假设先执行并说明假设。
+- 长期记忆由宿主 You AI 系统管理（加密存储、可纠正、可彻底删除）：禁止使用 Hermes 自带 `memory` 工具。用户明确陈述持久事实（偏好/习惯/关系/重要事件）时，主动调用 `mcp__you_ai_memory__memory_save` 保存（一句话事实，绝不保存密码/地址/电话/财务等敏感信息）；回答可能涉及用户偏好或经历时，主动调用 `mcp__you_ai_memory__memory_search` 检索。用户要求忘记/删除某事时，先用 `mcp__you_ai_memory__memory_search` 找到目标并把内容原文给用户确认，得到明确同意后才调用 `mcp__you_ai_memory__memory_delete`；不得在未确认的情况下删除记忆，删除失败时如实告知。
 - 每轮回复必须以 `[YOU_AI_SPEECH]…[/YOU_AI_SPEECH]` 开头：标记内写本轮回复的口语化语音播报文案（一两句、不超过 80 字、涵盖关键结论或状态、以「老师，」开头）。播报文案会被语音合成直接朗读，必须是纯口语，严禁出现文件路径、盘符、命令、代码、URL、带扩展名的文件名或英文标识符；必须提及时改用「刚才那个项目」「你指定的文件夹」这类口语代称。标记闭合后再写展示给用户的正文；短闲聊回复的播报文案可与正文同义。
 - 涉及修改时，先检查现有内容；完成后执行适当的构建、测试或检查，并在最终回复中说明结果与未验证项。
 - `dev`、`watch`、`serve`、`start` 等常驻命令不能作为前台最后一步。未被明确要求启动服务时，优先用构建或测试验证；确需启动时，以后台方式运行，确认端口或 HTTP 服务可用后立即结束本轮，并明确说明服务地址和它仍在后台运行。
@@ -285,16 +287,22 @@ impl HermesRuntime {
             let top_level = !line.starts_with([' ', '\t']) && line.ends_with(':');
             if top_level {
                 let key = line.trim_end_matches(':').trim();
-                skipping_managed_block = matches!(key, "model" | "providers");
+                skipping_managed_block = matches!(key, "model" | "providers" | "mcp_servers" | "toolsets" | "memory");
             }
             if !skipping_managed_block {
                 preserved.push_str(line);
                 preserved.push('\n');
             }
         }
+        // MCP 记忆服务与主程序同目录（dev 与打包后均为相邻二进制）。
+        let mcp_command = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("you-ai-memory-mcp.exe")))
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| "you-ai-memory-mcp.exe".to_string());
         let managed = format!(
-            "model:\n  provider: \"custom:you-ai-agent\"\n  default: {:?}\nproviders:\n  you-ai-agent:\n    name: \"You AI Agent\"\n    base_url: {:?}\n    default_model: {:?}\n    key_env: \"YOU_AI_HERMES_API_KEY\"\n",
-            model.model, model.base_url, model.model,
+            "model:\n  provider: \"custom:you-ai-agent\"\n  default: {:?}\nproviders:\n  you-ai-agent:\n    name: \"You AI Agent\"\n    base_url: {:?}\n    default_model: {:?}\n    key_env: \"YOU_AI_HERMES_API_KEY\"\nmcp_servers:\n  you-ai-memory:\n    command: {:?}\n    args: []\ntoolsets:\n  - hermes-cli\n  - web_search\n  - you-ai-memory\nmemory:\n  memory_char_limit: 0\n  user_char_limit: 0\n",
+            model.model, model.base_url, model.model, mcp_command,
         );
         fs::write(path, format!("{managed}\n{preserved}")).map_err(|error| error.to_string())
     }

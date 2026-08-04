@@ -760,7 +760,7 @@ export function SettingsWindow() {
                 </label>
               </div>
               <footer>
-                <p>{proactiveMessage ?? "连续使用 30 分钟后才可能提示；每次回应后静默 8 小时。提醒只提供“稍后”或进入聊天，不调用模型。"}</p>
+                <p>{proactiveMessage ?? "连续使用 30 分钟后才可能提示；每次回应后静默 8 小时。开启“低频辅助”观察后，阿洛娜会基于屏幕摘要判断是否主动搭话（每小时判断次数受观察限频约束）；提醒只提供“稍后”或进入聊天，不语音播报、不自动展开聊天窗。"}</p>
                 <button className="room-primary-button" type="button" disabled={isProactiveLoading || isProactiveSaving} onClick={() => void saveProactiveSettings()}>{isProactiveSaving ? "正在保存…" : "保存主动交流"}</button>
               </footer>
             </section>

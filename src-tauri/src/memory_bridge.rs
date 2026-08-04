@@ -1,4 +1,4 @@
-use crate::embeddings::{embed_texts, memory_embedding_text, BGE_M3_MODEL_ID};
+﻿use crate::embeddings::{embed_texts, memory_embedding_text, BGE_M3_MODEL_ID};
 use crate::provider::chat::{
     CallRecorder, ChatMessage, ChatRequest, ChatStreamEvent, OpenAiChatAdapter, StreamCancellation,
 };
@@ -18,6 +18,21 @@ const MEMORY_CONTEXT_MAX_CONTENT_CHARS: usize = 1_600;
 const EXTRACTION_MAX_TOKENS: u32 = 1_024;
 const MEMORY_RECALL_MIN_CONFIDENCE: f64 = 0.85;
 const MEMORY_RECALL_MIN_IMPORTANCE: f64 = 0.40;
+
+// 提炼链路长期静默失败过（控制台 eprintln 在 GUI 应用里不可靠），诊断同时写入本地日志文件。
+pub(crate) fn diag_log(message: &str) {
+    eprintln!("{message}");
+    let Some(appdata) = std::env::var_os("APPDATA") else { return };
+    let path = std::path::Path::new(&appdata).join("com.youai.desktop").join("memory-extraction.log");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = writeln!(file, "[{now}] {message}");
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,23 +163,26 @@ pub(crate) async fn process_completed_turn(
     user_text: String,
     assistant_reply: String,
 ) {
-    let Ok(candidates) =
-        run_extraction(&config, Arc::clone(&storage), &user_text, &assistant_reply).await
-    else {
-        let _ = record_audit(
-            &storage,
-            hermes_session_id.as_deref(),
-            conversation_id.as_deref(),
-            source_user_message_id.as_deref(),
-            source_assistant_message_id.as_deref(),
-            "failed",
-            "extraction_provider_failed",
-            "openai_compatible",
-        );
-        return;
+    let candidates = match run_extraction(&config, Arc::clone(&storage), &user_text, &assistant_reply).await {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            diag_log(&format!("memory extraction failed: {error}"));
+            let _ = record_audit(
+                &storage,
+                hermes_session_id.as_deref(),
+                conversation_id.as_deref(),
+                source_user_message_id.as_deref(),
+                source_assistant_message_id.as_deref(),
+                "failed",
+                "extraction_provider_failed",
+                "openai_compatible",
+            );
+            return;
+        }
     };
 
     if candidates.is_empty() {
+        diag_log("memory extraction: no candidates for this turn");
         let _ = record_audit(
             &storage,
             hermes_session_id.as_deref(),
@@ -200,8 +218,11 @@ pub(crate) async fn process_completed_turn(
             extractor: "openai_compatible",
         };
         match storage.create_memory_with_candidate_audit(memory, audit) {
-            Ok(_) => {}
+            Ok(_) => {
+                diag_log(&format!("memory created: [{}] {}", candidate.memory_type, candidate.subject));
+            }
             Err(error) if error.contains("重复") => {
+                diag_log(&format!("memory rejected as duplicate: {}", candidate.subject));
                 let _ = record_audit(
                     &storage,
                     hermes_session_id.as_deref(),
@@ -213,7 +234,8 @@ pub(crate) async fn process_completed_turn(
                     "openai_compatible",
                 );
             }
-            Err(_) => {
+            Err(error) => {
+                diag_log(&format!("memory candidate validation failed: {error}"));
                 let _ = record_audit(
                     &storage,
                     hermes_session_id.as_deref(),

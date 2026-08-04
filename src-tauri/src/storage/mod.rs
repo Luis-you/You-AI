@@ -1,5 +1,5 @@
 mod key;
-pub(crate) mod memory;
+pub mod memory;
 mod migrations;
 mod provider_calls;
 mod relationship;
@@ -18,13 +18,13 @@ const WRAPPED_KEY_FILE: &str = "you-ai.key.dpapi";
 
 /// 正式存储：SQLCipher 数据库 + DPAPI 包装的随机密钥。
 /// 数据只写入运行时数据目录（Windows LocalAppData），不进入源码目录。
-pub(crate) struct Storage {
+pub struct Storage {
     connection: Mutex<Connection>,
 }
 
 impl Storage {
     /// 在指定数据目录打开（不存在则创建）加密数据库并应用迁移。
-    pub(crate) fn open_in_dir(data_dir: &Path) -> Result<Self, String> {
+    pub fn open_in_dir(data_dir: &Path) -> Result<Self, String> {
         register_vec_extension()?;
         fs::create_dir_all(data_dir)
             .map_err(|error| format!("无法创建数据目录 {}：{error}", data_dir.display()))?;
@@ -93,6 +93,7 @@ fn configure_cipher(connection: &Connection, key_hex: &str) -> Result<(), String
     connection
         .execute_batch(
             "PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 3000;
              PRAGMA trusted_schema = OFF;
              PRAGMA secure_delete = ON;",
         )
@@ -101,7 +102,7 @@ fn configure_cipher(connection: &Connection, key_hex: &str) -> Result<(), String
 }
 
 /// 运行时数据目录：LocalAppData\com.youai.desktop\data。
-pub(crate) fn default_data_dir() -> Result<PathBuf, String> {
+pub fn default_data_dir() -> Result<PathBuf, String> {
     let local_app_data = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| "无法读取 LOCALAPPDATA 环境变量。".to_string())?;
     Ok(PathBuf::from(local_app_data)

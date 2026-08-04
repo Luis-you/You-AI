@@ -77,6 +77,7 @@ export function MemoryManager() {
   const [action, setAction] = useState<MemoryAction>(null);
   const [editing, setEditing] = useState<MemoryRecord | null>(null);
   const [deleting, setDeleting] = useState<MemoryRecord | null>(null);
+const [dialogError, setDialogError] = useState<string | null>(null);
   const [draftSubject, setDraftSubject] = useState("");
   const [draftContent, setDraftContent] = useState("");
 
@@ -176,7 +177,13 @@ export function MemoryManager() {
           `已彻底删除 ${receipt.deletedItemCount} 条记忆记录及 ${receipt.deletedVersionCount} 条修订。`,
       );
     } catch (error) {
-      setMessage(errorMessage(error));
+      // 错误必须显示在删除弹窗内部：列表区的 message 会被模态遮住，表现为「点了没反应」。
+      setDialogError(errorMessage(error));
+      if (isTauri()) {
+        void invoke("diag_frontend_log", {
+          input: { message: `hard_delete_memory failed: ${errorMessage(error)}` },
+        }).catch(() => undefined);
+      }
     } finally {
       setAction(null);
     }
@@ -290,7 +297,10 @@ export function MemoryManager() {
                 className="memory-action memory-action--danger"
                 type="button"
                 disabled={busy}
-                onClick={() => setDeleting(memory)}
+                onClick={() => {
+                  setDialogError(null);
+                  setDeleting(memory);
+                }}
               >
                 <Trash2 size={15} aria-hidden="true" />
                 彻底删除
@@ -346,6 +356,7 @@ export function MemoryManager() {
             <h2 id="memory-delete-title">彻底忘记这件事？</h2>
             <p>“{deleting.subject}”及其全部改正历史、关键词和语义索引都会被永久清除，无法恢复。</p>
             <p className="memory-dialog__note">聊天记录不会被删除。</p>
+            {dialogError && <p className="memory-dialog__error" role="alert">{dialogError}</p>}
             <div className="memory-dialog__actions">
               <button className="room-secondary-button" type="button" onClick={() => setDeleting(null)} disabled={busy}>保留记忆</button>
               <button className="memory-danger-button" type="button" disabled={busy} onClick={() => void confirmDelete()}>

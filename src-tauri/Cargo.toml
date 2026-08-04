@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "local-model-worker"
 path = "src/bin/local_model_worker.rs"
 
+[[bin]]
+name = "you-ai-memory-mcp"
+path = "src/bin/you_ai_memory_mcp.rs"
+
 [[example]]
 name = "p0_008_perception_poc"
 path = "src/bin/p0_008_perception_poc.rs"

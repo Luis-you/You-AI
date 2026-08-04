@@ -35,8 +35,10 @@ import "./App.css";
 
 type ProactivePrompt = {
   id: string;
-  reasonCode: "session_check_in";
+  reasonCode: "session_check_in" | "observation_insight";
   message: string;
+  /** P8-002 预留：点「去聊天」时随轮次注入的观察摘要（不可信数据）。 */
+  contextSummary?: string | null;
 };
 
 function describeSnapshot(runtime: PerceptionRuntime): string {

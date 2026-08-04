@@ -185,9 +185,10 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 | P6-001 至 P7-003b | — | 旧自制 Agent 路径 | Worker、JSON/tool-calling 循环、独立代码页 | 已废弃并于 2026-07-30 删除 |
 | P7-004 | P0 | Hermes Agent Desktop 主链路 | 托管 runtime、Gateway、会话历史、工具/审批/Skills/MCP/Cron 与恢复 | 已验证真实 Agent 聊天、会话删除和设置管理；凭据仅在 Hermes 子进程环境传递。待完成工具、审批、YOLO、取消与重连验收 |
 | P7-005 | P0 | 阿洛娜人格统一 | CSP 人格包、Hermes `SOUL.md` 固定注入、Agent 情绪/动作联动 | 代码与构建验证通过；待重启 runtime 进行闲聊、真实任务、审批和失败路径的桌面验收 |
-| P7-006 | P0 | Hermes 长期记忆桥接 | Session 前受控 Context Pack、完成回合候选提炼、证据与删除语义 | 已实现；发送前召回最多 6 条活跃记忆（sensitivity=normal、confidence≥0.85、importance≥0.40）并注入 `[YOU_AI_MEMORY_CONTEXT]` 信封，成功回合后使用 code 路由提炼候选并写入审计，同时记录召回证据；未配置提炼 Provider 时静默跳过 |
+| P7-006 | P0 | Hermes 长期记忆桥接 | Session 前受控 Context Pack、完成回合候选提炼、证据与删除语义 | **2026-08-01 端到端验收通过**：修复 invoke 参数缺 `input` 包裹层的接线 bug（此前桥接从未生效）后，提炼/写库/召回注入/设置页删除全链路验证，诊断日志 `recalled=3 injection_len=418`；详见变更记录 |
+| P7-007 | P1 | MCP 记忆服务（agent 主动记忆的受治理通道） | `you-ai-memory-mcp` stdio MCP server + Hermes 原生记忆关闭 | **2026-08-01 实现并端到端实测通过**：独立二进制（复用 Storage/embeddings，手写 ndjson JSON-RPC 免新依赖）暴露 `memory_search`/`memory_save`，复用与发送前召回同源的治理规则；写入走 `create_memory_with_candidate_audit`（审计 reason_code=mcp_agent_save，extractor 受 DB CHECK 约束用 local_rule）；`write_runtime_config` 托管注入 `mcp_servers`/`toolsets`（+you-ai-memory）/`memory: 双 char limit 归零`（Hermes 原生明文记忆硬阉割），SOUL 禁用原生 memory 工具并引导主动调用 MCP；实测 agent 主动 memory_save（N3 备考事实）与 memory_search 成功。已知观察：MCP save 与桥接提炼双写（同一事实可能两条不同措辞，去重只挡同内容），后续视噪声决定是否关闭桥接提炼兜底 |
 
-推荐下一步：先进行 P7-006 端到端人工验收（新建两会话验证召回、纠正与彻底删除语义），再完成 P7-004/P7-005 的审批、YOLO、重连、人格和失败路径验收，随后关闭阶段 7。**阶段 7 验收关闭是开始阶段 8 实施的前置项。**
+推荐下一步：完成 P7-004/P7-005 的审批、YOLO、重连、人格和失败路径验收，随后关闭阶段 7。**阶段 7 验收关闭是开始阶段 8 实施的前置项。**
 
 ### 阶段 8 任务清单（宠物智能，2026-08-01 用户确认立项）
 
@@ -290,7 +291,7 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 | 5 情绪与主动性 | 代码完成，人工验收中 | P5-001 至 P5-007 代码与自动回归已完成；P5-007 桌面人工验收待执行 |
 | 6 受限工具基础 | 已废弃并删除 | P6-001 至 P6-005 已由 Hermes 取代；旧 Worker、命令、策略和独立面板已删除 |
 | 7 聊天内 Agent | 代码完成，人工验收中 | P7-004 Gateway、P7-005 阿洛娜人格和 P7-006 长期记忆均已实现；待真实任务、审批、失败、YOLO、重连及跨会话记忆验收 |
-| 8 宠物智能 | 已立项，待阶段 7 验收关闭后启动 | 2026-08-01 用户确认：P8-001 主动观察交流、P8-002 观察上下文进对话、P8-003 情绪进上下文、P8-004 观察入口收编、P8-005 阶段验收 |
+| 8 宠物智能 | 进行中 | P8-001 主动观察交流代码完成（2026-08-01）；P8-002/P8-003/P8-004 待开发，P8-005 阶段验收待执行 |
 | 9 巩固与发布 | 未开始 | 原阶段 8，2026-08-01 顺延；依赖前述阶段完成 |
 
 ## 已冻结约束
@@ -344,12 +345,20 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 
 ### 2026-08-01
 
+- **P7-006 端到端验收 + 根因修复（桥接从未生效）**：验收发现「召回成功」假象——跨会话答对测试事实的是 **Hermes 自带明文记忆**（`home/memories/USER.md`，agent 自主读写），而项目桥接的诊断日志全空。逐层二分（启动标记打通诊断信道 → 前端钩子证明 handler 正常 → 两个记忆命令均未到 Rust）定位根因：**Tauri 命令参数为单 `input` 结构体时前端必须传 `{ input: {...} }**，`build_hermes_memory_candidates` 两处调用漏了包裹层 → 反序列化失败被静默 catch/void 吞掉（设置页纠正/删除写法正确未受影响）。修复后全链路验证：提炼写库 ✓、召回注入 ✓（`recalled=3 injection_len=418`）、设置页删除 ✓。过程中给记忆链路加了持久诊断（`memory-extraction.log` 落盘日志，保留）。变更文件：`src/components/ChatPanel.tsx`、`src-tauri/src/lib.rs`、`src-tauri/src/memory_bridge.rs`。
+- **P7-007 MCP 记忆服务落地（用户确认架构方向：改结构不换内核）**：解决「Hermes 明文记忆 vs 项目加密记忆」双系统冲突——功能重叠且治理冲突（明文落盘、无删除语义、绕过分级审计）。方案：新二进制 `you-ai-memory-mcp`（链接 lib rlib 复用 Storage/embeddings；手写 ndjson JSON-RPC 协议实现 initialize/tools/list/tools/call/ping，零新依赖）暴露 `memory_search`（与发送前召回完全同源的 FTS+向量融合+阈值过滤）与 `memory_save`（走 `create_memory_with_candidate_audit` 校验去重审计，写后内联补向量索引）；`write_runtime_config` 托管注入 `mcp_servers`（指向主程序同目录 exe）+ `toolsets`（增 you-ai-memory 别名）+ `memory: {char_limit: 0}`（Hermes 原生记忆硬阉割）；SOUL 禁用原生 memory 工具、引导主动 MCP 存取。可见性改造：storage/embeddings 模块及所需类型方法 pub 化；`PRAGMA busy_timeout=3000` 支持跨进程 WAL 写入。实测：协议冒烟通过、Hermes 注册 2 工具、agent 对「我在学日语备考 N3」**主动调用 memory_save**、追问时**主动 memory_search** 并答对。变更文件：`src-tauri/src/bin/you_ai_memory_mcp.rs`（新）、`Cargo.toml`、`lib.rs`、`storage/mod.rs`、`storage/memory.rs`、`embeddings.rs`、`hermes_runtime.rs`、SOUL.md。验证：Rust 116 passed / 1 ignored；tsc 通过。
+- 修复模型端空完成无提示：MCP 记忆使 agent 每轮多一次工具循环，叠加桥接提炼，SenseNova rpm 限流（429）时 Hermes 三轮秒级重试耗尽后端到端返回零内容，前端此前无声无息。现在 message.complete 空回复且非失败态时把等待气泡替换为可操作的错误提示（建议稍后重发）。变更文件：`src/components/ChatPanel.tsx`。
+- SOUL 新增 clarify 禁令：`clarify` 交互工具会让会话干等桌宠界面无法回答的提问（实测「今天天气怎么样」卡死 2 分 10 秒），规则改为直接在正文提问或按合理假设执行。Rust 常量与磁盘 SOUL.md 同步。
+
 - **阶段重规划（用户确认）**：新阶段 8 定为「宠物智能」，目标是把感知/记忆/情绪管线接到行为上（P8-001 主动观察交流：P4-006 辅助摘要→本地启发式决策门→LLM 开口判断→P5-007 治理门→小提醒卡片；P8-002 观察上下文进对话；P8-003 情绪进上下文；P8-004 移除桌宠观察按钮、按需观察收归聊天；P8-005 阶段验收）。原阶段 8「巩固与发布」顺延为阶段 9。前置项：阶段 7 验收关闭。变更文件：`PROJECT_PROGRESS.md`、`YOU_AI_SOLUTION.md`（v2.26）。
 - 修复重度工具会话再次触发 WebView2 OOM（创建整个前端项目时页面崩出 Out of Memory）：此前的 memo+节流只覆盖文本流，新加的 diff 功能成为新内存源——`<details>` 折叠时子元素照样完整渲染，几十份全文件 diff 的 react-diff-view DOM 同时存在直接撑爆渲染进程，崩溃后 WS 断开导致后续消息「不回复」。修复：① diff 改懒渲染（`LazyDiffDetails`，用户展开才解析渲染）；② 单条 diff 超 1500 行截断。变更文件：`src/components/ChatPanel.tsx`。验证：tsc 通过；同类会话不再触顶待用户人工确认。
 - 修复运行时注入通知渲染成用户气泡：Hermes 后台进程完成时往会话注入 `[IMPORTANT: Background process ...]` 等内部通知（role=user，给 agent 看的），UI 原样显示为蓝色用户气泡。排查运行时 `process_registry.py` 确认共 4 种注入格式（完成/被杀/丢失、watch 命中、watch 停用通用通知、`[ASYNC DELEGATION (BATCH) COMPLETE]` 子代理回注），`toChatMessages` 与会话预览统一过滤。变更文件：`src/components/ChatPanel.tsx`。验证：tsc 通过。残留风险：未来 Hermes 升级若引入全新前缀的注入消息需再补正则。
 - 修复「直接不回复」（流式标记卡死）：WebView 崩溃/整页重载中断 submit 收尾，把 Rust 侧共享 `isStreaming` 永久卡在 true，详细窗口历史轮询被 `sharedConversationStreaming` 条件永久挡住，服务端已完成的回复刷不出来、输入被禁用。修复：本地空闲时每 15s 用 REST `/api/sessions` 校验会话真实活性，不活跃则判定标记过期、清除并恢复轮询（1.5s 首次检查）。变更文件：`src/components/ChatPanel.tsx`。验证：tsc 通过；服务端确认当时任务真实在跑且已完成。
 - 语音播报过滤技术内容（两层）：① SOUL 播报文案规则改为纯口语，严禁路径/盘符/命令/代码/URL/带扩展名文件名/英文标识符，必须提及时用「刚才那个项目」等代称（Rust 常量与磁盘 SOUL.md 同步更新）；② `cleanReplyForSpeech` 兜底：Windows/Unix 路径→「这个目录」、`npm run xxx` 等命令→「相关命令」、带扩展名文件名→「文件」，对进行中的会话立即生效。变更文件：`src-tauri/src/hermes_runtime.rs`、`hermes-runtime/home/SOUL.md`、`src/components/ChatPanel.tsx`。验证：tsc 通过、Rust 116 passed / 1 ignored。
 - 技能商店默认折叠：Agent 设置的技能商店区改为默认折叠（标题行展开/收起按钮），featured 列表首次展开时才拉取，避免打开设置多一次市场请求。变更文件：`src/components/AgentSettingsDialog.tsx`、`src/App.css`。验证：tsc 通过。
+- 修复「你好啊」无回复（非 API 问题）：切换 DeepSeek 官方 API 后链路实际全程正常（服务端两轮均成功、回复已入库、前端 handler 收到 129/108 字符完整内容），真因是官方模型只写 `[YOU_AI_SPEECH]` 开头标记**不写闭合标签**（SenseNova 会写），`splitSpeechMarker` 对未闭合标记返回空 body → 气泡存在但不可见。修复：未闭合时剥离开头标记按正文显示（流式期间暂显文案、闭合后自动归位；无标记走精炼播报兜底）。变更文件：`src/components/ChatPanel.tsx`。验证：tsc 通过。
+- **P8-001 主动观察交流（代码完成，待桌面实测）**：链路为辅助观察视觉摘要 → 本地启发式决策门（`ObservationInsightGate`：场景必须 Standard 双保险、同窗口驻留 ≥10 分钟、摘要 ≥12 字符、相同摘要 30 分钟去重、判断不并发；观察模式切换重置门状态）→ LLM 开口判断（code 路由，temp=0，能力名 `proactive.observation_insight` 计入调用记录；输入仅摘要+驻留分钟数且明示为不可信数据；输出严格 JSON `{"speak","message"}`，清洗规则：≤80 字、「老师」开头自动补齐、含 URL/反引号/盘符路径一律丢弃）→ 治理门投递（复用 P5-007：安静时段/24h≤2 次/4h 间隔/8h 冷却/不抢焦点/会话满 30 分钟；`pending_insight` 单槽位，活动提醒或待投递洞察存在时不覆盖）。`ProactivePrompt.message` 改 String 并预留 `context_summary`（P8-002 用）；前端轮询/卡片零改动，第一版不语音播报、不自动展开聊天窗。判断全链路失败只记诊断日志不影响观察主链路。变更文件：`src-tauri/src/proactive.rs`、`src-tauri/src/lib.rs`、`src/App.tsx`、`src/components/SettingsWindow.tsx`（文案）。验证：Rust 120 passed / 1 ignored（新增门控/解析/投递 4 项测试）；tsc 通过。待实测：24h 打扰度与判断成本归入 P8-005 验收。
+- **MCP memory_delete 工具 + 设置页删除失败排查**：用户反馈聊天里「删记忆删不掉」——根因是 P7-007 MCP 服务只暴露了 search/save 两个工具，agent 物理上无法删除（SOUL 还宣称可彻底删除）。新增 `memory_delete`：删除是高精度场景，**只用关键词索引召回（不融合向量，避免相关度噪音挤掉目标）**、不设置信度/重要度门槛、agent 仍碰不到 sensitive/restricted；命中唯一才执行 `hard_delete_memory_chain`（该方法与 `MemoryDeletionReceipt` pub 化），多命中返回候选要求缩小范围。SOUL 补删除规则：先 search 定位→原文给用户确认→再 delete，失败如实告知。联调实证跨进程（主程序+常驻 MCP 进程持有 DB）彻底删除成功，排除 DB 锁假设。设置页「确认彻底删除没反应」同步修复：错误此前渲染在被模态遮住的列表区（表现为点了没反应），现改为弹窗内红框提示并写诊断日志；`hard_delete_memory` 增加进入/结果 diag_log。变更文件：`src-tauri/src/bin/you_ai_memory_mcp.rs`、`src-tauri/src/storage/memory.rs`、`src-tauri/src/hermes_runtime.rs`、SOUL.md、`src-tauri/src/lib.rs`、`src/components/MemoryManager.tsx`、`src/App.css`。验证：Rust 120 passed / 1 ignored、tsc 通过、MCP 冒烟（list/唯一删除/多命中拒绝）通过。
 
 ### 2026-07-31
 

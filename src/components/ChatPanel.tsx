@@ -213,7 +213,9 @@ function splitSpeechMarker(text: string): { speech: string | null; body: string 
   if (SPEECH_MARKER_OPEN.startsWith(trimmed)) return { speech: null, body: "" };
   if (!trimmed.startsWith(SPEECH_MARKER_OPEN)) return { speech: null, body: text };
   const closeIndex = trimmed.indexOf(SPEECH_MARKER_CLOSE);
-  if (closeIndex === -1) return { speech: null, body: "" };
+  // 未闭合标记是模型格式错误（某些 Provider 只写开头标签）：剥掉开头标记把剩余内容当正文，
+  // 绝不能返回空 body 让整条回复不可见。流式期间这也只是暂时把语音文案显示为正文，闭合后自动归位。
+  if (closeIndex === -1) return { speech: null, body: trimmed.slice(SPEECH_MARKER_OPEN.length).replace(/^\s+/, "") };
   const speech = trimmed.slice(SPEECH_MARKER_OPEN.length, closeIndex).trim();
   const body = trimmed.slice(closeIndex + SPEECH_MARKER_CLOSE.length).replace(/^\s+/, "");
   return { speech: speech || null, body };
@@ -434,6 +436,11 @@ export function ChatPanel({
         return;
       }
       if (activeRequestIdRef.current === null) return;
+      if (event.type === "message.complete") {
+        void invoke("diag_frontend_log", {
+          message: `message.complete replyLen=${activeReplyTextRef.current.trim().length}`,
+        }).catch(() => {});
+      }
       const requestId = activeRequestIdRef.current;
       if (event.type !== "gateway.connected" && event.type !== "gateway.disconnected") {
         setLastProgressAt(Date.now());
@@ -510,11 +517,21 @@ export function ChatPanel({
           void invoke("appraise_agent_reply", { assistantReply: reply });
           if (!failed) {
             void invoke("extract_memory_candidates", {
-              hermesSessionId: hermesSessionKeyRef.current,
-              userText: currentUserMessageRef.current,
-              assistantReply: reply,
+              input: {
+                hermesSessionId: hermesSessionKeyRef.current,
+                userText: currentUserMessageRef.current,
+                assistantReply: reply,
+              },
             });
           }
+        } else if (!failed) {
+          // 模型端空完成（如 429 限流三轮重试耗尽后端到端零内容）：不能无声无息，
+          // 把等待气泡换成可操作的错误提示，引导用户稍后重发。
+          setMessages((current) => current.map((message) =>
+            message.id === "assistant-" + requestId && !message.content
+              ? { ...message, role: "error" as const, content: "本轮没有收到回复：模型端调用失败（可能是限流或网络波动）。请稍后重发一次，通常等几十秒即可恢复。" }
+              : message,
+          ));
         }
         showTransientAvatarCue(failed ? "frustrated" : "completed");
         return;
@@ -945,8 +962,10 @@ export function ChatPanel({
       if (requestsMemoryContext(message)) {
         try {
           const memoryContextPack = await invoke<{ promptInjection: string }>("build_hermes_memory_context", {
-            hermesSessionId: hermesSessionKeyRef.current,
-            userText: message,
+            input: {
+              hermesSessionId: hermesSessionKeyRef.current,
+              userText: message,
+            },
           });
           hermesPrompt = buildMemoryAwarePrompt(hermesPrompt, memoryContextPack);
         } catch {
