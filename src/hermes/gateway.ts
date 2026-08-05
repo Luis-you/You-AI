@@ -39,6 +39,8 @@ class HermesGateway {
   private static readonly HEARTBEAT_INTERVAL_MS = 30_000;
   private static readonly HEARTBEAT_TIMEOUT_MS = 10_000;
   private static readonly MAX_BACKOFF_MS = 30_000;
+  /** 挂起提交在 N 毫秒内收不到任何事件帧，判定事件通道坏死（请求有响应、事件不推送），强制重连触发 resync 结算。 */
+  private static readonly STALE_EVENT_TIMEOUT_MS = 60_000;
   private socket: WebSocket | null = null;
   private connecting: Promise<void> | null = null;
   private nextId = 1;
@@ -51,6 +53,7 @@ class HermesGateway {
   private reconnectAttempts = 0;
   private reattaching = false;
   private heartbeatTimer: number | null = null;
+  private staleEventTimer: number | null = null;
 
   onEvent(listener: (event: HermesGatewayEvent) => void) {
     this.listeners.add(listener);
@@ -70,12 +73,39 @@ class HermesGateway {
         completion?.resolve();
       }
       this.completions.delete(event.sessionId ?? "");
+      this.syncStaleEventWatchdog();
     }
     if (event.type === "error") {
       const completion = this.completions.get(event.sessionId ?? "");
       completion?.reject(new Error(String(event.payload.message ?? "Hermes Agent 执行失败。")));
       this.completions.delete(event.sessionId ?? "");
+      this.syncStaleEventWatchdog();
     }
+  }
+
+  // 事件通道坏死检测：心跳只能发现「请求无响应」的半开连接；若运行时内部重启了 agent，
+  // 旧连接的请求仍被应答但事件不再推送（提交永久悬挂、界面卡加载）。此时强制关闭
+  // 连接走重连流程，resyncCompletions 会用 session.info 结算挂起提交并通知界面重拉历史。
+  private syncStaleEventWatchdog() {
+    if (this.completions.size > 0) {
+      if (this.staleEventTimer === null) {
+        this.staleEventTimer = window.setTimeout(() => {
+          this.staleEventTimer = null;
+          if (this.socket?.readyState === WebSocket.OPEN) this.socket.close();
+        }, HermesGateway.STALE_EVENT_TIMEOUT_MS);
+      }
+    } else if (this.staleEventTimer !== null) {
+      window.clearTimeout(this.staleEventTimer);
+      this.staleEventTimer = null;
+    }
+  }
+
+  private noteEventReceived() {
+    if (this.staleEventTimer !== null) {
+      window.clearTimeout(this.staleEventTimer);
+      this.staleEventTimer = null;
+    }
+    this.syncStaleEventWatchdog();
   }
 
   private async config(): Promise<GatewayConfig> {
@@ -90,6 +120,7 @@ class HermesGateway {
     if (completion) {
       this.completions.delete(previous);
       this.completions.set(sessionId, completion);
+      this.syncStaleEventWatchdog();
     }
   }
 
@@ -152,6 +183,7 @@ class HermesGateway {
           ?? (status ? /(?:active|running|busy|streaming)/.test(status) : true);
         if (!active) {
           this.completions.delete(sessionId);
+          this.syncStaleEventWatchdog();
           completion.resolve();
           this.emit({ type: "gateway.session_sync", sessionId, payload: {} });
         }
@@ -239,6 +271,8 @@ class HermesGateway {
       return;
     }
     if (frame.method === "event" && frame.params?.type) {
+      // 收到任何事件帧都说明事件通道活着：重置看门狗。
+      this.noteEventReceived();
       this.emit({ type: frame.params.type, sessionId: frame.params.session_id, payload: frame.params.payload ?? {} });
     }
   }
@@ -278,15 +312,49 @@ class HermesGateway {
   async submit(
     key: string,
     text: string,
-    onSessionReady?: (persistentSessionId: string) => void,
+    onSessionReady?: (persistentSessionId: string, sessionId: string) => void,
   ): Promise<string> {
+    // Hermes 运行时的 agent 会在空闲约 30-60s 后自动关闭（agent_close）；事件订阅只覆盖
+    // agent 存活期内的连接，旧连接在 agent 重启后请求照常应答（心跳/session 列表都通）
+    // 但收不到事件帧（message.delta/complete 丢失，回复完成却无气泡无语音）。
+    // 提交前旋转连接：新连接会被纳入（懒启动的）当前 agent 的订阅，本轮事件必达。
+    await this.rotateConnection();
     const sessionId = await this.ensureSession(key);
     const persistentSessionId = this.persistentSessions.get(key) ?? sessionId;
-    onSessionReady?.(persistentSessionId);
+    // 回调同时给持久 ID（会话列表/历史用）与运行时短 ID（WS 事件 sessionId 用，
+    // 用于识别事件归属的请求）。
+    onSessionReady?.(persistentSessionId, sessionId);
     const finished = new Promise<void>((resolve, reject) => this.completions.set(sessionId, { resolve, reject }));
+    this.syncStaleEventWatchdog();
     await this.request("prompt.submit", { session_id: sessionId, text });
     await finished;
     return persistentSessionId;
+  }
+
+  // 断开旧连接并立即建新连接（不经过退避重连路径）。旧连接的 handler 先摘除，
+  // 避免其 onclose 触发 scheduleReconnect 产生并发连接。
+  private async rotateConnection(): Promise<void> {
+    if (this.connecting) {
+      try {
+        await this.connecting;
+      } catch {
+        // 连接失败：submit 的 request() 会再走 connect() 重试。
+      }
+      return;
+    }
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+    const previous = this.socket;
+    this.socket = null;
+    previous.onclose = null;
+    previous.onmessage = null;
+    previous.onerror = null;
+    previous.close();
+    this.reconnectAttempts = 0;
+    try {
+      await this.connect();
+    } catch {
+      this.scheduleReconnect();
+    }
   }
 
   async interrupt(key: string) {
@@ -300,6 +368,7 @@ class HermesGateway {
     const completion = this.completions.get(sessionId);
     if (!completion) return;
     this.completions.delete(sessionId);
+    this.syncStaleEventWatchdog();
     completion.reject(new Error(reason));
   }
 

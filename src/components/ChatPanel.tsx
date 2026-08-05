@@ -106,6 +106,10 @@ type ChatPanelProps = {
   clickThrough?: boolean;
   onAvatarCueChange: (cue: AvatarCue) => void;
   onSpeechLevelChange: (level: number | null) => void;
+  /** 桌宠窗口（quick 变体）每轮回复完成后回调压缩文案，用于气泡展示。 */
+  onPetReply?: (text: string) => void;
+  /** 桌宠窗口（quick 变体）提交/回复失败时回调错误文案（quick 无消息流，必须可见呈现）。 */
+  onPetError?: (text: string) => void;
 };
 const STALL_NOTICE_MS = 45_000;
 
@@ -213,12 +217,24 @@ const SPEECH_DIRECT_LIMIT = 120;
 const SPEECH_MARKER_OPEN = "[YOU_AI_SPEECH]";
 const SPEECH_MARKER_CLOSE = "[/YOU_AI_SPEECH]";
 
+// 模型偶发的标记变体统一归一：[YOU_AI-SPEECH]（连字符）按 [YOU_AI_SPEECH]（下划线）处理，
+// 避免变体格式导致整条回复的标记字面量裸露在气泡/正文里。
+function normalizeSpeechMarkerText(text: string): string {
+  return text.replace(/YOU_AI-SPEECH/g, "YOU_AI_SPEECH");
+}
+
+// 显示层兜底：正文里残留的标记字面量一律剥掉（流式期间未闭合、模型写错格式等），
+// 防止 [YOU_AI_SPEECH] 这类字面量出现在气泡、聊天正文或 TTS 播报中。
+function stripMarkerLiterals(text: string): string {
+  return text.replace(/\[\/?YOU_AI_SPEECH\]/g, "");
+}
+
 // 主模型按 SOUL 规则在回复开头输出 [YOU_AI_SPEECH]播报文案[/YOU_AI_SPEECH]，
 // 标记闭合即可提前触发 TTS（正文还在生成），显示层则只保留正文。
 function splitSpeechMarker(text: string): { speech: string | null; body: string } {
-  const trimmed = text.trimStart();
+  const trimmed = normalizeSpeechMarkerText(text).trimStart();
   if (SPEECH_MARKER_OPEN.startsWith(trimmed)) return { speech: null, body: "" };
-  if (!trimmed.startsWith(SPEECH_MARKER_OPEN)) return { speech: null, body: text };
+  if (!trimmed.startsWith(SPEECH_MARKER_OPEN)) return { speech: null, body: stripMarkerLiterals(trimmed) };
   const closeIndex = trimmed.indexOf(SPEECH_MARKER_CLOSE);
   if (closeIndex === -1) {
     // 未闭合标记是模型格式错误，两种变体：
@@ -231,30 +247,53 @@ function splitSpeechMarker(text: string): { speech: string | null; body: string 
     if (secondOpen !== -1 && secondOpen <= SPEECH_DIRECT_LIMIT) {
       const speech = trimmed.slice(SPEECH_MARKER_OPEN.length, secondOpen).trim();
       const body = trimmed.slice(secondOpen + SPEECH_MARKER_OPEN.length).replace(/^\s+/, "");
-      return { speech: stripMarkerTokens(speech), body };
+      return { speech: stripMarkerTokens(speech), body: stripMarkerLiterals(body) };
     }
     const rest = trimmed.slice(SPEECH_MARKER_OPEN.length).replace(/^\s+/, "");
     const paragraphBreak = rest.search(/\n\s*\n/);
     if (paragraphBreak > 0 && paragraphBreak <= SPEECH_DIRECT_LIMIT) {
       const speech = rest.slice(0, paragraphBreak).trim();
       const body = rest.slice(paragraphBreak).replace(/^\s+/, "");
-      return { speech: stripMarkerTokens(speech), body };
+      return { speech: stripMarkerTokens(speech), body: stripMarkerLiterals(body) };
     }
-    return { speech: null, body: rest };
+    return { speech: null, body: stripMarkerLiterals(rest) };
   }
   const speech = trimmed.slice(SPEECH_MARKER_OPEN.length, closeIndex).trim();
   const body = trimmed.slice(closeIndex + SPEECH_MARKER_CLOSE.length).replace(/^\s+/, "");
-  return { speech: stripMarkerTokens(speech), body };
+  return { speech: stripMarkerTokens(speech), body: stripMarkerLiterals(body) };
 }
 
 // 防御性清理：语音文案尾部残留的标记字面量（[YOU_AI_SPEECH] / [/YOU_AI_SPEECH]）
 // 会被 TTS 念成字母，一律剥掉。
 function stripMarkerTokens(speech: string): string {
-  return speech.replace(/\[\/?YOU_AI_SPEECH\]\s*$/g, "").trim();
+  return speech.replace(/\[\/?YOU_AI[-_]?SPEECH\]\s*$/g, "").trim();
+}
+
+// 按 Unicode 码点截断（避免切碎 emoji 代理对），超长加省略号。
+function truncateCodePoints(text: string, limit: number): string {
+  const units = Array.from(text);
+  return units.length > limit ? `${units.slice(0, limit).join("")}…` : text;
+}
+
+// 桌宠气泡文案：优先用语音播报文案（覆盖关键结论），无标记时清洗正文；
+// 均按 80 字截断，详细内容引导去聊天窗查看。
+function petBubbleText(reply: string): string | null {
+  const trimmed = reply.trim();
+  if (!trimmed) return null;
+  const marker = splitSpeechMarker(trimmed);
+  if (marker.speech) return truncateCodePoints(marker.speech, 80);
+  // 未闭合标记且无正文（裸 [YOU_AI_SPEECH]）时回退原文会带出标记字面量，剥掉后再用。
+  const rawFallback = stripMarkerLiterals((marker.body || trimmed).replace(SPEECH_MARKER_OPEN, "")).trim();
+  if (!rawFallback) return null;
+  const cleaned = cleanReplyForSpeech(rawFallback).trim();
+  if (!cleaned) return null;
+  return truncateCodePoints(cleaned, 80);
 }
 
 function cleanReplyForSpeech(text: string): string {
-  let value = text;
+  let value = normalizeSpeechMarkerText(text);
+  // 标记字面量先剥掉，防止模型把 [YOU_AI_SPEECH] 之类写进正文被 TTS 念成字母。
+  value = stripMarkerLiterals(value);
   value = value.replace(/```[\s\S]*?```/g, "，一段代码，");
   value = value.replace(/`([^`]*)`/g, "$1");
   value = value.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
@@ -282,6 +321,8 @@ export function ChatPanel({
   clickThrough = false,
   onAvatarCueChange,
   onSpeechLevelChange,
+  onPetReply,
+  onPetError,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -312,6 +353,9 @@ export function ChatPanel({
   const feedRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const activeRequestIdRef = useRef<string | null>(null);
+  // 本轮请求对应的 Hermes 会话 id（submit 回调时记录）：complete 事件携带
+  // sessionId，可据此识别迟到的旧请求事件，防止旧回复被喂进气泡。
+  const activeRequestSessionIdRef = useRef<string | null>(null);
   const activeConversationIdRef = useRef<string | null>(null);
   const selectionInFlightRef = useRef(false);
   const activeReplyTextRef = useRef("");
@@ -585,11 +629,25 @@ export function ChatPanel({
         } else if (!failed) {
           // 模型端空完成（如 429 限流三轮重试耗尽后端到端零内容）：不能无声无息，
           // 把等待气泡换成可操作的错误提示，引导用户稍后重发。
+          const emptyReplyText = "本轮没有收到回复：模型端调用失败（可能是限流或网络波动）。请稍后重发一次，通常等几十秒即可恢复。";
           setMessages((current) => current.map((message) =>
             message.id === "assistant-" + requestId && !message.content
-              ? { ...message, role: "error" as const, content: "本轮没有收到回复：模型端调用失败（可能是限流或网络波动）。请稍后重发一次，通常等几十秒即可恢复。" }
+              ? { ...message, role: "error" as const, content: emptyReplyText }
               : message,
           ));
+          if (variant === "quick" && onPetError) {
+            onPetError(emptyReplyText);
+          }
+        }
+        if (variant === "quick" && onPetReply && !failed) {
+          // 桌宠气泡：回复完成后把压缩文案交给桌宠窗口显示（优先语音播报文案）。
+          // 会话身份守卫：取消旧请求后迟到的成功态 complete（sessionId 不匹配）
+          // 属于旧请求，不喂气泡，避免显示过期内容。
+          const eventSessionId = event.sessionId;
+          if (!eventSessionId || eventSessionId === activeRequestSessionIdRef.current) {
+            const bubbleText = petBubbleText(activeReplyTextRef.current);
+            if (bubbleText) onPetReply(bubbleText);
+          }
         }
         showTransientAvatarCue(failed ? "frustrated" : "completed");
         return;
@@ -1078,10 +1136,14 @@ export function ChatPanel({
       const persistentSessionId = await hermesGateway.submit(
         hermesSessionKeyRef.current,
         hermesPrompt,
-        (sessionId) => {
-          activeHermesConversationId = sessionId;
-          setActiveConversationId(sessionId);
-          void invoke("select_active_hermes_conversation", { conversationId: sessionId, isStreaming: true });
+        (persistentId, shortSessionId) => {
+          activeHermesConversationId = persistentId;
+          // 事件归属守卫用运行时短会话 ID：WS 事件的 sessionId 是短 ID（如 433dda15），
+          // 而持久 ID（20260804_...）只用于会话列表/历史。两者不相等会导致
+          // onPetReply 的迟到事件守卫永远拦截气泡，必须用短 ID 比对。
+          activeRequestSessionIdRef.current = shortSessionId ?? null;
+          setActiveConversationId(persistentId);
+          void invoke("select_active_hermes_conversation", { conversationId: persistentId, isStreaming: true });
         },
       );
       if (activeRequestIdRef.current !== requestId) return;
@@ -1112,13 +1174,18 @@ export function ChatPanel({
     } catch (error) {
       if (activeRequestIdRef.current !== requestId) return;
       showTransientAvatarCue("frustrated");
+      const failureText = describeFailure(error);
       setMessages((current) =>
         current.map((item) =>
           item.id === "assistant-" + requestId
-            ? { ...item, role: "error", content: describeFailure(error) }
+            ? { ...item, role: "error", content: failureText }
             : item,
         ),
       );
+      if (variant === "quick" && onPetError) {
+        // quick 无消息流：提交失败必须可见呈现，否则用户看到的是「一点反应都没有」。
+        onPetError(failureText);
+      }
     } finally {
       if (activeHermesConversationId) {
         void invoke("select_active_hermes_conversation", {

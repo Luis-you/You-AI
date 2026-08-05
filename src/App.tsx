@@ -48,6 +48,13 @@ type CronReminder = {
   scheduledAtMs: number;
 };
 
+// 桌宠气泡单槽位：主动提醒 / 定时提醒 / 聊天回复 / 出错提示共用，last-wins 顶替。
+type PetBubble =
+  | { kind: "proactive"; id: string; message: string; contextSummary?: string | null }
+  | { kind: "cron"; jobId: string; jobName: string; prompt: string; scheduledAtMs: number }
+  | { kind: "reply"; text: string }
+  | { kind: "error"; text: string };
+
 function describeSnapshot(runtime: PerceptionRuntime): string {
   const safety = runtime.snapshot?.safety;
   if (!safety) return "按需 · 点击观察";
@@ -134,9 +141,8 @@ function PetWindow() {
     visionError: null,
   });
   const [isChangingPerception, setIsChangingPerception] = useState(false);
-  const [proactivePrompt, setProactivePrompt] = useState<ProactivePrompt | null>(null);
-  const [cronReminder, setCronReminder] = useState<CronReminder | null>(null);
-  const cronReminderTimerRef = useRef<number | null>(null);
+  const [petBubble, setPetBubble] = useState<PetBubble | null>(null);
+  const petBubbleTimerRef = useRef<number | null>(null);
   const nativeRuntime = isTauri();
   const live2dStatusLabel =
     live2dStatus === "ready"
@@ -186,7 +192,11 @@ function PetWindow() {
     const poll = () => {
       void invoke<ProactivePrompt | null>("poll_proactive_prompt")
         .then((prompt) => {
-          if (!disposed && prompt) setProactivePrompt(prompt);
+          if (disposed || !prompt) return;
+          showPetBubble(
+            { kind: "proactive", id: prompt.id, message: prompt.message, contextSummary: prompt.contextSummary },
+            0,
+          );
         })
         .catch(() => {
           // 主动交流不可用时静默降级，不能影响桌宠主窗口。
@@ -296,18 +306,17 @@ function PetWindow() {
     let disposed = false;
     void listen<CronReminder>("cron-reminder", ({ payload }) => {
       if (disposed) return;
-      setCronReminder(payload);
-      if (cronReminderTimerRef.current) window.clearTimeout(cronReminderTimerRef.current);
-      cronReminderTimerRef.current = window.setTimeout(() => {
-        if (!disposed) setCronReminder(null);
-      }, 30_000);
+      showPetBubble(
+        { kind: "cron", jobId: payload.jobId, jobName: payload.jobName, prompt: payload.prompt, scheduledAtMs: payload.scheduledAtMs },
+        30_000,
+      );
     }).then((unlisten) => {
       if (disposed) unlisten();
     });
 
     return () => {
       disposed = true;
-      if (cronReminderTimerRef.current) window.clearTimeout(cronReminderTimerRef.current);
+      if (petBubbleTimerRef.current) window.clearTimeout(petBubbleTimerRef.current);
     };
   }, [nativeRuntime]);
 
@@ -348,12 +357,12 @@ function PetWindow() {
         enabled: !clickThrough,
       });
       setClickThrough(enabled);
-      if (enabled && proactivePrompt) {
+      if (enabled && petBubble?.kind === "proactive") {
         void invoke<boolean>("respond_to_proactive_prompt", {
-          promptId: proactivePrompt.id,
+          promptId: petBubble.id,
           feedback: "dismiss",
         });
-        setProactivePrompt(null);
+        dismissPetBubble();
       }
       setWindowError(null);
     } catch {
@@ -368,30 +377,58 @@ function PetWindow() {
   };
 
   const respondToProactivePrompt = async (feedback: "dismiss" | "open_chat") => {
-    const prompt = proactivePrompt;
+    const prompt = petBubble?.kind === "proactive" ? petBubble : null;
     if (!prompt) return;
+
+    // 按身份清理：往返期间新到的 cron/reply 气泡不应被这次响应误清。
+    const clearPrompt = () => {
+      if (petBubbleTimerRef.current) {
+        window.clearTimeout(petBubbleTimerRef.current);
+        petBubbleTimerRef.current = null;
+      }
+      setPetBubble((current) => (current === prompt ? null : current));
+    };
 
     try {
       const accepted = await invoke<boolean>("respond_to_proactive_prompt", {
         promptId: prompt.id,
         feedback,
       });
-      setProactivePrompt(null);
+      clearPrompt();
       if (accepted && feedback === "open_chat") {
         await invoke("open_chat_window");
       }
     } catch {
-      setProactivePrompt(null);
+      clearPrompt();
       setWindowError("无法处理主动提醒，已保持安静。");
     }
   };
 
-  const dismissCronReminder = () => {
-    setCronReminder(null);
-    if (cronReminderTimerRef.current) {
-      window.clearTimeout(cronReminderTimerRef.current);
-      cronReminderTimerRef.current = null;
+  const openChatWindow = () => {
+    invoke("open_chat_window").catch(() => setWindowError("无法打开聊天窗口"));
+  };
+
+  const showPetBubble = (bubble: PetBubble, dismissMs: number) => {
+    // 先清旧定时器再设置新状态：保证「上一个气泡的定时器总是先死」。
+    if (petBubbleTimerRef.current) {
+      window.clearTimeout(petBubbleTimerRef.current);
+      petBubbleTimerRef.current = null;
     }
+    setPetBubble(bubble);
+    if (dismissMs > 0) {
+      petBubbleTimerRef.current = window.setTimeout(() => {
+        petBubbleTimerRef.current = null;
+        setPetBubble((current) => (current === bubble ? null : current));
+      }, dismissMs);
+    }
+  };
+
+  const dismissPetBubble = () => {
+    if (petBubbleTimerRef.current) {
+      window.clearTimeout(petBubbleTimerRef.current);
+      petBubbleTimerRef.current = null;
+    }
+    setPetBubble(null);
   };
 
   const completePerceptionOnboarding = async (mode: PerceptionMode) => {
@@ -527,23 +564,40 @@ function PetWindow() {
           </span>
         </button>
 
-        {proactivePrompt && (
-          <section className="proactive-prompt" role="status" aria-live="polite">
-            <span>阿洛娜的小提醒</span>
-            <p>{proactivePrompt.message}</p>
+        {petBubble && (
+          <section className={`pet-bubble pet-bubble--${petBubble.kind}`} role="status" aria-live="polite">
+            <span>
+              {petBubble.kind === "proactive"
+                ? "阿洛娜的小提醒"
+                : petBubble.kind === "cron"
+                  ? "定时提醒"
+                  : petBubble.kind === "reply"
+                    ? "阿洛娜说"
+                    : "出错了"}
+            </span>
+            <p>
+              {petBubble.kind === "reply" || petBubble.kind === "error"
+                ? petBubble.text
+                : petBubble.kind === "cron"
+                  ? petBubble.prompt
+                  : petBubble.message}
+            </p>
             <footer>
-              <button type="button" onClick={() => void respondToProactivePrompt("dismiss")}>稍后</button>
-              <button type="button" onClick={() => void respondToProactivePrompt("open_chat")}>去聊天</button>
-            </footer>
-          </section>
-        )}
-
-        {cronReminder && (
-          <section className="cron-reminder" role="status" aria-live="polite">
-            <span>定时提醒</span>
-            <p>{cronReminder.prompt}</p>
-            <footer>
-              <button type="button" onClick={dismissCronReminder}>知道了</button>
+              {petBubble.kind === "proactive" && (
+                <>
+                  <button type="button" onClick={() => void respondToProactivePrompt("dismiss")}>稍后</button>
+                  <button type="button" onClick={() => void respondToProactivePrompt("open_chat")}>去聊天</button>
+                </>
+              )}
+              {(petBubble.kind === "cron" || petBubble.kind === "error") && (
+                <button type="button" onClick={dismissPetBubble}>知道了</button>
+              )}
+              {petBubble.kind === "reply" && (
+                <>
+                  <button type="button" onClick={dismissPetBubble}>知道了</button>
+                  <button type="button" onClick={openChatWindow}>去聊天</button>
+                </>
+              )}
             </footer>
           </section>
         )}
@@ -563,6 +617,8 @@ function PetWindow() {
           clickThrough={clickThrough}
           onAvatarCueChange={setAvatarCue}
           onSpeechLevelChange={setSpeechLevel}
+          onPetReply={(text) => showPetBubble({ kind: "reply", text }, 60_000)}
+          onPetError={(text) => showPetBubble({ kind: "error", text }, 30_000)}
         />
       </main>
 

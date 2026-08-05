@@ -165,26 +165,57 @@ button {
 .perception-trigger--visual_understanding { border-color: rgb(82 125 181 / 55%); background: rgb(230 242 255 / 94%); color: #3e6fae; }
 .perception-trigger--disabled { color: #777771; }
 
-.proactive-prompt {
+/* 桌宠气泡（单槽位：主动提醒 / 定时提醒 / 聊天回复，last-wins） */
+.pet-bubble {
   position: absolute;
   right: 8px;
   bottom: 80px;
-  z-index: 5;
+  z-index: 6;
   width: min(252px, calc(100% - 18px));
   padding: 11px 12px;
-  border: 1px solid rgb(125 117 177 / 28%);
+  border: 1px solid;
   border-radius: 12px;
-  background: rgb(251 250 255 / 94%);
-  box-shadow: 0 10px 25px rgb(67 57 111 / 18%);
-  color: #4a4664;
+  background: rgb(248 252 255 / 95%);
+  box-shadow: 0 10px 25px rgb(22 51 77 / 18%);
 }
 
-.proactive-prompt > span { color: #8072aa; font-size: 10px; font-weight: 800; }
-.proactive-prompt p { margin: 4px 0 9px; font-size: 12px; line-height: 1.55; }
-.proactive-prompt footer { display: flex; justify-content: flex-end; gap: 7px; }
-.proactive-prompt button { min-height: 26px; padding: 0 8px; border: 1px solid #d4cdeb; border-radius: 7px; background: #f6f3ff; color: #665a91; font: inherit; font-size: 10px; font-weight: 700; cursor: pointer; }
-.proactive-prompt button:last-child { border-color: #887aba; background: #887aba; color: #fff; }
-.proactive-prompt button:hover, .proactive-prompt button:focus-visible { filter: brightness(.97); outline: 2px solid rgb(136 122 186 / 22%); outline-offset: 1px; }
+.pet-bubble > span { font-size: 10px; font-weight: 800; letter-spacing: .06em; }
+.pet-bubble p { margin: 4px 0 9px; font-size: 12px; line-height: 1.55; }
+.pet-bubble footer { display: flex; justify-content: flex-end; gap: 7px; }
+.pet-bubble button {
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pet-bubble button:hover, .pet-bubble button:focus-visible { filter: brightness(.97); outline: 2px solid rgb(22 118 191 / 22%); outline-offset: 1px; }
+
+.pet-bubble--proactive { border-color: rgb(125 117 177 / 28%); background: rgb(251 250 255 / 94%); color: #4a4664; }
+.pet-bubble--proactive > span { color: #8072aa; }
+.pet-bubble--proactive button { border-color: #d4cdeb; background: #f6f3ff; color: #665a91; }
+.pet-bubble--proactive button:last-child { border-color: #887aba; background: #887aba; color: #fff; }
+.pet-bubble--proactive button:hover, .pet-bubble--proactive button:focus-visible { outline-color: rgb(136 122 186 / 22%); }
+
+.pet-bubble--cron { border-color: rgb(22 118 191 / 30%); background: rgb(248 252 255 / 95%); color: #26475e; }
+.pet-bubble--cron > span { color: #1676bf; }
+.pet-bubble--cron button { border-color: #1676bf; background: #1676bf; color: #fff; }
+.pet-bubble--cron button:hover, .pet-bubble--cron button:focus-visible { background: #125d98; }
+
+.pet-bubble--reply { border-color: rgb(45 138 85 / 30%); background: rgb(248 253 250 / 95%); color: #234e38; }
+.pet-bubble--reply > span { color: #2d8a55; }
+.pet-bubble--reply button { border-color: #d3e6d9; background: #eff7f1; color: #2d6b46; }
+.pet-bubble--reply button:last-child { border-color: #2d8a55; background: #2d8a55; color: #fff; }
+.pet-bubble--reply button:hover, .pet-bubble--reply button:focus-visible { outline-color: rgb(45 138 85 / 22%); }
+
+.pet-bubble--error { border-color: rgb(201 92 82 / 32%); background: rgb(254 249 248 / 95%); color: #6b3029; }
+.pet-bubble--error > span { color: #c95c52; }
+.pet-bubble--error button { border-color: #e7c3be; background: #fbe9e6; color: #a03f35; }
+.pet-bubble--error button:last-child { border-color: #c95c52; background: #c95c52; color: #fff; }
+.pet-bubble--error button:hover, .pet-bubble--error button:focus-visible { outline-color: rgb(201 92 82 / 22%); }
 
 .status-dot {
   width: 6px;
@@ -3859,36 +3890,7 @@ h1 {
 .usage-failures em { color: #718896; font-size: 10px; font-style: normal; font-variant-numeric: tabular-nums; }
 .usage-empty-note { margin: 12px 0 0; color: #718896; font-size: 11px; }
 
-/* 定时提醒（桌面端自投递） */
-.cron-reminder {
-  position: absolute;
-  right: 8px;
-  bottom: 80px;
-  z-index: 6;
-  width: min(252px, calc(100% - 18px));
-  padding: 11px 12px;
-  border: 1px solid rgb(22 118 191 / 30%);
-  border-radius: 12px;
-  background: rgb(248 252 255 / 95%);
-  box-shadow: 0 10px 25px rgb(22 51 77 / 18%);
-  color: #26475e;
-}
-.cron-reminder > span { color: #1676bf; font-size: 10px; font-weight: 800; letter-spacing: .06em; }
-.cron-reminder p { margin: 4px 0 9px; font-size: 12px; line-height: 1.55; }
-.cron-reminder footer { display: flex; justify-content: flex-end; }
-.cron-reminder button {
-  min-height: 26px;
-  padding: 0 10px;
-  border: 1px solid #1676bf;
-  border-radius: 7px;
-  background: #1676bf;
-  color: #fff;
-  font: inherit;
-  font-size: 10px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.cron-reminder button:hover, .cron-reminder button:focus-visible { background: #125d98; outline: 2px solid rgb(22 118 191 / 22%); outline-offset: 1px; }
+/* 定时提醒（桌面端自投递）已并入 .pet-bubble 单槽位（.pet-bubble--cron） */
 .chat-bubble--cron { border: 1px solid #b9d2df; background: #f2f8fb; color: #26475e; box-shadow: 3px 3px 0 #e0f1f7; }
 .chat-bubble__cron-tag {
   display: inline-block;
