@@ -1,8 +1,9 @@
-pub mod embeddings;
+﻿pub mod embeddings;
+mod agent;
+mod agent_tools;
 mod cron_delivery;
 mod emotion;
 mod emotion_appraisal;
-mod hermes_runtime;
 mod local_model;
 mod local_model_protocol;
 mod local_tts_runtime;
@@ -1093,6 +1094,208 @@ fn memory_extraction_config(
     })
 }
 
+/// 自研 Agent 内核（rig）配置：复用 code 路由（与记忆提炼/播报精炼同源）。
+fn agent_config(
+    state: &ProviderState,
+    storage: std::sync::Arc<storage::Storage>,
+) -> Result<agent::AgentConfig, String> {
+    let settings = state.settings.lock().expect("provider settings lock");
+    let route = settings.model_routes.code.clone();
+    let model = route
+        .model
+        .clone()
+        .ok_or_else(|| "Agent 模型未配置，请在设置中启用。".to_string())?;
+    let api_key = route_api_key(ModelRouteId::Code, &route)?.0;
+    Ok(agent::AgentConfig {
+        base_url: route.base_url,
+        auth_mode: route.auth_mode,
+        api_key,
+        model,
+        custom_instructions: settings.custom_instructions.clone(),
+        tavily_api_key: settings.tavily_api_key.clone(),
+        command_mode: settings.agent_permissions.command_mode,
+        storage,
+    })
+}
+
+#[tauri::command]
+async fn agent_submit(
+    app: tauri::AppHandle,
+    provider_state: State<'_, ProviderState>,
+    storage_state: State<'_, StorageState>,
+    agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+    key: String,
+    text: String,
+    storage_text: String,
+) -> Result<String, String> {
+    let storage = storage_state.0.as_ref().map_err(Clone::clone)?.clone();
+    let config = agent_config(&provider_state, storage)?;
+    let engine = agent::AgentEngine::new(app, config, agent_state.inner().clone());
+    engine.submit(key, text, storage_text).await
+}
+
+#[tauri::command]
+fn agent_interrupt(
+    agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+    key: String,
+) -> Result<(), String> {
+    let inner = agent_state.inner.lock().expect("agent state lock");
+    if let Some(runtime) = inner.conversations.get(&key) {
+        if let Some(cancel) = &runtime.cancel {
+            let _ = cancel.send(true);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn agent_approval_respond(
+    agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+    approval_id: String,
+    decision: bool,
+) -> Result<(), String> {
+    let sender = agent_state
+        .approvals
+        .lock()
+        .expect("approvals lock")
+        .remove(&approval_id)
+        .ok_or_else(|| "审批不存在或已过期。".to_string())?;
+    let _ = sender.send(decision);
+    Ok(())
+}
+
+#[tauri::command]
+fn agent_list_conversations(
+    storage_state: State<'_, StorageState>,
+) -> Result<Vec<agent::AgentConversationSummary>, String> {
+    let storage = memory_storage(&storage_state)?;
+    storage
+        .list_conversations(50)
+        .map(|rows| {
+            rows.into_iter()
+                .map(|row| agent::AgentConversationSummary {
+                    id: row.id,
+                    title: row.title,
+                    updated_at: row.updated_at,
+                    last_message_preview: row.last_message_preview,
+                })
+                .collect()
+        })
+}
+
+#[tauri::command]
+fn agent_conversation_history(
+    storage_state: State<'_, StorageState>,
+    conversation_id: String,
+) -> Result<Vec<agent::AgentHistoryMessage>, String> {
+    let storage = memory_storage(&storage_state)?;
+    storage
+        .conversation_history(&conversation_id, 200)
+        .map(|rows| {
+            rows.into_iter()
+                .map(|row| agent::AgentHistoryMessage {
+                    id: row.id,
+                    role: row.role,
+                    content: row.content,
+                    created_at: row.created_at,
+                })
+                .collect()
+        })
+}
+
+#[tauri::command]
+fn agent_close_conversation(
+    agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+    key: String,
+) -> Result<(), String> {
+    let mut inner = agent_state.inner.lock().expect("agent state lock");
+    // 只解绑运行时，不归档（会话切换/新建不应让历史从列表消失）。
+    inner.conversations.remove(&key);
+    if inner.active_key.as_deref() == Some(&key) {
+        inner.active_key = None;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn agent_resume_conversation(
+    app: tauri::AppHandle,
+    provider_state: State<'_, ProviderState>,
+    storage_state: State<'_, StorageState>,
+    agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+    key: String,
+    conversation_id: String,
+) -> Result<(), String> {
+    let storage = storage_state.0.as_ref().map_err(Clone::clone)?.clone();
+    let config = agent_config(&provider_state, storage)?;
+    let engine = agent::AgentEngine::new(app, config, agent_state.inner().clone());
+    engine.resume_conversation(&key, &conversation_id)
+}
+
+#[tauri::command]
+fn agent_delete_conversation(
+    agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+    storage_state: State<'_, StorageState>,
+    conversation_id: String,
+) -> Result<(), String> {
+    let storage = memory_storage(&storage_state)?.clone();
+    let mut inner = agent_state.inner.lock().expect("agent state lock");
+    inner.conversations.retain(|_, runtime| runtime.id != conversation_id);
+    storage.delete_conversation(&conversation_id)
+}
+
+#[tauri::command]
+fn cron_list_jobs(storage_state: State<'_, StorageState>) -> Result<Vec<storage::CronJobRow>, String> {
+    memory_storage(&storage_state)?.list_cron_jobs()
+}
+
+#[tauri::command]
+fn cron_create_job(
+    storage_state: State<'_, StorageState>,
+    input: storage::NewCronJobInput,
+) -> Result<String, String> {
+    memory_storage(&storage_state)?.create_cron_job(storage::NewCronJob {
+        name: input.name.as_deref(),
+        prompt: &input.prompt,
+        schedule_kind: &input.schedule_kind,
+        schedule_value: &input.schedule_value,
+    })
+}
+
+#[tauri::command]
+fn cron_set_enabled(
+    storage_state: State<'_, StorageState>,
+    job_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    memory_storage(&storage_state)?.set_cron_job_enabled(&job_id, enabled)
+}
+
+#[tauri::command]
+fn cron_delete_job(
+    storage_state: State<'_, StorageState>,
+    job_id: String,
+) -> Result<(), String> {
+    memory_storage(&storage_state)?.delete_cron_job(&job_id)
+}
+
+#[tauri::command]
+fn agent_active_conversation(
+    agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+) -> agent::AgentActiveConversation {
+    let inner = agent_state.inner.lock().expect("agent state lock");
+    let conversation_id = inner.active_key.as_deref().and_then(|key| {
+        inner
+            .conversations
+            .get(key)
+            .map(|runtime| runtime.id.clone())
+    });
+    agent::AgentActiveConversation {
+        conversation_id,
+        is_streaming: inner.active_streaming,
+    }
+}
+
 fn mimo_credential() -> Result<keyring::Entry, String> {
     keyring::Entry::new_with_target(
         MIMO_CREDENTIAL_TARGET,
@@ -1312,7 +1515,6 @@ fn emotion_appraisal_config(state: &ProviderState) -> Option<EmotionAppraisalCon
 fn save_model_route(
     app: tauri::AppHandle,
     state: State<'_, ProviderState>,
-    hermes_runtime: State<'_, hermes_runtime::HermesRuntime>,
     input: ModelRouteInput,
 ) -> Result<ProviderSettingsView, String> {
     let route_id = ModelRouteId::parse(&input.route_id)?;
@@ -1354,8 +1556,7 @@ fn save_model_route(
         return Err(error);
     }
 
-    sync_hermes_model_config(&state, &hermes_runtime);
-    hermes_runtime.restart(app);
+    let _ = app;
     Ok(get_provider_settings(state))
 }
 
@@ -1645,13 +1846,10 @@ fn get_custom_instructions(state: State<'_, ProviderState>) -> CustomInstruction
 
 #[tauri::command]
 fn save_custom_instructions(
-    app: tauri::AppHandle,
     state: State<'_, ProviderState>,
-    hermes_runtime: State<'_, hermes_runtime::HermesRuntime>,
     input: CustomInstructionsInput,
 ) -> Result<CustomInstructionsView, String> {
     let instructions = settings::normalize_custom_instructions(&input.instructions)?;
-    let was_running = hermes_runtime.status().running;
     let updated = {
         let persisted = state.settings.lock().expect("custom instructions lock");
         let mut persisted = persisted.clone();
@@ -1659,9 +1857,6 @@ fn save_custom_instructions(
         persisted
     };
     state.persist_settings(updated)?;
-    if was_running {
-        hermes_runtime.restart(app);
-    }
     Ok(get_custom_instructions(state))
 }
 
@@ -2676,75 +2871,6 @@ fn select_agent_workspace_folder() -> Result<Option<String>, String> {
     .map_err(|_| "文件夹选择器线程意外结束。".to_string())?
 }
 
-#[tauri::command]
-fn get_hermes_runtime_status(
-    state: State<'_, hermes_runtime::HermesRuntime>,
-) -> hermes_runtime::HermesRuntimeStatus {
-    state.status()
-}
-
-#[tauri::command]
-fn get_hermes_gateway_config(
-    state: State<'_, hermes_runtime::HermesRuntime>,
-) -> hermes_runtime::HermesGatewayConfig {
-    state.gateway_config()
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HermesDashboardRequestInput {
-    path: String,
-    method: String,
-    body: Option<serde_json::Value>,
-}
-
-#[tauri::command]
-fn hermes_dashboard_request(
-    state: State<'_, hermes_runtime::HermesRuntime>,
-    input: HermesDashboardRequestInput,
-) -> Result<serde_json::Value, String> {
-    state.dashboard_request(&input.path, &input.method, input.body)
-}
-
-#[tauri::command]
-fn start_hermes_runtime(app: tauri::AppHandle) {
-    hermes_runtime::HermesRuntime::start_background(app);
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HermesYoloModeInput {
-    enabled: bool,
-}
-
-#[tauri::command]
-fn set_hermes_yolo_mode(
-    app: tauri::AppHandle,
-    state: State<'_, hermes_runtime::HermesRuntime>,
-    input: HermesYoloModeInput,
-) {
-    state.set_yolo_mode(app, input.enabled);
-}
-
-fn sync_hermes_model_config(
-    provider: &ProviderState,
-    runtime: &hermes_runtime::HermesRuntime,
-) {
-    let route = provider
-        .settings
-        .lock()
-        .expect("provider settings lock")
-        .model_routes
-        .code
-        .clone();
-    let config = route.model.clone().map(|model| hermes_runtime::HermesModelConfig {
-        base_url: route.base_url.clone(),
-        model,
-        api_key: route_api_key(ModelRouteId::Code, &route).ok().and_then(|(key, _)| key),
-    });
-    runtime.set_model_config(config);
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     memory_bridge::diag_log("app startup: diag channel alive");
@@ -2783,10 +2909,10 @@ pub fn run() {
                 .map(Arc::new),
         ))
         .manage(HermesConversationSelection::default())
-        .manage(hermes_runtime::HermesRuntime::default())
         .manage(TtsSynthesisState::default())
         .manage(local_tts_runtime::LocalTtsRuntime::default())
         .manage(local_model::LocalModelState::default())
+        .manage(std::sync::Arc::new(agent::AgentState::default()))
         .manage(cron_delivery::CronDeliveryState::default())
         .plugin(
             tauri_plugin_window_state::Builder::default()
@@ -2824,8 +2950,6 @@ pub fn run() {
                 })
                 .build(app)?;
             let provider = app.state::<ProviderState>();
-            let hermes_runtime = app.state::<hermes_runtime::HermesRuntime>();
-            sync_hermes_model_config(&provider, &hermes_runtime);
             let local_tts_runtime = app.state::<local_tts_runtime::LocalTtsRuntime>();
             let audio = provider.settings.lock().expect("audio settings lock").audio.clone();
             if audio.tts_engine == settings::TtsEngine::LocalCosyVoice {
@@ -2833,14 +2957,25 @@ pub fn run() {
             }
             spawn_assist_scheduler(app.handle().clone());
             cron_delivery::spawn_cron_delivery(app.handle().clone());
-            hermes_runtime::HermesRuntime::start_background(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_emotion_presentation,
             list_memories,
             get_usage_stats,
-            cron_delivery::forget_cron_delivery,
+            cron_list_jobs,
+            cron_create_job,
+            cron_set_enabled,
+            cron_delete_job,
+            agent_submit,
+            agent_interrupt,
+            agent_approval_respond,
+            agent_list_conversations,
+            agent_conversation_history,
+            agent_close_conversation,
+            agent_resume_conversation,
+            agent_delete_conversation,
+            agent_active_conversation,
             get_relationship_state,
             reset_relationship_state,
             correct_memory,
@@ -2856,11 +2991,6 @@ pub fn run() {
             open_chat_window,
             get_active_hermes_conversation,
             select_active_hermes_conversation,
-            get_hermes_runtime_status,
-            get_hermes_gateway_config,
-            hermes_dashboard_request,
-            start_hermes_runtime,
-            set_hermes_yolo_mode,
             select_agent_workspace_folder,
             get_provider_settings,
             save_model_route,

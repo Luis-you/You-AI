@@ -2,8 +2,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { CircleAlert, Hourglass, LoaderCircle, ListTodo } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { listHermesCronJobs, listHermesSessionRows } from "../hermes/dashboard";
-import { hermesGateway } from "../hermes/gateway";
+import { agentClient } from "../hermes/agentClient";
+import { listCronJobs } from "../hermes/cronClient";
 
 type TaskGroup = "working" | "waiting" | "attention";
 
@@ -26,12 +26,6 @@ type PendingApproval = {
 const COLLAPSE_STORAGE_KEY = "you-ai-task-panel-collapsed";
 const APPROVAL_TTL_MS = 5 * 60_000;
 
-function sessionTitle(row: { title?: string; preview?: string; id: string }) {
-  const title = (row.title ?? "").trim();
-  const preview = (row.preview ?? "").trim();
-  return title || preview.slice(0, 24) || `会话 ${row.id.slice(0, 8)}`;
-}
-
 // 借鉴 cc-haha 的桌宠任务面板：按状态分组展示正在进行的工作，
 // 点击行唤起详细聊天窗口并跳到对应会话。
 export function TaskStatusPanel() {
@@ -53,21 +47,20 @@ export function TaskStatusPanel() {
     const rebuild = async () => {
       const next: TaskEntry[] = [];
       try {
-        const rows = await listHermesSessionRows(50);
-        for (const row of rows) {
-          if (row.is_active || row.active) {
-            next.push({
-              id: `session-${row.id}`,
-              group: "working",
-              title: sessionTitle(row),
-              subtitle: "正在处理",
-              conversationId: row.id,
-              streaming: true,
-            });
-          }
+        // 进行中会话：读 Rust 侧活跃状态（自研内核无会话列表级 active 标记）。
+        const active = await agentClient.activeConversation();
+        if (active.isStreaming && active.conversationId) {
+          next.push({
+            id: `session-${active.conversationId}`,
+            group: "working",
+            title: "阿洛娜正在处理",
+            subtitle: "正在处理",
+            conversationId: active.conversationId,
+            streaming: true,
+          });
         }
       } catch {
-        // 会话列表不可用时只展示本窗口已知状态。
+        // 会话状态不可用时只展示本窗口已知状态。
       }
       const now = Date.now();
       for (const [token, approval] of approvalsRef.current) {
@@ -84,15 +77,15 @@ export function TaskStatusPanel() {
         });
       }
       try {
-        const jobs = await listHermesCronJobs();
+        const jobs = await listCronJobs();
         for (const job of jobs) {
-          const status = String(job.last_status ?? "").toLowerCase();
+          const status = String(job.lastStatus ?? "").toLowerCase();
           if (/(?:error|failed|failure)/.test(status)) {
             next.push({
               id: `cron-${job.id}`,
               group: "attention",
               title: job.name || job.prompt || "定时任务",
-              subtitle: job.last_error ? `上次执行失败：${job.last_error.slice(0, 40)}` : "上次执行失败",
+              subtitle: "上次执行失败",
             });
           }
         }
@@ -112,7 +105,7 @@ export function TaskStatusPanel() {
 
   useEffect(() => {
     if (!nativeRuntime) return;
-    return hermesGateway.onEvent((event) => {
+    return agentClient.onEvent((event) => {
       if (event.type === "approval.request") {
         const token = String(event.payload.approval_id ?? event.payload.id ?? event.payload.token ?? "");
         if (!token) return;
@@ -153,6 +146,11 @@ export function TaskStatusPanel() {
   const openEntry = async (entry: TaskEntry) => {
     if (!entry.conversationId) return;
     try {
+      // 先写 Rust 侧活跃会话状态（再 emit 事件），避免聊天窗口尚未挂载时事件丢失。
+      await invoke("select_active_hermes_conversation", {
+        conversationId: entry.conversationId,
+        isStreaming: entry.streaming ?? false,
+      });
       await invoke("open_chat_window");
       await emit("hermes-conversation-selected", {
         conversationId: entry.conversationId,

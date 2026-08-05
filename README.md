@@ -6,15 +6,15 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 ## 当前状态
 
-项目处于 **阶段 7：聊天内 Agent**（代码完成，桌面端到端验收中）。主聊天和任务统一走 Hermes-CN-Core Gateway，设置页可管理工作目录、命令审批、Skills、MCP 和 Cron。桌宠已支持阿洛娜 4.6 Live2D、60 FPS、本地 Whisper PTT、MiMo / 本地 CosyVoice 播报、打断和真实 RMS 口型。settings schema v16 只保留 Agent 推理、视觉、TTS、情绪评估四条实际路由，外加可选的用户自定义附加指令。
+项目处于 **阶段 7：聊天内 Agent**（2026-08-05 已切换为自研 rig 内核，桌面验收进行中）。主聊天和任务由**进程内 Agent 引擎**（rig 0.36 工具循环）承担：设置页可管理工作目录、命令审批和 Cron 定时任务；工具集包括记忆、定时提醒、Tavily 搜索、终端与文件读写。Hermes 运行时/Gateway 已整体移除。桌宠已支持阿洛娜 4.6 Live2D、60 FPS、本地 Whisper PTT、MiMo / 本地 CosyVoice 播报、打断和真实 RMS 口型。settings schema v17 只保留 Agent 推理、视觉、TTS、情绪评估四条实际路由，外加可选的用户自定义附加指令与 Tavily Key。
 
-聊天体验分为桌宠快捷输入和详细聊天窗口。两个窗口共享当前 Hermes Session，支持新建、切换、永久删除、完整消息流、PTT 与 TTS。API Key、`reasoning_content`、原始音频、TTS WAV、情绪评估原文和 Provider 请求/回复正文均不写入项目或 Provider 调用记录。
+聊天体验分为桌宠快捷输入和详细聊天窗口。两个窗口共享当前会话（Tauri 事件广播，无 WS 连接层），支持新建、切换、永久删除、完整消息流、PTT 与 TTS。API Key、`reasoning_content`、原始音频、TTS WAV、情绪评估原文和 Provider 请求/回复正文均不写入项目或 Provider 调用记录。
 
-长期记忆已通过 P7-006 接入 Hermes Session：发送前按用户问题召回最多 6 条符合阈值的有效记忆并注入受控 Context Pack，成功回合后使用 Agent 推理路由异步提炼候选，同时记录候选审计与召回证据。加密存储、列表、纠正、导出、彻底删除及 FTS/BGE 索引维护继续可用；跨会话召回、纠正替换和彻底删除后的端到端桌面验收仍待执行。
+长期记忆已接入 Agent 会话：发送前按用户问题召回最多 6 条符合阈值的有效记忆并注入受控 Context Pack，成功回合后使用 Agent 推理路由异步提炼候选，同时记录候选审计与召回证据。加密存储、列表、纠正、导出、彻底删除及 FTS/BGE 索引维护继续可用；跨会话召回、纠正替换和彻底删除后的端到端桌面验收仍待执行。
 
-阶段 4 已完成代码和单显示器阶段验收。用户在聊天中明确要求查看屏幕、当前窗口、界面或报错时，阿洛娜会先执行一次本地安全检查和视觉理解，再把摘要交给本轮 Hermes 对话；原图不落盘，受阻或失败时不会让 Agent 猜测。真实双屏、负坐标、混合 DPI 与更多第三方密码控件仍列为设备到位后的待验证项。阶段 5 的情绪和主动交流代码已完成，P5-007 桌面人工验收仍待执行。
+阶段 4 已完成代码和单显示器阶段验收。用户在聊天中明确要求查看屏幕、当前窗口、界面或报错时，阿洛娜会先执行一次本地安全检查和视觉理解，再把摘要交给本轮对话；原图不落盘，受阻或失败时不会让 Agent 猜测。真实双屏、负坐标、混合 DPI 与更多第三方密码控件仍列为设备到位后的待验证项。阶段 5 的情绪和主动交流代码已完成，P5-007 桌面人工验收仍待执行。
 
-阶段 6 和 P7-003b 的自制 Agent、Tool Worker、JSON/tool-calling 循环与独立代码面板已被 Hermes 取代并删除，不再作为回退路径。2026-08-01 基线为 Rust 116 passed / 1 ignored，`cargo check` 零警告，前端 TypeScript 与生产构建通过。
+阶段 6 和 P7-003b 的自制 Agent、Tool Worker、JSON/tool-calling 循环与独立代码面板已删除；Hermes 内核（含 Skills/MCP/原生记忆）于 2026-08-05 整体移除，不再作为回退路径。2026-08-05 基线为 Rust 120 passed / 1 ignored，`cargo check` 零错误，前端 TypeScript 与生产构建通过（构建需在 PATH 中提供完整 Win32 Perl，见下文本地开发）。
 
 2026-08-01 起阶段规划调整：**阶段 8 改为「宠物智能」**（主动观察交流、观察上下文进对话、情绪进上下文、观察入口收编），原「巩固与发布」顺延为阶段 9。阶段 8 实施以阶段 7 验收关闭为前置。
 
@@ -28,9 +28,9 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 - 按能力独立配置的 Agent、视觉、TTS 和情绪评估模型路由。
 - Whisper.cpp 本地语音识别。
 - 屏幕按需 / 低频辅助感知、隐私遮罩，以及聊天中的单次视觉问答。
-- SQLite/SQLCipher 长期记忆管理、索引、纠错与删除，以及 Hermes 跨会话召回和回合后候选提炼。
+- SQLite/SQLCipher 长期记忆管理、索引、纠错与删除，以及跨会话召回和回合后候选提炼。
 - PAD 情绪系统和可审计的 Persona 学习。
-- 聊天内任务 Agent：在会话中规划与执行已启用工具；默认目录只提供初始上下文，不是未来能力边界。
+- 聊天内任务 Agent：在会话中规划与执行已启用工具（记忆/定时提醒/Tavily 搜索/终端/文件）；默认目录只提供初始上下文，不是未来能力边界。
 
 ## 技术方向
 
@@ -40,7 +40,7 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 - SQLite/SQLCipher + FTS5 + `sqlite-vec`
 - Whisper.cpp + BGE-M3 INT8 ONNX
 - Capability-based OpenAI-compatible Provider Adapter
-- Hermes 托管 Runtime、本地 Whisper Worker 和 BGE-M3 索引 Worker
+- 自研 rig Agent 内核（进程内工具循环）、本地 Whisper Worker 和 BGE-M3 索引 Worker
 
 完整设计见 [`YOU_AI_SOLUTION.md`](YOU_AI_SOLUTION.md)。
 
@@ -59,11 +59,9 @@ pnpm tauri dev
 pnpm build
 pnpm tauri build --debug --no-bundle
 cargo test --manifest-path src-tauri/Cargo.toml
-# P0-007：本机临时 Perl + MSVC 环境下的存储 PoC
-powershell -ExecutionPolicy Bypass -File scripts/run-p0-007-storage-poc.ps1
-# P0-008：当前前台窗口内存抓帧、UIA 结构摘要和临时空密码框过滤验证
-powershell -ExecutionPolicy Bypass -File scripts/run-p0-008-perception-poc.ps1 -VerifyPasswordControl
 ```
+
+> 构建前置：vendored OpenSSL 构建需要完整 Win32 Perl。机器上已安装 Strawberry Perl（`D:\SDK\perl\perl\bin`，已加入用户 PATH）；Git 自带的 msys Perl 缺少核心模块且被 OpenSSL Configure 拒绝，不能替代。
 
 ## 文档阅读顺序
 

@@ -25,9 +25,12 @@ pub(crate) struct PersistedSettings {
     pub(crate) perception: PerceptionSettings,
     pub(crate) proactive: ProactiveSettings,
     pub(crate) agent_permissions: AgentPermissionsSettings,
-    /// 用户在设置中自定义的附加系统指令，作为阿洛娜人格层的补充注入 Hermes SOUL.md。
+    /// 用户在设置中自定义的附加系统指令，作为阿洛娜人格层的补充注入 Agent 系统提示。
     /// 非敏感数据，保存在 settings.json；为空时不注入。
     pub(crate) custom_instructions: Option<String>,
+    /// Tavily 搜索 API Key（web_search/web_extract 工具用）。非敏感数据，保存在 settings.json。
+    #[serde(default)]
+    pub(crate) tavily_api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -139,6 +142,7 @@ impl Default for PersistedSettings {
             proactive: ProactiveSettings::default(),
             agent_permissions: AgentPermissionsSettings::default(),
             custom_instructions: None,
+        tavily_api_key: None,
         }
     }
 }

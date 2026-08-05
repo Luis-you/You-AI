@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection};
+﻿use rusqlite::{params, Connection};
 
 /// 正式 schema 迁移。每个版本必须保持可重复跳过，并在单独事务中提交。
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -399,6 +399,79 @@ const MIGRATIONS: &[(i64, &str)] = &[
             ON memory_recall_events(memory_id, recalled_at DESC);
         ",
     ),
+    (
+        13,
+        "
+        -- 自研 Agent 内核（rig）会话层：conversations/messages 表从早期设计复活并扩展。
+        -- conversations.key：前端窗口会话键（pet/detail），用于会话复用；
+        -- last_message_preview：会话列表预览。
+        ALTER TABLE conversations ADD COLUMN key TEXT;
+        CREATE UNIQUE INDEX idx_conversations_key
+            ON conversations(key) WHERE key IS NOT NULL;
+        ALTER TABLE conversations ADD COLUMN last_message_preview TEXT;
+
+        -- messages 重建：role 增加 'agent'（工具活动消息），新增 tool_calls_json
+        -- （工具调用记录，供前端活动卡渲染）。
+        ALTER TABLE messages RENAME TO messages_v12;
+
+        CREATE TABLE messages (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'agent', 'system')),
+            content TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'completed'
+                CHECK (status IN ('completed', 'cancelled', 'failed')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            model TEXT,
+            prompt_tokens INTEGER,
+            completion_tokens INTEGER,
+            sequence INTEGER NOT NULL DEFAULT 0,
+            kind TEXT NOT NULL DEFAULT 'chat'
+                CHECK (kind IN ('chat', 'agent_activity', 'agent_reply')),
+            tool_calls_json TEXT
+        );
+
+        INSERT INTO messages (
+            id, conversation_id, role, content, status, created_at,
+            model, prompt_tokens, completion_tokens, sequence, kind
+        )
+        SELECT
+            id, conversation_id, role, content, status, created_at,
+            model, prompt_tokens, completion_tokens, sequence, kind
+        FROM messages_v12;
+
+        DROP TABLE messages_v12;
+
+        CREATE INDEX idx_messages_conversation
+            ON messages(conversation_id, created_at);
+        CREATE UNIQUE INDEX idx_messages_conversation_sequence
+            ON messages(conversation_id, sequence);
+        CREATE INDEX idx_messages_conversation_kind_sequence
+            ON messages(conversation_id, kind, sequence);
+        ",
+    ),
+    (
+        14,
+        "
+        -- 定时任务自有存储（替代 Hermes jobs API）：桌面端自调度 + 自投递。
+        CREATE TABLE cron_jobs (
+            id TEXT PRIMARY KEY,
+            name TEXT,
+            prompt TEXT NOT NULL,
+            schedule_kind TEXT NOT NULL
+                CHECK (schedule_kind IN ('once', 'interval', 'daily')),
+            schedule_value TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            next_run_at TEXT,
+            last_run_at TEXT,
+            last_status TEXT,
+            created_at TEXT NOT NULL
+                DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        CREATE INDEX idx_cron_jobs_enabled_next
+            ON cron_jobs(enabled, next_run_at);
+        ",
+    ),
 ];
 
 // 仅测试用于断言迁移全部应用。
@@ -569,9 +642,10 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("read relationship_state columns");
 
-        assert_eq!(version, 12);
+        assert_eq!(version, 14);
         assert!(columns.contains(&"model".to_string()));
         assert!(message_columns.contains(&"kind".to_string()));
+        assert!(message_columns.contains(&"tool_calls_json".to_string()));
         assert!(columns.contains(&"latency_ms".to_string()));
         assert!(columns.contains(&"failure_category".to_string()));
         assert!(memory_columns.contains(&"supersedes_id".to_string()));
@@ -581,6 +655,26 @@ mod tests {
         assert!(candidate_columns.contains(&"hermes_session_id".to_string()));
         assert!(candidate_columns.contains(&"source_user_message_id".to_string()));
         assert!(deletion_audit_columns.contains(&"requested_memory_id".to_string()));
+
+        // v13：会话键/预览 + 消息工具调用列 + role 支持 agent
+        let conversation_columns = connection
+            .prepare("PRAGMA table_info(conversations)")
+            .expect("prepare conversations columns")
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query conversations columns")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("read conversations columns");
+        assert!(conversation_columns.contains(&"key".to_string()));
+        assert!(conversation_columns.contains(&"last_message_preview".to_string()));
+        let role_check: String = connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='messages'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read messages schema");
+        assert!(role_check.contains("'agent'"), "messages.role 应允许 agent");
+        assert!(role_check.contains("tool_calls_json"));
         assert!(deletion_audit_columns.contains(&"deleted_item_count".to_string()));
         assert!(!deletion_audit_columns.contains(&"content".to_string()));
         assert!(!deletion_audit_columns.contains(&"subject".to_string()));

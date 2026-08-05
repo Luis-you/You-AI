@@ -27,8 +27,7 @@ import {
 import { type AudioSettings, describeMicrophoneError } from "../audio/audioSettings";
 import { MAX_PTT_DURATION_MS, PttRecorder } from "../audio/pttRecorder";
 import { TtsPlayer, type TtsPlaybackState } from "../audio/ttsPlayer";
-import { hermesGateway, type HermesHistoryMessage, type HermesSessionSummary } from "../hermes/gateway";
-import { listHermesSessionRows } from "../hermes/dashboard";
+import { agentClient, type AgentConversationSummary, type AgentHistoryMessage } from "../hermes/agentClient";
 import {
   buildMemoryAwarePrompt,
   buildScreenAwarePrompt,
@@ -128,20 +127,20 @@ function describeFailure(error: unknown): string {
 // [IMPORTANT: ...]（后台进程完成/被杀/丢失、watch 命中、watch 停用）与 [ASYNC DELEGATION ... COMPLETE]（子代理结果回注）。
 const BACKGROUND_TASK_NOTICE = /^\[(?:IMPORTANT:|ASYNC DELEGATION(?: BATCH)? COMPLETE\b)/i;
 
-function asConversation(record: HermesSessionSummary): ConversationRecord {
-  const preview = visibleHermesUserText(record.preview).trim();
+function asConversation(record: AgentConversationSummary): ConversationRecord {
+  const preview = visibleHermesUserText(record.lastMessagePreview ?? "").trim();
   return {
     id: record.id,
-    title: record.title,
+    title: record.title ?? "",
     preview: BACKGROUND_TASK_NOTICE.test(preview) ? "" : preview,
-    startedAt: record.started_at,
-    messageCount: record.message_count,
+    startedAt: 0,
+    messageCount: 0,
   };
 }
 
-function toChatMessages(history: HermesHistoryMessage[]): ChatMessage[] {
+function toChatMessages(history: AgentHistoryMessage[]): ChatMessage[] {
   return history.flatMap((message, index) => {
-    const rawContent = String(message.text ?? "");
+    const rawContent = String(message.content ?? "");
     const content = (message.role === "user" ? visibleHermesUserText(rawContent) : splitSpeechMarker(rawContent).body).trim();
     if (!content) return [];
     if (message.role === "user" && BACKGROUND_TASK_NOTICE.test(content)) return [];
@@ -370,6 +369,8 @@ export function ChatPanel({
   const pttHeldRef = useRef(false);
   const pttTimeoutRef = useRef<number | null>(null);
   const screenObservationRequestRef = useRef<string | null>(null);
+  // 屏幕观察阶段用户点停止的标记：观察完成后 send() 检查并放弃提交。
+  const cancelledDuringObservationRef = useRef(false);
   const currentUserMessageRef = useRef<string>("");
   const nativeRuntime = isTauri();
   const isStreaming = activeRequestId !== null;
@@ -401,7 +402,7 @@ export function ChatPanel({
       return;
     }
     try {
-      setConversations((await hermesGateway.listSessions()).map(asConversation));
+      setConversations((await agentClient.listSessions()).map(asConversation));
       setHistoryError(null);
     } catch (error) {
       setConversations([]);
@@ -416,24 +417,6 @@ export function ChatPanel({
     }
     setIsHistoryLoading(true);
     void refreshConversations().finally(() => setIsHistoryLoading(false));
-  }, [nativeRuntime, refreshConversations]);
-
-  useEffect(() => {
-    if (!nativeRuntime) return;
-    let disposed = false;
-    let stopListening: (() => void) | undefined;
-    void listen<{ phase?: string }>("hermes-runtime-status", ({ payload }) => {
-      if (!disposed && payload.phase === "ready") {
-        void refreshConversations();
-      }
-    }).then((unlisten) => {
-      if (disposed) unlisten();
-      else stopListening = unlisten;
-    });
-    return () => {
-      disposed = true;
-      stopListening?.();
-    };
   }, [nativeRuntime, refreshConversations]);
 
   useEffect(() => {
@@ -481,37 +464,12 @@ export function ChatPanel({
   useEffect(() => {
     if (!nativeRuntime) return;
 
-    const unsubscribe = hermesGateway.onEvent((event) => {
-      // 连接层事件与具体请求无关，即使空闲也要处理（横幅提示 + 断线重同步）。
-      if (event.type === "gateway.reconnecting" || event.type === "gateway.disconnected") {
-        const attempt = Number(event.payload.attempt ?? 0);
-        setConnectionIssue(attempt > 1 ? `与阿洛娜的连接中断，正在重连（第 ${attempt} 次）…` : "与阿洛娜的连接中断，正在重连…");
-        return;
-      }
-      if (event.type === "gateway.connected") {
-        setConnectionIssue(null);
-        return;
-      }
-      if (event.type === "gateway.session_sync") {
-        // 断线期间服务端已完成的任务以历史记录为准，延迟片刻等 send() 收尾再重拉。
-        window.setTimeout(() => {
-          if (activeRequestIdRef.current !== null) return;
-          void hermesGateway.getHistory(hermesSessionKeyRef.current)
-            .then((history) => {
-              const next = toChatMessages(history);
-              setMessages((current) =>
-                current.length === next.length &&
-                current.every((message, index) => {
-                  const incoming = next[index];
-                  return message.role === incoming.role && message.content === incoming.content;
-                })
-                  ? current
-                  : next,
-              );
-              void refreshConversations();
-            })
-            .catch(() => {});
-        }, 600);
+    const unsubscribe = agentClient.onEvent((event) => {
+      // 自研内核为进程内事件广播：无连接层事件（gateway.*）与断线重同步。
+      if (event.type === "agent.status") {
+        if (event.payload.phase === "idle") {
+          setConnectionIssue(null);
+        }
         return;
       }
       if (activeRequestIdRef.current === null) return;
@@ -521,9 +479,7 @@ export function ChatPanel({
         }).catch(() => {});
       }
       const requestId = activeRequestIdRef.current;
-      if (event.type !== "gateway.connected" && event.type !== "gateway.disconnected") {
-        setLastProgressAt(Date.now());
-      }
+      setLastProgressAt(Date.now());
       const updateToolActivity = (status: "running" | "completed" | "failed") => {
         const activity = toolActivityRef.current;
         if (!activity || activity.requestId !== requestId) return;
@@ -616,8 +572,9 @@ export function ChatPanel({
         }
         const reply = activeReplyTextRef.current.trim();
         if (reply) {
-          void invoke("appraise_agent_reply", { assistantReply: reply });
+          // 中断的回复不做情绪评估（内容不完整，评估无意义）。
           if (!failed) {
+            void invoke("appraise_agent_reply", { assistantReply: reply });
             void invoke("extract_memory_candidates", {
               input: {
                 hermesSessionId: hermesSessionKeyRef.current,
@@ -726,6 +683,8 @@ export function ChatPanel({
         setMessages((current) => [...current, { id: `approval-${token}`, role: "approval", content: action, approval }]);
         setQuickApproval(approval);
         onAvatarCueChange("focused");
+        // 等待审批期间刷新进度标记，避免 45s 停滞提示误报。
+        setLastProgressAt(Date.now());
       }
     });
     return () => {
@@ -807,15 +766,14 @@ export function ChatPanel({
 
   // WebView 崩溃/整页重载会中断 submit 的 finally，把 Rust 侧的 isStreaming 永久卡在 true，
   // 进而挡住下方历史轮询（sharedConversationStreaming 条件），回复就再也刷不出来。
-  // 本地空闲时定期用 REST 查服务端会话真实状态：不活跃即判定标记过期并清除。
+  // 本地空闲时定期查 Rust 侧会话真实状态：不活跃即判定标记过期并清除。
   useEffect(() => {
     if (!nativeRuntime || variant !== "detail" || !sharedConversationStreaming || isStreaming || !activeConversationId) return;
     let disposed = false;
     const clearStaleStreamingFlag = async () => {
       try {
-        const rows = await listHermesSessionRows(200);
-        const row = rows.find((item) => item.id === activeConversationId);
-        if (!disposed && row && !row.is_active) {
+        const active = await agentClient.activeConversation();
+        if (!disposed && !active.isStreaming && active.conversationId !== activeConversationId) {
           setSharedConversationStreaming(false);
           void invoke("select_active_hermes_conversation", { conversationId: activeConversationId, isStreaming: false });
         }
@@ -841,7 +799,7 @@ export function ChatPanel({
         : message,
     ));
     try {
-      await hermesGateway.respondApproval(hermesSessionKeyRef.current, approval.token, approved);
+      await agentClient.respondApproval(hermesSessionKeyRef.current, approval.token, approved);
     } catch (error) {
       setApprovalError(describeFailure(error));
     }
@@ -937,15 +895,14 @@ export function ChatPanel({
     selectionInFlightRef.current = true;
     stopSpeech();
     try {
-      await hermesGateway.closeSession(hermesSessionKeyRef.current);
-      hermesGateway.forgetSession(hermesSessionKeyRef.current);
+      await agentClient.closeSession(hermesSessionKeyRef.current);
       hermesSessionKeyRef.current = `chat-${createRequestId()}`;
       stickToBottomRef.current = true;
       setIsHistoryLoading(true);
       try {
         if (conversationId) {
-          const persistentId = await hermesGateway.resumeSession(hermesSessionKeyRef.current, conversationId);
-          const history = await hermesGateway.getHistory(hermesSessionKeyRef.current);
+          const persistentId = await agentClient.resumeSession(hermesSessionKeyRef.current, conversationId);
+          const history = await agentClient.getHistory(conversationId);
           setMessages(toChatMessages(history));
           setActiveConversationId(persistentId);
           void invoke("select_active_hermes_conversation", { conversationId: persistentId, isStreaming: false });
@@ -991,7 +948,7 @@ export function ChatPanel({
     if (variant !== "detail" || !activeConversationId || isStreaming || sharedConversationStreaming) return;
     let disposed = false;
     const refreshSharedHistory = () => {
-      void hermesGateway.getHistory(hermesSessionKeyRef.current)
+      void agentClient.getHistory(activeConversationId)
         .then((history) => {
           if (disposed) return;
           const next = toChatMessages(history);
@@ -1038,10 +995,9 @@ export function ChatPanel({
     stopSpeech();
     try {
       if (conversationToDelete.id === activeConversationId) {
-        await hermesGateway.closeSession(hermesSessionKeyRef.current);
-        hermesGateway.forgetSession(hermesSessionKeyRef.current);
+        await agentClient.closeSession(hermesSessionKeyRef.current);
       }
-      await hermesGateway.deleteSession(conversationToDelete.id);
+      await agentClient.deleteSession(conversationToDelete.id);
       if (conversationToDelete.id === activeConversationId) {
         hermesSessionKeyRef.current = `chat-${createRequestId()}`;
         setMessages([]);
@@ -1062,6 +1018,8 @@ export function ChatPanel({
   const send = async () => {
     const message = draft.trim();
     if (!message || isStreaming || isChatUnavailable) return;
+    // 双窗口单飞：另一窗口正在流式（跨窗口共享会话）时本窗口不再发起提交。
+    if (sharedConversationStreaming) return;
     if (!nativeRuntime) {
       setMessages((current) => [
         ...current,
@@ -1120,6 +1078,16 @@ export function ChatPanel({
         try {
           const screenSummary = await observeScreenForChat();
           if (activeRequestIdRef.current !== requestId) return;
+          // 观察期间用户点了停止：不再提交本轮。
+          if (cancelledDuringObservationRef.current) {
+            cancelledDuringObservationRef.current = false;
+            setMessages((current) => current.map((item) =>
+              item.id === "assistant-" + requestId && !item.content
+                ? { ...item, content: "已停止本轮处理。" }
+                : item,
+            ));
+            return;
+          }
           hermesPrompt = buildScreenAwarePrompt(hermesPrompt, screenSummary);
           setLastProgressAt(Date.now());
           setMessages((current) => current.map((item) =>
@@ -1133,18 +1101,18 @@ export function ChatPanel({
           }
         }
       }
-      const persistentSessionId = await hermesGateway.submit(
+      const persistentSessionId = await agentClient.submit(
         hermesSessionKeyRef.current,
         hermesPrompt,
-        (persistentId, shortSessionId) => {
-          activeHermesConversationId = persistentId;
-          // 事件归属守卫用运行时短会话 ID：WS 事件的 sessionId 是短 ID（如 433dda15），
-          // 而持久 ID（20260804_...）只用于会话列表/历史。两者不相等会导致
-          // onPetReply 的迟到事件守卫永远拦截气泡，必须用短 ID 比对。
-          activeRequestSessionIdRef.current = shortSessionId ?? null;
-          setActiveConversationId(persistentId);
-          void invoke("select_active_hermes_conversation", { conversationId: persistentId, isStreaming: true });
+        (conversationId) => {
+          activeHermesConversationId = conversationId;
+          // 新内核事件 sessionId 即持久会话 ID，与 onSessionReady 回调一致；
+          // 迟到事件守卫（旧请求的 complete 不喂气泡）语义不变。
+          activeRequestSessionIdRef.current = conversationId;
+          setActiveConversationId(conversationId);
+          void invoke("select_active_hermes_conversation", { conversationId, isStreaming: true });
         },
+        message,
       );
       if (activeRequestIdRef.current !== requestId) return;
       setActiveConversationId(persistentSessionId);
@@ -1211,7 +1179,7 @@ export function ChatPanel({
       if (screenObservationRequestRef.current === requestId) {
         await stopPerceptionSession();
       }
-      await hermesGateway.interrupt(hermesSessionKeyRef.current);
+      await agentClient.interrupt(hermesSessionKeyRef.current);
     } catch (error) {
       setMessages((current) => current.map((message) =>
         message.id === "assistant-" + requestId && !message.content
@@ -1219,7 +1187,7 @@ export function ChatPanel({
           : message,
       ));
     } finally {
-      hermesGateway.abandon(hermesSessionKeyRef.current);
+      agentClient.abandon(hermesSessionKeyRef.current);
       if (activeRequestIdRef.current === requestId) {
         activeRequestIdRef.current = null;
         setActiveRequestId(null);
@@ -1232,6 +1200,8 @@ export function ChatPanel({
         ));
       }
       if (screenObservationRequestRef.current === requestId) {
+        // 观察阶段被停止：标记后 send() 在观察完成时放弃提交，避免继续跑完整轮次。
+        cancelledDuringObservationRef.current = true;
         screenObservationRequestRef.current = null;
       }
       setIsInterrupting(false);

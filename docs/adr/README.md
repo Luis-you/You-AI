@@ -18,6 +18,7 @@
 | [ADR-0004](0004-local-models-whisper-bge.md) | 本地模型基线：Whisper `large-v3-turbo` Q5_0 CUDA 优先，BGE-M3 INT8 ONNX CPU | 已接受 | P0-006 |
 | [ADR-0005](0005-storage-sqlcipher-sqlite-vec.md) | 存储采用 SQLCipher + FTS5 + `sqlite-vec` 静态扩展 | 已接受 | P0-007 |
 | [ADR-0006](0006-perception-wgc-uia.md) | 屏幕感知采用 Windows Graphics Capture + UI Automation 只读脱敏摘要 | 已接受 | P0-008 |
+| [ADR-0007](0007-agent-kernel-rig.md) | Agent 内核采用自研进程内 rig 工具循环，取代 Hermes-CN-Core 托管 Runtime | 已接受 | 2026-08-05 内核切换 |
 
 ## 模板
 

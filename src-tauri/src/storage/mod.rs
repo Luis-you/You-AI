@@ -3,6 +3,10 @@ pub mod memory;
 mod migrations;
 mod provider_calls;
 mod relationship;
+mod conversation;
+mod cron;
+
+pub(crate) use cron::{CronJobRow, NewCronJob, NewCronJobInput};
 
 pub(crate) use provider_calls::{NewProviderCall, ProviderCallCompletion, UsageStatsView};
 
@@ -275,6 +279,61 @@ mod tests {
         assert_eq!(saved.completion_tokens, Some(8));
         assert_eq!(saved.attempt_count, 2);
         assert!(saved.failure_category.is_none());
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conversation_crud_and_v13_schema() {
+        let dir = temp_data_dir("conversation");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        assert_eq!(schema_version(&storage), 14, "v14 迁移应已应用");
+
+        // 创建 + key 复用
+        let id = storage
+            .create_conversation(Some("pet"), Some("桌宠会话"))
+            .expect("create conversation");
+        assert!(!id.is_empty());
+        let resumed = storage
+            .resume_conversation("pet")
+            .expect("resume conversation")
+            .expect("conversation exists");
+        assert_eq!(resumed.id, id);
+        assert_eq!(resumed.title.as_deref(), Some("桌宠会话"));
+        assert!(storage.resume_conversation("missing").expect("resume").is_none());
+
+        // 追加消息：序号递增 + 预览更新
+        let message_a = storage
+            .append_message(&id, "user", "早上好", None)
+            .expect("append user message");
+        let message_b = storage
+            .append_message(&id, "assistant", "老师早上好！", Some(r#"{"tool":"none"}"#))
+            .expect("append assistant message");
+        assert_ne!(message_a, message_b);
+
+        let history = storage.conversation_history(&id, 50).expect("history");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].role, "user");
+        assert_eq!(history[0].content, "早上好");
+        assert_eq!(history[1].role, "assistant");
+        assert_eq!(history[1].tool_calls_json.as_deref(), Some(r#"{"tool":"none"}"#));
+
+        let conversations = storage.list_conversations(10).expect("list");
+        assert_eq!(conversations.len(), 1);
+        assert_eq!(
+            conversations[0].last_message_preview.as_deref(),
+            Some("老师早上好！")
+        );
+
+        // 归档后从列表消失，历史保留
+        storage.archive_conversation(&id).expect("archive");
+        assert!(storage.list_conversations(10).expect("list").is_empty());
+        assert_eq!(storage.conversation_history(&id, 50).expect("history").len(), 2);
+
+        // 删除级联清消息
+        storage.delete_conversation(&id).expect("delete");
+        assert!(storage.conversation_history(&id, 50).expect("history").is_empty());
 
         drop(storage);
         let _ = fs::remove_dir_all(&dir);

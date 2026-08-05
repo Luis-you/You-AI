@@ -77,13 +77,6 @@ type LocalTtsStatus = {
   sampleRate: number | null;
 };
 
-type HermesRuntimeStatus = {
-  phase: "idle" | "installing" | "starting" | "ready" | "error";
-  message: string;
-  installed: boolean;
-  running: boolean;
-};
-
 const defaultRelationshipState: RelationshipState = {
   trust: 0.5,
   familiarity: 0,
@@ -175,7 +168,6 @@ export function SettingsWindow() {
   const [actionDirectoryDraft, setActionDirectoryDraft] = useState("");
   const [isActionDirectorySaving, setIsActionDirectorySaving] = useState(false);
   const [actionDirectoryMessage, setActionDirectoryMessage] = useState<string | null>(null);
-  const [hermesRuntime, setHermesRuntime] = useState<HermesRuntimeStatus>({ phase: "idle", message: "正在检查 Hermes Agent 内核…", installed: false, running: false });
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(defaultAudioSettings);
   const [audioInputs, setAudioInputs] = useState<AudioInputDevice[]>([]);
   const [audioMessage, setAudioMessage] = useState("正在读取声音设置…");
@@ -286,16 +278,7 @@ export function SettingsWindow() {
         setActionDirectoryMessage(directory.persistenceWarning);
       })
       .catch(() => setActionDirectoryMessage("无法读取默认行动目录。"));
-    void invoke<HermesRuntimeStatus>("get_hermes_runtime_status")
-      .then(setHermesRuntime)
-      .catch(() => setHermesRuntime((current) => ({ ...current, phase: "error", message: "无法读取 Hermes 内核状态。" })));
   }, [nativeRuntime, refreshRelationshipState]);
-
-  useEffect(() => {
-    if (!nativeRuntime) return;
-    const unlisten = listen<HermesRuntimeStatus>("hermes-runtime-status", ({ payload }) => setHermesRuntime(payload));
-    return () => { void unlisten.then((stop) => stop()); };
-  }, [nativeRuntime]);
 
   useEffect(() => {
     if (!nativeRuntime) return;
@@ -485,7 +468,6 @@ export function SettingsWindow() {
       const saved = await invoke<AgentPermissions>("save_agent_permissions", {
         input: { commandMode },
       });
-      await invoke("set_hermes_yolo_mode", { input: { enabled: saved.commandMode === "yolo" } });
       setAgentPermissions(saved);
       setIsYoloConfirming(false);
       setAgentPermissionsMessage(
@@ -650,13 +632,6 @@ export function SettingsWindow() {
               <h1>阿洛娜如何行动</h1>
               <p>聊天中的工具由模型选择；这里决定遇到可能改动环境的操作时怎么处理。</p>
             </header>
-            <section className="agent-search-settings" aria-label="Hermes Agent 内核">
-              <div><strong>Hermes Agent 内核</strong><p>{hermesRuntime.message}</p></div>
-              <footer>
-                <span>{hermesRuntime.phase === "ready" ? "已连接" : hermesRuntime.phase === "error" ? "需要重试" : "正在准备"}</span>
-                {hermesRuntime.phase !== "ready" && <button className="room-secondary-button" type="button" onClick={() => void invoke("start_hermes_runtime")}>重试启动</button>}
-              </footer>
-            </section>
             <section className="agent-permission-grid" aria-label="命令审批方式">
               <button
                 className={`agent-permission-card${agentPermissions.commandMode === "ask" ? " agent-permission-card--selected" : ""}`}
