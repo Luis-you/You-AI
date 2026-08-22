@@ -37,12 +37,14 @@ function normalizePayload(type: string, payload: Record<string, unknown>): Recor
   if (type === "approval.request") {
     const toolName = String(payload.toolName ?? "tool");
     const description = String(payload.description ?? "");
+    // H5：审批卡展示截断后的工具参数（argsPreview），无参数时回退描述文案。
+    const argsPreview = typeof payload.argsPreview === "string" ? payload.argsPreview.trim() : "";
     return {
       ...payload,
       approval_id: payload.approvalId,
       tool_name: toolName,
       action: description,
-      detail: description,
+      detail: argsPreview || description,
     };
   }
   if (type === "tool.complete") {
@@ -60,6 +62,7 @@ function normalizePayload(type: string, payload: Record<string, unknown>): Recor
 class AgentClient {
   private listeners = new Set<(event: AgentGatewayEvent) => void>();
   private subscribed = false;
+  private conversationReadyListeners = new Set<(conversationId: string, key?: string) => void>();
 
   onEvent(listener: (event: AgentGatewayEvent) => void): () => void {
     this.listeners.add(listener);
@@ -69,6 +72,19 @@ class AgentClient {
     }
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  /** 提交早期（流式开始前）Rust 广播的会话就绪回调：用于设置事件分流绑定。
+   *  事件全局广播到所有窗口，携带 key 供订阅方校验属于本窗口的在途提交。 */
+  onConversationReady(listener: (conversationId: string, key?: string) => void): () => void {
+    this.conversationReadyListeners.add(listener);
+    if (!this.subscribed && isTauri()) {
+      this.subscribed = true;
+      void this.subscribe();
+    }
+    return () => {
+      this.conversationReadyListeners.delete(listener);
     };
   }
 
@@ -82,22 +98,41 @@ class AgentClient {
       ["agent-error", "error"],
       ["agent-status", "agent.status"],
     ];
-    const stops = await Promise.all(
-      mapping.map(([rustEvent, frontendType]) =>
-        listen<Record<string, unknown>>(rustEvent, ({ payload }) => {
-          const event: AgentGatewayEvent = {
-            type: frontendType,
-            sessionId: typeof payload.sessionId === "string" ? payload.sessionId : undefined,
-            payload: normalizePayload(frontendType, payload),
-          };
-          for (const listener of [...this.listeners]) listener(event);
-        }),
-      ),
-    );
-    // 订阅生命周期与应用同长；页面卸载时由 Tauri 自动清理。
-    if (stops.length > 0) {
-      // 保持引用避免被 GC
-      void stops;
+    try {
+      // 会话就绪事件（提交早期）：独立于普通事件流，直接回调。
+      const readyStop = await listen<{ sessionId: string; key?: string }>("agent-conversation-ready", ({ payload }) => {
+        if (typeof payload.sessionId !== "string") return;
+        for (const listener of [...this.conversationReadyListeners]) listener(payload.sessionId, payload.key);
+      });
+      const stops = await Promise.all(
+        mapping.map(([rustEvent, frontendType]) =>
+          listen<Record<string, unknown>>(rustEvent, ({ payload }) => {
+            const event: AgentGatewayEvent = {
+              type: frontendType,
+              sessionId: typeof payload.sessionId === "string" ? payload.sessionId : undefined,
+              payload: normalizePayload(frontendType, payload),
+            };
+            for (const listener of [...this.listeners]) listener(event);
+          }),
+        ),
+      );
+      // 订阅生命周期与应用同长；页面卸载时由 Tauri 自动清理。
+      if (stops.length > 0 || readyStop) {
+        // 保持引用避免被 GC
+        void stops;
+        void readyStop;
+      }
+    } catch (error) {
+      // listen 失败（WebView 事件层未就绪等）不能永久死亡：退避后重订阅，
+      // 否则只剩历史轮询兜底、delta/审批/工具事件全部丢失。
+      console.error("[agentClient] event subscribe failed, will retry:", error);
+      this.subscribed = false;
+      window.setTimeout(() => {
+        if (this.subscribed) return;
+        if (this.listeners.size === 0 && this.conversationReadyListeners.size === 0) return;
+        this.subscribed = true;
+        void this.subscribe();
+      }, 2_000);
     }
   }
 
@@ -158,6 +193,14 @@ class AgentClient {
 
   async activeConversation(): Promise<{ conversationId: string | null; isStreaming: boolean }> {
     return invoke("agent_active_conversation");
+  }
+
+  async sessionStreaming(conversationId: string): Promise<boolean> {
+    return invoke<boolean>("agent_session_streaming", { conversationId });
+  }
+
+  async anyStreaming(): Promise<boolean> {
+    return invoke<boolean>("agent_any_streaming");
   }
 }
 

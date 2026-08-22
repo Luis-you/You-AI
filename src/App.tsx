@@ -20,16 +20,11 @@ import {
 } from "./components/Live2DCanvas";
 import { SettingsWindow } from "./components/SettingsWindow";
 import { TaskStatusPanel } from "./components/TaskStatusPanel";
-import type { AronaExpression } from "./live2d/aronaManifest";
-import { describeVisionFailure } from "./perception/chatPerception";
+import { aronaAvatar, type AronaExpression } from "./live2d/aronaManifest";
 import {
   loadPerceptionSettings,
-  loadPerceptionRuntime,
   savePerceptionSettings,
-  startPerceptionSession,
-  stopPerceptionSession,
   type PerceptionMode,
-  type PerceptionRuntime,
 } from "./perception/perceptionSettings";
 import "./App.css";
 
@@ -54,43 +49,6 @@ type PetBubble =
   | { kind: "cron"; jobId: string; jobName: string; prompt: string; scheduledAtMs: number }
   | { kind: "reply"; text: string }
   | { kind: "error"; text: string };
-
-function describeSnapshot(runtime: PerceptionRuntime): string {
-  const safety = runtime.snapshot?.safety;
-  if (!safety) return "按需 · 点击观察";
-  if (safety.uploadBlockReasons.includes("visual_provider_not_connected")) {
-    return `视觉模型未配置 · 遮罩 ${safety.passwordMaskRegions.length}`;
-  }
-  const sceneLabel = {
-    standard: "本地已过滤",
-    credentials: "凭据窗口已阻断",
-    payment: "支付窗口已阻断",
-    private_messaging: "私聊窗口已阻断",
-    blocked_application: "黑名单窗口已阻断",
-    unverified_application: "无法安全过滤",
-  }[safety.scene];
-  return `${sceneLabel} · 遮罩 ${safety.passwordMaskRegions.length}`;
-}
-
-function describePerceptionStatus(runtime: PerceptionRuntime): string {
-  if (runtime.status === "disabled") return "当前关闭";
-  if (runtime.status === "local_observation") return "正在本地捕获";
-  if (runtime.status === "visual_understanding") return "视觉模型正在理解";
-  if (runtime.status === "assist_observation") return "辅助 · 本地检查中";
-  if (runtime.status === "assist_understanding") return "辅助 · 正在理解变化";
-  if (runtime.understanding) {
-    const elapsed = (runtime.understanding.latencyMs / 1000).toFixed(1);
-    return runtime.status === "assist_idle" ? `辅助 · 上次理解 ${elapsed} 秒` : `已看懂 · ${elapsed} 秒`;
-  }
-  if (runtime.visionError) {
-    const failure = describeVisionFailure(runtime.visionError);
-    return runtime.status === "assist_idle" ? `辅助 · ${failure}` : failure;
-  }
-  if (runtime.status === "assist_idle") {
-    return runtime.snapshot ? "辅助 · 等待明显变化" : "辅助 · 等待首次检查";
-  }
-  return describeSnapshot(runtime);
-}
 
 function App() {
   if (!isTauri()) {
@@ -134,15 +92,9 @@ function PetWindow() {
   const [showPerceptionOnboarding, setShowPerceptionOnboarding] = useState(false);
   const [isSavingPerceptionChoice, setIsSavingPerceptionChoice] = useState(false);
   const [perceptionOnboardingError, setPerceptionOnboardingError] = useState<string | null>(null);
-  const [perceptionRuntime, setPerceptionRuntime] = useState<PerceptionRuntime>({
-    status: "disabled",
-    snapshot: null,
-    understanding: null,
-    visionError: null,
-  });
-  const [isChangingPerception, setIsChangingPerception] = useState(false);
   const [petBubble, setPetBubble] = useState<PetBubble | null>(null);
   const petBubbleTimerRef = useRef<number | null>(null);
+  const expressionOverrideUntilRef = useRef(0);
   const nativeRuntime = isTauri();
   const live2dStatusLabel =
     live2dStatus === "ready"
@@ -150,7 +102,6 @@ function PetWindow() {
       : live2dStatus === "error"
         ? "Live2D 不可用"
         : "正在加载 Live2D";
-  const perceptionStatusLabel = describePerceptionStatus(perceptionRuntime);
 
   useEffect(() => {
     if (!nativeRuntime) {
@@ -213,55 +164,48 @@ function PetWindow() {
   useEffect(() => {
     if (!nativeRuntime) return;
 
-    let disposed = false;
-    const refreshEmotionPresentation = () => {
-      void invoke<{ expression: AronaExpression }>("get_emotion_presentation")
-        .then((presentation) => {
-          if (!disposed) setEmotionExpression(presentation.expression);
-        })
-        .catch(() => {
-          // 情绪呈现不可用时保持 neutral，不能影响聊天或 Live2D 主渲染。
-        });
-    };
-    refreshEmotionPresentation();
-    const timer = window.setInterval(refreshEmotionPresentation, 1_000);
+    // 表情为纯标记驱动：模型输出 [YOU_AI_EXPRESSION] 标记时立即切换并优先 10 秒，
+    // 覆写期结束后一律复位 neutral。PAD 评估器不再直接驱动表情
+    // （评估大多返回 None，且累积状态会在覆写结束后顶出与语境不符的陈旧表情）。
+    const timer = window.setInterval(() => {
+      if (Date.now() < expressionOverrideUntilRef.current) return;
+      setEmotionExpression("neutral");
+    }, 1_000);
     return () => {
-      disposed = true;
       window.clearInterval(timer);
     };
   }, [nativeRuntime]);
 
+  // 主模型在回复中输出 [YOU_AI_EXPRESSION]key[/YOU_AI_EXPRESSION] 时，
+  // ChatPanel 解析后广播本事件；此处校验白名单并立即切换表情，10 秒后复位 neutral。
+  // P8-003：解析出的枚举值同时上报 Rust，作为受控情绪状态注入后续对话的 prompt。
+  useEffect(() => {
+    const unlisten = listen<{ expression?: string }>("avatar-expression", ({ payload }) => {
+      const key = payload.expression;
+      if (!key || !(key in aronaAvatar.expressions)) return;
+      setEmotionExpression(key as AronaExpression);
+      expressionOverrideUntilRef.current = Date.now() + 10_000;
+      void invoke("report_avatar_expression", { expression: key }).catch(() => {});
+      void invoke("diag_frontend_log", {
+        message: `avatar-expression received key=${key}`,
+      }).catch(() => {});
+    });
+    return () => {
+      void unlisten.then((off) => off());
+    };
+  }, []);
+
   useEffect(() => {
     if (!nativeRuntime) return;
 
-    void Promise.all([loadPerceptionSettings(), loadPerceptionRuntime()])
-      .then(([settings, runtime]) => {
+    void loadPerceptionSettings()
+      .then((settings) => {
         setShowPerceptionOnboarding(!settings.onboardingCompleted);
-        setPerceptionRuntime(runtime);
       })
       .catch(() => {
         setShowPerceptionOnboarding(false);
         setWindowError("无法读取屏幕感知设置，已保持关闭");
       });
-  }, [nativeRuntime]);
-
-  useEffect(() => {
-    if (!nativeRuntime) return;
-
-    let stopRuntime: (() => void) | undefined;
-    let disposed = false;
-    void listen<PerceptionRuntime>("perception-runtime-changed", ({ payload }) => {
-      setPerceptionRuntime(payload);
-      setWindowError(null);
-    }).then((unlisten) => {
-      if (disposed) unlisten();
-      else stopRuntime = unlisten;
-    });
-
-    return () => {
-      disposed = true;
-      stopRuntime?.();
-    };
   }, [nativeRuntime]);
 
   useEffect(() => {
@@ -397,6 +341,10 @@ function PetWindow() {
       clearPrompt();
       if (accepted && feedback === "open_chat") {
         await invoke("open_chat_window");
+        if (prompt.contextSummary) {
+          // P8-002：摘要已随 respond 移交 Rust 一次性槽位；事件只是通知已开的聊天窗即时取出。
+          void emit("observation-context-changed").catch(() => {});
+        }
       }
     } catch {
       clearPrompt();
@@ -436,7 +384,6 @@ function PetWindow() {
     setPerceptionOnboardingError(null);
     try {
       await savePerceptionSettings(mode);
-      setPerceptionRuntime(await loadPerceptionRuntime());
       setShowPerceptionOnboarding(false);
     } catch {
       setPerceptionOnboardingError("选择未能保存，屏幕感知仍保持关闭。");
@@ -444,37 +391,6 @@ function PetWindow() {
       setIsSavingPerceptionChoice(false);
     }
   };
-
-  const togglePerceptionSession = async () => {
-    const active = perceptionRuntime.status === "local_observation"
-      || perceptionRuntime.status === "visual_understanding";
-    setIsChangingPerception(true);
-    if (!active) {
-      const observation = startPerceptionSession();
-      setIsChangingPerception(false);
-      try {
-        setPerceptionRuntime(await observation);
-        setWindowError(null);
-      } catch (error) {
-        setWindowError(error instanceof Error ? error.message : String(error));
-      }
-      return;
-    }
-    try {
-      const runtime = await stopPerceptionSession();
-      setPerceptionRuntime(runtime);
-      setWindowError(null);
-    } catch (error) {
-      setWindowError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setIsChangingPerception(false);
-    }
-  };
-
-  const perceptionActive = perceptionRuntime.status === "local_observation"
-    || perceptionRuntime.status === "visual_understanding";
-  const perceptionAssistBusy = perceptionRuntime.status === "assist_observation"
-    || perceptionRuntime.status === "assist_understanding";
 
   return (
     <div className="app-shell">
@@ -548,21 +464,6 @@ function PetWindow() {
           />
           <span>{live2dStatusLabel}</span>
         </div>
-
-        <button
-          className={`perception-trigger perception-trigger--${perceptionRuntime.status}`}
-          type="button"
-          disabled={!nativeRuntime || isChangingPerception || perceptionAssistBusy}
-          aria-pressed={perceptionActive}
-          title={perceptionRuntime.understanding?.content ?? perceptionRuntime.visionError ?? undefined}
-          onClick={() => void togglePerceptionSession()}
-        >
-          {perceptionActive ? <X size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
-          <span>
-            <strong>{perceptionActive ? "停止观察" : "观察"}</strong>
-            <small>{perceptionStatusLabel}</small>
-          </span>
-        </button>
 
         {petBubble && (
           <section className={`pet-bubble pet-bubble--${petBubble.kind}`} role="status" aria-live="polite">

@@ -181,6 +181,18 @@ impl Storage {
         Ok(id)
     }
 
+    /// 更新会话标题（AI 命名）。
+    pub(crate) fn rename_conversation(&self, conversation_id: &str, title: &str) -> Result<(), String> {
+        let connection = self.connection();
+        connection
+            .execute(
+                "UPDATE conversations SET title = ?1 WHERE id = ?2",
+                params![title, conversation_id],
+            )
+            .map_err(|error| format!("无法更新会话标题：{error}"))?;
+        Ok(())
+    }
+
     /// 归档会话（列表隐藏，历史保留）。
     pub(crate) fn archive_conversation(&self, conversation_id: &str) -> Result<(), String> {
         let connection = self.connection();

@@ -38,8 +38,16 @@ function CodeBlock({ language, content }: { language: string; content: string })
   );
 }
 
+// zen 网关上 deepseek 偶发把 DSML 工具调用标记以全角/半角竖线混写形式当普通文本泄漏，
+// 渲染前剥掉这些对用户无意义的残留（含 invoke 标签）。
+function stripDsmlResidue(content: string): string {
+  return content
+    .replace(/<\/?[｜|\s]*DSML[｜|\s]*[^>\n]*>/gi, "")
+    .replace(/<\/?invoke[^>\n]*>/gi, "");
+}
+
 export function ChatMarkdown({ content }: ChatMarkdownProps) {
-  const lines = content.replace(/\r\n?/g, "\n").split("\n");
+  const lines = stripDsmlResidue(content).replace(/\r\n?/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let index = 0;
 

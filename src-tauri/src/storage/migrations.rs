@@ -310,18 +310,10 @@ const MIGRATIONS: &[(i64, &str)] = &[
     ),
     (
         10,
+        // 关系状态系统已移除；保留版本号占位以维持迁移链连续，
+        // 既有库中的 relationship_state 表成为无主表，不影响使用。
         "
-        CREATE TABLE relationship_state (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            trust REAL NOT NULL CHECK (typeof(trust) IN ('real', 'integer') AND trust BETWEEN 0.0 AND 1.0),
-            familiarity REAL NOT NULL CHECK (typeof(familiarity) IN ('real', 'integer') AND familiarity BETWEEN 0.0 AND 1.0),
-            fatigue REAL NOT NULL CHECK (typeof(fatigue) IN ('real', 'integer') AND fatigue BETWEEN 0.0 AND 1.0),
-            curiosity REAL NOT NULL CHECK (typeof(curiosity) IN ('real', 'integer') AND curiosity BETWEEN 0.0 AND 1.0),
-            updated_at_ms INTEGER NOT NULL CHECK (updated_at_ms >= 0),
-            last_source TEXT NOT NULL CHECK (last_source IN (
-                'initial', 'warmth', 'embarrassment', 'delight', 'concern', 'frustration'
-            ))
-        );
+        SELECT 1;
         ",
     ),
     (
@@ -470,6 +462,38 @@ const MIGRATIONS: &[(i64, &str)] = &[
         );
         CREATE INDEX idx_cron_jobs_enabled_next
             ON cron_jobs(enabled, next_run_at);
+        ",
+    ),
+    (
+        15,
+        "
+        -- 定时任务支持执行模式：到点调用 Agent 执行任务并投递结果（而非只投递文案）。
+        ALTER TABLE cron_jobs ADD COLUMN task INTEGER NOT NULL DEFAULT 0;
+        ",
+    ),
+    (
+        16,
+        "
+        -- Codex 外部编码 Agent 会话记录（app-server 线程绑定与结果归档）。
+        CREATE TABLE codex_sessions (
+            id TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            cwd TEXT NOT NULL,
+            model TEXT,
+            effort TEXT,
+            status TEXT NOT NULL DEFAULT 'running'
+                CHECK (status IN ('running', 'completed', 'failed', 'interrupted')),
+            task_preview TEXT NOT NULL DEFAULT '',
+            result_text TEXT,
+            created_at TEXT NOT NULL
+                DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            updated_at TEXT NOT NULL
+                DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        CREATE INDEX idx_codex_sessions_thread ON codex_sessions(thread_id);
+        CREATE INDEX idx_codex_sessions_conversation
+            ON codex_sessions(conversation_id, updated_at);
         ",
     ),
 ];
@@ -634,15 +658,7 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("read deletion audit columns");
 
-        let relationship_columns = connection
-            .prepare("PRAGMA table_info(relationship_state)")
-            .expect("prepare relationship_state columns")
-            .query_map([], |row| row.get::<_, String>(1))
-            .expect("query relationship_state columns")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("read relationship_state columns");
-
-        assert_eq!(version, 14);
+        assert_eq!(version, 16);
         assert!(columns.contains(&"model".to_string()));
         assert!(message_columns.contains(&"kind".to_string()));
         assert!(message_columns.contains(&"tool_calls_json".to_string()));
@@ -678,9 +694,6 @@ mod tests {
         assert!(deletion_audit_columns.contains(&"deleted_item_count".to_string()));
         assert!(!deletion_audit_columns.contains(&"content".to_string()));
         assert!(!deletion_audit_columns.contains(&"subject".to_string()));
-        assert!(relationship_columns.contains(&"trust".to_string()));
-        assert!(relationship_columns.contains(&"familiarity".to_string()));
-        assert!(relationship_columns.contains(&"last_source".to_string()));
         let recall_columns = connection
             .prepare("PRAGMA table_info(memory_recall_events)")
             .expect("prepare memory_recall_events columns")

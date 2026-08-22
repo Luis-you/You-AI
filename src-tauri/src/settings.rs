@@ -28,9 +28,74 @@ pub(crate) struct PersistedSettings {
     /// 用户在设置中自定义的附加系统指令，作为阿洛娜人格层的补充注入 Agent 系统提示。
     /// 非敏感数据，保存在 settings.json；为空时不注入。
     pub(crate) custom_instructions: Option<String>,
-    /// Tavily 搜索 API Key（web_search/web_extract 工具用）。非敏感数据，保存在 settings.json。
+    /// Tavily 搜索 API Key 的历史残留字段：现版本存 Windows 凭据管理器
+    /// （启动时自动迁移并清空本字段）。仅为反序列化兼容保留，代码不应再读取。
     #[serde(default)]
     pub(crate) tavily_api_key: Option<String>,
+    /// 已启用的本地技能名列表（Skills 系统）。
+    #[serde(default)]
+    pub(crate) enabled_skills: Vec<String>,
+    /// MCP 服务器配置列表（stdio/http）。
+    #[serde(default)]
+    pub(crate) mcp_servers: Vec<McpServerConfig>,
+    /// Codex 外部编码 Agent 配置。
+    #[serde(default)]
+    pub(crate) codex: CodexSettings,
+    /// 微信 iLink 移动通道配置。
+    #[serde(default)]
+    pub(crate) wechat: WeChatSettings,
+    /// Minecraft 化身配置。
+    #[serde(default)]
+    pub(crate) minecraft: MinecraftSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct MinecraftSettings {
+    /// 启用后注册 minecraft_companion 工具（阿洛娜可进入游戏世界）。
+    pub(crate) enabled: bool,
+    /// Node.js 可执行路径；为空时按 PATH 探测。
+    pub(crate) node_path: Option<String>,
+    /// 游戏内机器人名称（默认 Arona）。
+    pub(crate) bot_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct WeChatSettings {
+    /// 启用后应用启动即上线微信 Bot（需已完成扫码登录）。
+    pub(crate) enabled: bool,
+    /// 所有者微信用户 ID（首个发消息的用户自动配对）；只响应该用户。
+    pub(crate) owner_user_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct CodexSettings {
+    /// 是否启用 Codex 委派工具（coding_agent / codex_projects）。
+    pub(crate) enabled: bool,
+    /// codex CLI 可执行文件路径；为空时按 PATH 自动探测（codex/codex.cmd/codex.exe）。
+    pub(crate) executable: Option<String>,
+    /// 默认模型（如 gpt-5.1-codex）；为空用 Codex 侧默认。
+    pub(crate) model: Option<String>,
+    /// 默认推理强度：low | medium | high | xhigh。
+    pub(crate) effort: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpServerConfig {
+    pub(crate) name: String,
+    /// "stdio" | "http"
+    pub(crate) transport_kind: String,
+    #[serde(default)]
+    pub(crate) command: Option<String>,
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
+    #[serde(default)]
+    pub(crate) url: Option<String>,
+    #[serde(default)]
+    pub(crate) enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -50,8 +115,9 @@ pub(crate) struct ModelRoutes {
     pub(crate) code: ModelRoute,
     pub(crate) vision: ModelRoute,
     pub(crate) tts: ModelRoute,
-    /// 独立于聊天的受控语义情绪评估；默认未配置，不会自动复用聊天模型。
-    pub(crate) emotion: ModelRoute,
+    /// 会话标题命名；默认未配置，未配置时回退 code 路由。
+    #[serde(default)]
+    pub(crate) session_title: ModelRoute,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -143,6 +209,11 @@ impl Default for PersistedSettings {
             agent_permissions: AgentPermissionsSettings::default(),
             custom_instructions: None,
         tavily_api_key: None,
+        enabled_skills: Vec::new(),
+        mcp_servers: Vec::new(),
+        codex: CodexSettings::default(),
+        wechat: WeChatSettings::default(),
+        minecraft: MinecraftSettings::default(),
         }
     }
 }
@@ -181,7 +252,7 @@ impl Default for ModelRoutes {
                 model: Some(DEFAULT_TTS_MODEL.to_string()),
                 ..ModelRoute::default()
             },
-            emotion: ModelRoute::default(),
+            session_title: ModelRoute::default(),
         }
     }
 }
@@ -372,7 +443,7 @@ fn upgrade(mut settings: PersistedSettings) -> (PersistedSettings, Option<String
                 model: settings.provider.tts_model.clone(),
                 auth_mode: ProviderAuthMode::ApiKey,
             },
-            emotion: ModelRoute::default(),
+            session_title: ModelRoute::default(),
         };
         settings.provider = LegacyProviderSettings::default();
     }
@@ -568,7 +639,6 @@ mod tests {
             settings.model_routes.tts.model.as_deref(),
             Some(DEFAULT_TTS_MODEL)
         );
-        assert_eq!(settings.model_routes.emotion, ModelRoute::default());
         assert_eq!(settings.audio, AudioSettings::default());
         assert_eq!(settings.perception, PerceptionSettings::default());
         assert_eq!(settings.proactive, ProactiveSettings::default());
@@ -619,7 +689,6 @@ mod tests {
         assert_eq!(settings.perception, PerceptionSettings::default());
         assert_eq!(settings.proactive, ProactiveSettings::default());
         assert_eq!(settings.model_routes.code.model.as_deref(), Some("agent-model"));
-        assert_eq!(settings.model_routes.emotion, ModelRoute::default());
 
         let _ = fs::remove_dir_all(&dir);
     }

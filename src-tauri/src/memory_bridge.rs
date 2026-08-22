@@ -20,10 +20,19 @@ const MEMORY_RECALL_MIN_CONFIDENCE: f64 = 0.85;
 const MEMORY_RECALL_MIN_IMPORTANCE: f64 = 0.40;
 
 // 提炼链路长期静默失败过（控制台 eprintln 在 GUI 应用里不可靠），诊断同时写入本地日志文件。
+// 日志含工具参数/输出截断片段，必须限制体积：超过上限即整体轮转为 .old（保留最近一份）。
+const DIAG_LOG_MAX_BYTES: u64 = 512 * 1024;
+
 pub(crate) fn diag_log(message: &str) {
     eprintln!("{message}");
     let Some(appdata) = std::env::var_os("APPDATA") else { return };
     let path = std::path::Path::new(&appdata).join("com.youai.desktop").join("memory-extraction.log");
+    if let Ok(metadata) = std::fs::metadata(&path) {
+        if metadata.len() > DIAG_LOG_MAX_BYTES {
+            let rotated = path.with_extension("log.old");
+            let _ = std::fs::rename(&path, rotated);
+        }
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -120,6 +129,12 @@ pub(crate) fn build_context_pack(
     })
 }
 
+/// 记忆内容来自 LLM 自报/提炼，属不可信输入：注入 prompt 前剥掉 You AI 信封标记，
+/// 防止伪造的信封边界逃逸出记忆区、污染用户请求区（持久注入面收敛）。
+fn sanitize_memory_text(text: &str) -> String {
+    text.replace("[YOU_AI", "YOU_AI").replace("[/YOU_AI", "/YOU_AI")
+}
+
 fn build_memory_context_block(memories: &[MemoryRecord]) -> String {
     let mut lines = vec![
         MEMORY_CONTEXT_BEGIN.to_string(),
@@ -132,7 +147,9 @@ fn build_memory_context_block(memories: &[MemoryRecord]) -> String {
     for memory in memories {
         let entry = format!(
             "- [{}] {}: {}",
-            memory.memory_type, memory.subject, memory.content
+            sanitize_memory_text(&memory.memory_type),
+            sanitize_memory_text(&memory.subject),
+            sanitize_memory_text(&memory.content),
         );
         if entry.chars().count() > remaining_chars {
             let truncated: String = entry
@@ -319,6 +336,9 @@ Only extract facts that:\n\
 - Are explicitly stated or strongly implied by the user.\n\
 - Are stable preferences, habits, relationships, or significant events.\n\
 - Are not sensitive personal data like passwords, addresses, phone numbers, or financial details.\n\n\
+Do NOT extract:\n\
+- Task requests or commands (e.g. \"remind me to...\", \"every X minutes do...\", \"search for...\") — these are one-off actions handled by tools, not facts about the user.\n\
+- The assistant's confirmations or actions (e.g. \"reminder has been set\").\n\n\
 Output one JSON object per line with this exact schema:\n\
 {{\"type\":\"semantic\"|\"episodic\"|\"procedural\"|\"relationship\",\"subject\":\"<short label>\",\"content\":\"<fact>\",\"confidence\":0.0-1.0,\"importance\":0.0-1.0,\"sensitivity\":\"normal\"|\"sensitive\"|\"restricted\"}}\n\n\
 If no new facts should be extracted, output exactly: NO_CANDIDATES\n\n\

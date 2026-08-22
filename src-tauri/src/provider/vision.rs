@@ -447,9 +447,42 @@ mod tests {
             socket
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .expect("set read timeout");
-            let mut buffer = [0_u8; 16_384];
-            let size = socket.read(&mut buffer).expect("read vision request");
-            let request = String::from_utf8_lossy(&buffer[..size]).into_owned();
+            // 必须读到完整请求（头部 + Content-Length 声明的 body）：单次 read 在
+            // 系统繁忙时只拿到头部段，断言会假性失败。
+            let mut request_bytes: Vec<u8> = Vec::new();
+            let expected_len = |data: &[u8]| -> Option<usize> {
+                let text = String::from_utf8_lossy(data);
+                let (head, _) = text.split_once("\r\n\r\n")?;
+                let content_length = head
+                    .lines()
+                    .find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })?;
+                Some(head.len() + 4 + content_length)
+            };
+            loop {
+                let mut buffer = [0_u8; 16_384];
+                match socket.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(size) => {
+                        request_bytes.extend_from_slice(&buffer[..size]);
+                        if expected_len(&request_bytes).is_some_and(|total| request_bytes.len() >= total) {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        // 超时才允许带残缺数据继续（断言会暴露问题）；其它错误直接失败。
+                        if error.kind() != std::io::ErrorKind::TimedOut {
+                            panic!("read vision request: {error}");
+                        }
+                        break;
+                    }
+                }
+            }
+            let request = String::from_utf8_lossy(&request_bytes).into_owned();
             let body = r#"{"choices":[{"message":{"content":"当前是代码编辑器。"}}],"usage":{"prompt_tokens":12,"completion_tokens":6}}"#;
             write!(
                 socket,

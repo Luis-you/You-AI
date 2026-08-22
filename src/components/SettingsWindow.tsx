@@ -1,5 +1,4 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+﻿import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   BookOpen,
   BarChart3,
@@ -7,7 +6,7 @@ import {
   BrainCircuit,
   Database,
   Eye,
-  Heart,
+  Hash,
   Mic2,
   MousePointer2,
   TerminalSquare,
@@ -32,24 +31,17 @@ import {
 } from "./ModelRoutingManager";
 import {
   defaultPerceptionSettings,
+  loadPerceptionRuntime,
   loadPerceptionSettings,
   savePerceptionSettings,
   type PerceptionMode,
+  type PerceptionRuntime,
   type PerceptionSettings,
 } from "../perception/perceptionSettings";
+import { describePerceptionStatus } from "../perception/chatPerception";
+import { listen } from "@tauri-apps/api/event";
 
 type SettingsPage = "home" | "models" | "agent" | "interaction" | "perception" | "voice" | "memory" | "usage" | "privacy";
-
-type RelationshipSource = "initial" | "warmth" | "embarrassment" | "delight" | "concern" | "frustration";
-
-type RelationshipState = {
-  trust: number;
-  familiarity: number;
-  fatigue: number;
-  curiosity: number;
-  updatedAtMs: number;
-  lastSource: RelationshipSource;
-};
 
 type ProactiveSettings = {
   enabled: boolean;
@@ -75,15 +67,6 @@ type LocalTtsStatus = {
   message: string;
   device: string | null;
   sampleRate: number | null;
-};
-
-const defaultRelationshipState: RelationshipState = {
-  trust: 0.5,
-  familiarity: 0,
-  fatigue: 0,
-  curiosity: 0.25,
-  updatedAtMs: 0,
-  lastSource: "initial",
 };
 
 const defaultProactiveSettings: ProactiveSettings = {
@@ -115,7 +98,6 @@ const defaultProviderSettings: ProviderSettings = {
     { id: "code", label: "Agent 推理", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "vision", label: "视觉理解", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5", authMode: "api_key", hasApiKey: false, keySource: null },
     { id: "tts", label: "语音合成", baseUrl: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5-tts", authMode: "api_key", hasApiKey: false, keySource: null },
-    { id: "emotion", label: "情绪评估", baseUrl: "https://api.xiaomimimo.com/v1", model: null, authMode: "api_key", hasApiKey: false, keySource: null },
   ],
   persistenceWarning: null,
 };
@@ -132,17 +114,6 @@ const navigation = [
   { id: "privacy", label: "隐私与数据", icon: ShieldCheck },
 ] as const;
 
-function relationshipSourceLabel(source: RelationshipSource) {
-  switch (source) {
-    case "warmth": return "温暖";
-    case "embarrassment": return "害羞";
-    case "delight": return "喜悦";
-    case "concern": return "担忧";
-    case "frustration": return "受挫";
-    default: return "初始基线";
-  }
-}
-
 export function SettingsWindow() {
   const nativeRuntime = isTauri();
   const [page, setPage] = useState<SettingsPage>("home");
@@ -151,10 +122,6 @@ export function SettingsWindow() {
   const [modelSettingsError, setModelSettingsError] = useState<string | null>(null);
   const [interactionMessage, setInteractionMessage] = useState<string | null>(null);
   const [clickThrough, setClickThrough] = useState(false);
-  const [relationship, setRelationship] = useState<RelationshipState>(defaultRelationshipState);
-  const [isRelationshipLoading, setIsRelationshipLoading] = useState(true);
-  const [isRelationshipResetting, setIsRelationshipResetting] = useState(false);
-  const [isRelationshipResetPending, setIsRelationshipResetPending] = useState(false);
   const [proactiveSettings, setProactiveSettings] = useState<ProactiveSettings>(defaultProactiveSettings);
   const [isProactiveLoading, setIsProactiveLoading] = useState(true);
   const [isProactiveSaving, setIsProactiveSaving] = useState(false);
@@ -175,6 +142,8 @@ export function SettingsWindow() {
   const [localTtsStatus, setLocalTtsStatus] = useState<LocalTtsStatus>(defaultLocalTtsStatus);
   const [isLocalTtsChecking, setIsLocalTtsChecking] = useState(false);
   const [perceptionSettings, setPerceptionSettings] = useState<PerceptionSettings>(defaultPerceptionSettings);
+  // P8-004：观察入口收编后，感知运行状态在此展示（原桌宠「观察」按钮已移除）。
+  const [perceptionRuntime, setPerceptionRuntime] = useState<PerceptionRuntime | null>(null);
   const [perceptionMessage, setPerceptionMessage] = useState("正在读取屏幕感知设置…");
   const [isPerceptionLoading, setIsPerceptionLoading] = useState(false);
   const didLoadProvider = useRef(false);
@@ -218,29 +187,12 @@ export function SettingsWindow() {
     }
   }, [nativeRuntime]);
 
-  const refreshRelationshipState = useCallback(async () => {
-    if (!nativeRuntime) {
-      setIsRelationshipLoading(false);
-      return;
-    }
-
-    try {
-      const state = await invoke<RelationshipState>("get_relationship_state");
-      setRelationship(state);
-    } catch {
-      setInteractionMessage("无法读取关系状态；已按初始状态显示。");
-    } finally {
-      setIsRelationshipLoading(false);
-    }
-  }, [nativeRuntime]);
-
   useEffect(() => {
     if (didLoadProvider.current) return;
     didLoadProvider.current = true;
 
     if (!nativeRuntime) {
       setIsProviderLoading(false);
-      setIsRelationshipLoading(false);
       setIsProactiveLoading(false);
       return;
     }
@@ -256,7 +208,6 @@ export function SettingsWindow() {
         setIsProviderLoading(false);
       });
     void invoke<boolean>("get_click_through").then(setClickThrough);
-    void refreshRelationshipState();
     void invoke<ProactiveSettings>("get_proactive_settings")
       .then((settings) => {
         setProactiveSettings(settings);
@@ -278,21 +229,7 @@ export function SettingsWindow() {
         setActionDirectoryMessage(directory.persistenceWarning);
       })
       .catch(() => setActionDirectoryMessage("无法读取默认行动目录。"));
-  }, [nativeRuntime, refreshRelationshipState]);
-
-  useEffect(() => {
-    if (!nativeRuntime) return;
-
-    let disposed = false;
-    const unlisten = listen("relationship-updated", () => {
-      if (!disposed) void refreshRelationshipState();
-    });
-
-    return () => {
-      disposed = true;
-      void unlisten.then((stop) => stop());
-    };
-  }, [nativeRuntime, refreshRelationshipState]);
+  }, [nativeRuntime]);
 
   useEffect(() => {
     if (didLoadAudio.current) return;
@@ -344,9 +281,29 @@ export function SettingsWindow() {
     void loadPerceptionSettings()
       .then((settings) => {
         setPerceptionSettings(settings);
-        setPerceptionMessage(settings.persistenceWarning ?? "按需模式只在主窗口由你主动发起单帧观察。");
+        setPerceptionMessage(settings.persistenceWarning ?? "按需模式只在聊天中由你明确要求时观察一次。");
       })
       .catch(() => setPerceptionMessage("无法读取屏幕感知设置，已按关闭状态显示。"));
+    void loadPerceptionRuntime()
+      .then(setPerceptionRuntime)
+      .catch(() => {});
+  }, [nativeRuntime]);
+
+  // P8-004：辅助模式运行状态实时跟随（本地检查/理解中/阻断原因）。
+  useEffect(() => {
+    if (!nativeRuntime) return;
+    let disposed = false;
+    let stopListen: (() => void) | undefined;
+    void listen<PerceptionRuntime>("perception-runtime-changed", ({ payload }) => {
+      setPerceptionRuntime(payload);
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stopListen = unlisten;
+    });
+    return () => {
+      disposed = true;
+      stopListen?.();
+    };
   }, [nativeRuntime]);
 
   const toggleClickThrough = async () => {
@@ -358,22 +315,6 @@ export function SettingsWindow() {
       setInteractionMessage(null);
     } catch {
       setInteractionMessage("鼠标穿透切换失败。请使用 Ctrl+Shift+Y 恢复交互。" );
-    }
-  };
-
-  const resetRelationshipState = async () => {
-    if (!nativeRuntime) return;
-
-    setIsRelationshipResetting(true);
-    try {
-      const reset = await invoke<RelationshipState>("reset_relationship_state");
-      setRelationship(reset);
-      setIsRelationshipResetPending(false);
-      setInteractionMessage("关系状态已清除并恢复为初始基线。聊天和长期记忆不受影响。");
-    } catch (error) {
-      setInteractionMessage(error instanceof Error ? error.message : String(error));
-    } finally {
-      setIsRelationshipResetting(false);
     }
   };
 
@@ -510,7 +451,7 @@ export function SettingsWindow() {
   };
 
   const routeById = new Map(provider.routes.map((route) => [route.id, route]));
-  const routeState = (routeId: "code" | "vision" | "tts" | "emotion") => {
+  const routeState = (routeId: "code" | "vision" | "tts" | "session_title") => {
     const route = routeById.get(routeId);
     return route?.model && route.hasApiKey
       ? { model: route.model, state: "路由已选择", tone: "pending" }
@@ -519,17 +460,11 @@ export function SettingsWindow() {
   const codeRoute = routeState("code");
   const visionRoute = routeState("vision");
   const ttsRoute = routeState("tts");
-  const emotionRoute = routeState("emotion");
-  const relationshipMetrics = [
-    { label: "信任", value: relationship.trust },
-    { label: "熟悉感", value: relationship.familiarity },
-    { label: "疲劳", value: relationship.fatigue },
-    { label: "好奇", value: relationship.curiosity },
-  ];
+  const sessionTitleRoute = routeState("session_title");
   const capabilityRows = [
     { name: "对话与 Agent", ...codeRoute },
     { name: "视觉理解", model: visionRoute.model, state: "安全离散单帧", tone: visionRoute.model ? "ready" : "idle" },
-    { name: "情绪评估", model: emotionRoute.model, state: emotionRoute.model ? "受控语义评估" : "未配置，保持中性", tone: emotionRoute.model ? "ready" : "idle", icon: Heart },
+    { name: "会话命名", model: sessionTitleRoute.model, state: sessionTitleRoute.model ? "首轮后自动总结标题" : "未配置，回退 Agent 推理", tone: sessionTitleRoute.model ? "ready" : "idle", icon: Hash },
     {
       name: "语音合成",
       model: audioSettings.ttsEngine === "local_cosy_voice" ? "CosyVoice 3（本地）" : ttsRoute.model,
@@ -687,30 +622,6 @@ export function SettingsWindow() {
               <div><strong>鼠标穿透</strong><p>开启后阿洛娜不会拦截鼠标点击；按 Ctrl+Shift+Y 可立即恢复交互。</p></div>
               <button className={`room-switch${clickThrough ? " room-switch--on" : ""}`} type="button" role="switch" aria-checked={clickThrough} onClick={toggleClickThrough}><span /></button>
             </section>
-            <section className="relationship-card" aria-label="关系状态">
-              <header>
-                <span className="relationship-card__icon"><Heart size={17} aria-hidden="true" /></span>
-                <div><strong>关系状态</strong><p>只记录受控内部事件，不读取聊天原文；可随时完整清除。</p></div>
-              </header>
-              <div className="relationship-card__metrics">
-                {relationshipMetrics.map(({ label, value }) => (
-                  <div key={label}>
-                    <span>{label}</span><strong>{Math.round(value * 100)}%</strong>
-                  </div>
-                ))}
-              </div>
-              <footer>
-                <p>{isRelationshipLoading ? "正在读取关系状态…" : `最近来源：${relationshipSourceLabel(relationship.lastSource)}。疲劳衰减更快，其余变量缓慢回归基线。`}</p>
-                {isRelationshipResetPending ? (
-                  <div className="relationship-card__actions">
-                    <button className="room-secondary-button" type="button" disabled={isRelationshipResetting} onClick={() => setIsRelationshipResetPending(false)}>取消</button>
-                    <button className="room-danger-button" type="button" disabled={isRelationshipResetting} onClick={() => void resetRelationshipState}>{isRelationshipResetting ? "正在清除…" : "确认清除"}</button>
-                  </div>
-                ) : (
-                  <button className="room-secondary-button" type="button" disabled={isRelationshipLoading} onClick={() => setIsRelationshipResetPending(true)}>清除关系状态</button>
-                )}
-              </footer>
-            </section>
             <section className="proactive-card" aria-label="主动交流">
               <header>
                 <span className="proactive-card__icon"><Bell size={17} aria-hidden="true" /></span>
@@ -765,7 +676,7 @@ export function SettingsWindow() {
                 mode="on_demand"
                 selected={perceptionSettings.mode === "on_demand"}
                 title="按需"
-                detail="点击“观察”，或在聊天中明确请阿洛娜查看屏幕时读取一次；不会后台持续观察。"
+                detail="在聊天中明确请阿洛娜查看屏幕时读取一次；不会后台持续观察。"
                 onSelect={(mode) => setPerceptionSettings((current) => ({ ...current, mode }))}
               />
               <PerceptionModeCard
@@ -776,6 +687,15 @@ export function SettingsWindow() {
                 onSelect={(mode) => setPerceptionSettings((current) => ({ ...current, mode }))}
               />
             </section>
+            {perceptionRuntime && perceptionSettings.mode !== "off" && (
+              <section className="perception-runtime-status" aria-label="感知运行状态">
+                <Eye size={15} aria-hidden="true" />
+                <p>
+                  当前状态：{describePerceptionStatus(perceptionRuntime)}
+                  {perceptionSettings.mode === "on_demand" && " · 桌宠窗口的“观察”按钮已收编，请在聊天中直接让阿洛娜看屏幕。"}
+                </p>
+              </section>
+            )}
             <section className="perception-privacy-note">
               <ShieldCheck size={19} aria-hidden="true" />
               <div>

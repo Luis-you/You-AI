@@ -24,6 +24,7 @@ type PendingApproval = {
 };
 
 const COLLAPSE_STORAGE_KEY = "you-ai-task-panel-collapsed";
+// 与 Rust 侧 APPROVAL_TIMEOUT（300s）保持一致，修改时两边同步。
 const APPROVAL_TTL_MS = 5 * 60_000;
 
 // 借鉴 cc-haha 的桌宠任务面板：按状态分组展示正在进行的工作，
@@ -43,8 +44,12 @@ export function TaskStatusPanel() {
   useEffect(() => {
     if (!nativeRuntime) return;
     let disposed = false;
+    let rebuildInFlight = false;
 
     const rebuild = async () => {
+      // 5s 轮询带 in-flight 守卫：慢 invoke 不叠加；折叠时跳过 cron 查询只保活会话状态。
+      if (rebuildInFlight) return;
+      rebuildInFlight = true;
       const next: TaskEntry[] = [];
       try {
         // 进行中会话：读 Rust 侧活跃状态（自研内核无会话列表级 active 标记）。
@@ -56,6 +61,15 @@ export function TaskStatusPanel() {
             title: "阿洛娜正在处理",
             subtitle: "正在处理",
             conversationId: active.conversationId,
+            streaming: true,
+          });
+        } else if (await agentClient.anyStreaming()) {
+          // 并发会话：其它会话有任务进行中（当前活跃会话未流式）。
+          next.push({
+            id: "session-any",
+            group: "working",
+            title: "阿洛娜正在处理其它任务",
+            subtitle: "可新建会话并行提问",
             streaming: true,
           });
         }
@@ -76,22 +90,25 @@ export function TaskStatusPanel() {
           conversationId: approval.sessionId || undefined,
         });
       }
-      try {
-        const jobs = await listCronJobs();
-        for (const job of jobs) {
-          const status = String(job.lastStatus ?? "").toLowerCase();
-          if (/(?:error|failed|failure)/.test(status)) {
-            next.push({
-              id: `cron-${job.id}`,
-              group: "attention",
-              title: job.name || job.prompt || "定时任务",
-              subtitle: "上次执行失败",
-            });
+      if (!collapsed) {
+        try {
+          const jobs = await listCronJobs();
+          for (const job of jobs) {
+            const status = String(job.lastStatus ?? "").toLowerCase();
+            if (/(?:error|failed|failure)/.test(status)) {
+              next.push({
+                id: `cron-${job.id}`,
+                group: "attention",
+                title: job.name || job.prompt || "定时任务",
+                subtitle: "上次执行失败",
+              });
+            }
           }
+        } catch {
+          // 定时任务不可用时静默降级。
         }
-      } catch {
-        // 定时任务不可用时静默降级。
       }
+      rebuildInFlight = false;
       if (!disposed) setEntries(next);
     };
 
@@ -101,7 +118,7 @@ export function TaskStatusPanel() {
       disposed = true;
       window.clearInterval(sessionTimer);
     };
-  }, [nativeRuntime]);
+  }, [collapsed, nativeRuntime]);
 
   useEffect(() => {
     if (!nativeRuntime) return;

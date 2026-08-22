@@ -1,11 +1,12 @@
 import * as PIXI from "pixi.js";
 import { ShaderSystem } from "@pixi/core";
 import { install } from "@pixi/unsafe-eval";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { cursorPosition, getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useRef } from "react";
 import {
   aronaAvatar,
+  aronaExpressionParams,
   type AronaExpression,
 } from "../live2d/aronaManifest";
 
@@ -24,6 +25,7 @@ type Live2DCanvasProps = {
 type CoreModel = {
   setParameterValueById: (parameterId: string, value: number, weight?: number) => void;
   addParameterValueById: (parameterId: string, value: number, weight?: number) => void;
+  getParameterValueById: (parameterId: string) => number;
 };
 
 type AronaModel = {
@@ -85,6 +87,9 @@ export function Live2DCanvas({
   );
   const cueRef = useRef<AvatarCue>(cue);
   const expressionRef = useRef<AronaExpression | undefined>(expression);
+  const expressionWeightRef = useRef(0);
+  const expressionBaselinesRef = useRef<Record<string, number>>({});
+  const expressionReadbackLoggedRef = useRef(false);
 
   useEffect(() => {
     speechLevelRef.current = speechLevel === null ? null : clamp(speechLevel);
@@ -95,9 +100,21 @@ export function Live2DCanvas({
   }, [cue]);
 
   useEffect(() => {
+    // 表情切换：上一表情的参数立即回基线（配件摘下），新表情由每帧逻辑淡入。
+    const prev = expressionRef.current;
+    const core = modelRef.current?.internalModel.coreModel;
+    if (prev && prev !== "neutral" && core) {
+      for (const [id] of aronaExpressionParams[prev]) {
+        core.setParameterValueById(id, expressionBaselinesRef.current[id] ?? 0);
+      }
+    }
     expressionRef.current = expression;
-    if (expression) {
-      void modelRef.current?.expression(aronaAvatar.expressions[expression]);
+    expressionWeightRef.current = 0;
+    expressionReadbackLoggedRef.current = false;
+    if (expression && expression !== "neutral") {
+      void invoke("diag_frontend_log", {
+        message: `live2d expression params-applied key=${expression}`,
+      }).catch(() => {});
     }
   }, [expression]);
 
@@ -333,6 +350,28 @@ export function Live2DCanvas({
           aronaAvatar.parameters.angleY,
           speakingNod + completionNod,
         );
+        // 表情参数直写：每帧按权重淡入（SDK expression() 在本模型上效果不持久，
+        // 表情动作出队后即被 loadParam 擦除；此处与眨眼/视线同机制，帧帧生效）。
+        const activeExpression = expressionRef.current;
+        const weightTarget = activeExpression && activeExpression !== "neutral" ? 1 : 0;
+        expressionWeightRef.current += (weightTarget - expressionWeightRef.current) * 0.14;
+        if (activeExpression && activeExpression !== "neutral" && expressionWeightRef.current > 0.001) {
+          const weight = expressionWeightRef.current;
+          for (const [id, value] of aronaExpressionParams[activeExpression]) {
+            coreModel.setParameterValueById(
+              id,
+              (expressionBaselinesRef.current[id] ?? 0) + value * weight,
+            );
+          }
+          // 一次性同帧回读：确认写入在当帧未被 loadParam 擦除。
+          if (weight > 0.9 && !expressionReadbackLoggedRef.current) {
+            expressionReadbackLoggedRef.current = true;
+            const [probeId] = aronaExpressionParams[activeExpression][0];
+            void invoke("diag_frontend_log", {
+              message: `expression readback key=${activeExpression} ${probeId}=${coreModel.getParameterValueById(probeId)}`,
+            }).catch(() => {});
+          }
+        }
         const mouthTarget =
           speechLevelRef.current ??
           (cue === "speaking" ? 0.14 + speakingMotion * 0.42 : 0);
@@ -350,9 +389,17 @@ export function Live2DCanvas({
       cleanupParameterControl = () =>
         loadedModel.internalModel.off("beforeModelUpdate", applyParameters);
 
-      if (expressionRef.current) {
-        void loadedModel.expression(aronaAvatar.expressions[expressionRef.current]);
+      // 捕获全部表情参数的基线值（含模型自带的静态腮红等非零默认），
+      // 表情淡出/切换时据此恢复，而不是写死 0。
+      for (const params of Object.values(aronaExpressionParams)) {
+        for (const [id] of params) {
+          if (!(id in expressionBaselinesRef.current)) {
+            expressionBaselinesRef.current[id] =
+              loadedModel.internalModel.coreModel.getParameterValueById(id);
+          }
+        }
       }
+
       onStatusChange("ready", "阿洛娜 4.6 已加载，Live2D 渲染正常。");
     };
 

@@ -36,13 +36,13 @@ type UsageStats = {
 };
 
 const capabilityLabels: Record<string, string> = {
-  "emotion.appraisal": "情绪评估",
   "proactive.observation_insight": "主动观察判断",
   "vision.single_frame": "视觉理解",
   "tts.synthesize": "语音合成",
   "memory.extraction": "记忆提炼",
   "speech.condense": "播报精炼",
-  "chat.stream": "对话（旧链路）",
+  "agent.chat": "对话",
+  "agent.session_title": "会话命名",
 };
 
 const failureLabels: Record<string, string> = {

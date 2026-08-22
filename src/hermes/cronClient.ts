@@ -9,6 +9,7 @@ export type CronJob = {
   scheduleKind: "once" | "interval" | "daily";
   scheduleValue: string;
   enabled: boolean;
+  task: boolean;
   nextRunAt: string | null;
   lastRunAt: string | null;
   lastStatus: string | null;

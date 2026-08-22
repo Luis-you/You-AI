@@ -51,6 +51,10 @@ pub(crate) struct ProactiveRuntime {
     active_prompt_id: Option<String>,
     next_prompt_sequence: u64,
     pending_insight: Option<PendingInsight>,
+    /// 当前活动提醒携带的观察摘要（不可信数据），回应时决定去向。
+    active_prompt_summary: Option<String>,
+    /// P8-002：点「去聊天」后待注入下一轮对话的观察摘要（单槽位、一次性）。
+    pending_chat_context: Option<String>,
 }
 
 impl ProactiveRuntime {
@@ -93,7 +97,7 @@ impl ProactiveRuntime {
             return None;
         }
 
-        self.next_prompt_sequence = self.next_prompt_sequence.wrapping_add(1).max(1);
+        self.next_prompt_sequence = self.next_prompt_sequence.saturating_add(1).max(1);
         let sequence = self.next_prompt_sequence;
         let prompt = match self.pending_insight.take() {
             Some(insight) => ProactivePrompt {
@@ -111,6 +115,7 @@ impl ProactiveRuntime {
         };
         self.delivery_times_ms.push_back(now_ms);
         self.active_prompt_id = Some(prompt.id.clone());
+        self.active_prompt_summary = prompt.context_summary.clone();
         Some(prompt)
     }
 
@@ -135,12 +140,29 @@ impl ProactiveRuntime {
         }
 
         self.active_prompt_id = None;
+        // P8-002：「去聊天」把触发摘要移交对话注入槽位（一次性）；「稍后」直接丢弃，
+        // 摘要绝不进入长期记忆，只随下一轮对话以不可信数据信封出现。
+        match feedback {
+            ProactiveFeedback::OpenChat => {
+                if let Some(summary) = self.active_prompt_summary.take() {
+                    self.pending_chat_context = Some(summary);
+                }
+            }
+            ProactiveFeedback::Dismiss => {
+                self.active_prompt_summary = None;
+            }
+        }
         self.suppressed_until_ms = Some(match feedback {
             ProactiveFeedback::Dismiss | ProactiveFeedback::OpenChat => {
                 now_ms.saturating_add(RESPONSE_COOLDOWN_MS)
             }
         });
         true
+    }
+
+    /// 取出待注入的观察摘要（一次性：取出即清空）。
+    pub(crate) fn take_pending_chat_context(&mut self) -> Option<String> {
+        self.pending_chat_context.take()
     }
 }
 
@@ -498,6 +520,53 @@ mod tests {
         assert!(runtime.respond(&prompt.id, ProactiveFeedback::Dismiss, SESSION_CHECK_IN_AFTER_MS));
         assert!(runtime.offer_insight("老师，第二条".to_string(), SUMMARY.to_string()));
         assert!(!runtime.offer_insight("老师，第三条".to_string(), SUMMARY.to_string()));
+    }
+
+    #[test]
+    fn open_chat_moves_summary_to_one_shot_chat_context() {
+        let mut runtime = ProactiveRuntime::default();
+        let settings = enabled_settings();
+        runtime.session_started_at_ms = Some(0);
+        assert!(runtime.offer_insight(
+            "老师，已经调试很久了，要不要休息一下眼睛？".to_string(),
+            SUMMARY.to_string(),
+        ));
+        let prompt = runtime
+            .poll(&settings, SESSION_CHECK_IN_AFTER_MS, 12, true)
+            .expect("insight prompt");
+
+        assert!(runtime.respond(&prompt.id, ProactiveFeedback::OpenChat, SESSION_CHECK_IN_AFTER_MS));
+        // 一次性：取出后即清空。
+        assert_eq!(runtime.take_pending_chat_context().as_deref(), Some(SUMMARY));
+        assert_eq!(runtime.take_pending_chat_context(), None);
+    }
+
+    #[test]
+    fn dismiss_discards_summary_without_chat_context() {
+        let mut runtime = ProactiveRuntime::default();
+        let settings = enabled_settings();
+        runtime.session_started_at_ms = Some(0);
+        assert!(runtime.offer_insight("老师，第二条".to_string(), SUMMARY.to_string()));
+        let prompt = runtime
+            .poll(&settings, SESSION_CHECK_IN_AFTER_MS, 12, true)
+            .expect("insight prompt");
+
+        assert!(runtime.respond(&prompt.id, ProactiveFeedback::Dismiss, SESSION_CHECK_IN_AFTER_MS));
+        assert_eq!(runtime.take_pending_chat_context(), None);
+    }
+
+    #[test]
+    fn session_check_in_has_no_chat_context() {
+        let mut runtime = ProactiveRuntime::default();
+        let settings = enabled_settings();
+        runtime.session_started_at_ms = Some(0);
+        let prompt = runtime
+            .poll(&settings, SESSION_CHECK_IN_AFTER_MS, 12, true)
+            .expect("check-in prompt");
+        assert!(prompt.context_summary.is_none());
+
+        assert!(runtime.respond(&prompt.id, ProactiveFeedback::OpenChat, SESSION_CHECK_IN_AFTER_MS));
+        assert_eq!(runtime.take_pending_chat_context(), None);
     }
 
     #[test]

@@ -37,20 +37,22 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "stream", "system-proxy"] }
 url = "2"
 futures-util = "0.3"
 tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "sync", "time", "macros", "process"] }
 tokio-stream = "0.1"
-rig = { version = "=0.36.0", default-features = false, features = ["derive", "reqwest", "rustls"] }
+rig = { version = "=0.36.0", default-features = false, features = ["derive", "reqwest", "rustls", "rmcp"] }
+rmcp = { version = "1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client", "transport-streamable-http-client-reqwest", "schemars"] }
 keyring = { version = "3.6", features = ["windows-native"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 tauri-plugin-window-state = "2.4.1"
 tauri-plugin-global-shortcut = "2.3.2"
 rusqlite = { version = "0.40.1", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
 sqlite-vec = "0.1.9"
 getrandom = "0.3"
 sha2 = "0.10"
-time = "0.3"
+time = { version = "0.3", features = ["local-offset"] }
 windows-capture = "2.0.0"
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",

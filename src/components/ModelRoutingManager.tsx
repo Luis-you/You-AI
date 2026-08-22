@@ -3,7 +3,7 @@ import {
   Braces,
   Check,
   Eye,
-  Heart,
+  Hash,
   KeyRound,
   Mic2,
   RefreshCw,
@@ -14,7 +14,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 
 export type ProviderAuthMode = "api_key" | "bearer" | "none";
-export type ModelRouteId = "code" | "vision" | "tts" | "emotion";
+export type ModelRouteId = "code" | "vision" | "tts" | "session_title";
 
 export type ModelRoute = {
   id: ModelRouteId;
@@ -50,7 +50,7 @@ const routeDefinitions: RouteDefinition[] = [
   { id: "code", detail: "对话、任务执行与代码修改。", icon: Braces },
   { id: "vision", detail: "按需理解经过本地过滤的画面。", icon: ScanSearch },
   { id: "tts", detail: "回复播报。", icon: Mic2 },
-  { id: "emotion", detail: "评估回复情绪。", icon: Heart },
+  { id: "session_title", detail: "新会话首轮后自动总结标题；未配置时回退 Agent 推理。", icon: Hash },
 ];
 
 function createDraft(route: ModelRoute): RouteDraft {
@@ -333,7 +333,7 @@ export function ModelRoutingManager({
         })}
       </div>
 
-      <p className="routing-board__note"><Eye size={14} aria-hidden="true" /> “Agent 推理”同时用于日常对话和任务执行；视觉路由只接收通过本地安全检查的按需单帧，情绪评估只读取阿洛娜已生成的回复。语音合成目前要求兼容 MiMo 的音频聊天响应格式。</p>
+      <p className="routing-board__note"><Eye size={14} aria-hidden="true" /> “Agent 推理”同时用于日常对话和任务执行；视觉路由只接收通过本地安全检查的按需单帧。语音合成目前要求兼容 MiMo 的音频聊天响应格式。</p>
     </section>
   );
 }

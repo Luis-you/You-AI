@@ -1,17 +1,19 @@
-﻿pub mod embeddings;
+pub mod embeddings;
 mod agent;
 mod agent_tools;
+mod bridge;
+mod codex;
 mod cron_delivery;
-mod emotion;
-mod emotion_appraisal;
 mod local_model;
+mod mcp;
+mod skills;
 mod local_model_protocol;
 mod local_tts_runtime;
 mod memory_bridge;
+mod minecraft;
 mod perception;
 mod proactive;
 mod provider;
-mod relationship;
 mod settings;
 pub mod storage;
 
@@ -55,12 +57,16 @@ const MIMO_CREDENTIAL_TARGET: &str = "you-ai.mimo.api-key";
 const MIMO_CREDENTIAL_SERVICE: &str = "You AI";
 const MIMO_CREDENTIAL_ACCOUNT: &str = "MiMo API Key";
 const MIMO_API_KEY_ENV: &str = "YOU_AI_MIMO_API_KEY";
+/// Tavily 搜索 Key 存 Windows 凭据管理器（与 Provider Key 同策略），不落 settings.json。
+const TAVILY_CREDENTIAL_TARGET: &str = "you-ai.tavily.api-key";
+const TAVILY_CREDENTIAL_ACCOUNT: &str = "Tavily API Key";
 const ASSIST_CAPTURE_INTERVAL: Duration = Duration::from_secs(30);
 const ASSIST_PROVIDER_MIN_INTERVAL_MS: u64 = 60_000;
 const ASSIST_PROVIDER_WINDOW_MS: u64 = 60 * 60 * 1_000;
 const ASSIST_PROVIDER_MAX_CALLS_PER_HOUR: usize = 10;
 const ASSIST_FINGERPRINT_CHANGE_THRESHOLD: u32 = 8;
-const INSIGHT_JUDGE_MAX_TOKENS: u32 = 256;
+// 推理模型 reasoning 消耗不确定，小输出场景也要给足 max_tokens 空间。
+const INSIGHT_JUDGE_MAX_TOKENS: u32 = 512;
 
 pub(crate) fn unix_time_ms() -> u64 {
     SystemTime::now()
@@ -111,6 +117,10 @@ struct PerceptionAssistState(Mutex<PerceptionAssistData>);
 
 #[derive(Default)]
 struct ProactiveRuntimeState(Mutex<proactive::ProactiveRuntime>);
+
+/// P8-003：当前情绪表情状态（前端解析模型表情标记后上报的白名单枚举值）。
+#[derive(Default)]
+struct ExpressionState(Mutex<Option<String>>);
 
 #[derive(Default)]
 struct ObservationInsightGateState(Mutex<proactive::ObservationInsightGate>);
@@ -194,7 +204,7 @@ struct ProviderState {
 
 impl ProviderState {
     fn initialize() -> Self {
-        match storage::default_data_dir() {
+        let state = match storage::default_data_dir() {
             Ok(data_dir) => {
                 let (persisted, load_warning) = settings::load(&data_dir);
                 Self {
@@ -210,7 +220,9 @@ impl ProviderState {
                 ))),
                 settings: Mutex::new(settings::PersistedSettings::default()),
             },
-        }
+        };
+        migrate_tavily_key_to_credential(&state);
+        state
     }
 
     fn persist_settings(&self, updated: settings::PersistedSettings) -> Result<(), String> {
@@ -613,6 +625,42 @@ struct CustomInstructionsInput {
     instructions: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexSettingsView {
+    enabled: bool,
+    executable: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    persistence_warning: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CodexSettingsInput {
+    enabled: bool,
+    executable: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WeChatSettingsView {
+    enabled: bool,
+    owner_user_id: Option<String>,
+    has_credentials: bool,
+    online: bool,
+    status: Option<String>,
+    persistence_warning: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WeChatSettingsInput {
+    enabled: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ProactiveFeedbackInput {
@@ -735,13 +783,6 @@ struct VisionExecutionConfig {
     recorder: Arc<dyn CallRecorder>,
 }
 
-struct EmotionAppraisalConfig {
-    base_url: String,
-    model: String,
-    auth_mode: settings::ProviderAuthMode,
-    api_key: Option<String>,
-}
-
 enum ApiKeySource {
     Credential,
     Environment,
@@ -753,7 +794,7 @@ enum ModelRouteId {
     Code,
     Vision,
     Tts,
-    Emotion,
+    SessionTitle,
 }
 
 impl ModelRouteId {
@@ -761,7 +802,7 @@ impl ModelRouteId {
         Self::Code,
         Self::Vision,
         Self::Tts,
-        Self::Emotion,
+        Self::SessionTitle,
     ];
 
     fn parse(value: &str) -> Result<Self, String> {
@@ -769,7 +810,7 @@ impl ModelRouteId {
             "code" => Ok(Self::Code),
             "vision" => Ok(Self::Vision),
             "tts" => Ok(Self::Tts),
-            "emotion" => Ok(Self::Emotion),
+            "session_title" => Ok(Self::SessionTitle),
             _ => Err("未知的模型能力路由。".to_string()),
         }
     }
@@ -779,7 +820,7 @@ impl ModelRouteId {
             Self::Code => "code",
             Self::Vision => "vision",
             Self::Tts => "tts",
-            Self::Emotion => "emotion",
+            Self::SessionTitle => "session_title",
         }
     }
 
@@ -788,7 +829,7 @@ impl ModelRouteId {
             Self::Code => "Agent 推理",
             Self::Vision => "视觉理解",
             Self::Tts => "语音合成",
-            Self::Emotion => "情绪评估",
+            Self::SessionTitle => "会话命名",
         }
     }
 
@@ -805,7 +846,7 @@ impl ModelRouteId {
             Self::Code => "YOU_AI_CODE_API_KEY",
             Self::Vision => "YOU_AI_VISION_API_KEY",
             Self::Tts => "YOU_AI_TTS_API_KEY",
-            Self::Emotion => "YOU_AI_EMOTION_API_KEY",
+            Self::SessionTitle => "YOU_AI_SESSION_TITLE_API_KEY",
         }
     }
 
@@ -814,7 +855,7 @@ impl ModelRouteId {
             Self::Code => &routes.code,
             Self::Vision => &routes.vision,
             Self::Tts => &routes.tts,
-            Self::Emotion => &routes.emotion,
+            Self::SessionTitle => &routes.session_title,
         }
     }
 
@@ -823,16 +864,9 @@ impl ModelRouteId {
             Self::Code => &mut routes.code,
             Self::Vision => &mut routes.vision,
             Self::Tts => &mut routes.tts,
-            Self::Emotion => &mut routes.emotion,
+            Self::SessionTitle => &mut routes.session_title,
         }
     }
-}
-
-#[tauri::command]
-fn get_emotion_presentation(
-    state: State<'_, emotion::EmotionRuntime>,
-) -> emotion::EmotionPresentation {
-    state.presentation(Duration::from_millis(unix_time_ms()))
 }
 
 fn memory_storage(state: &StorageState) -> Result<Arc<storage::Storage>, String> {
@@ -840,32 +874,6 @@ fn memory_storage(state: &StorageState) -> Result<Arc<storage::Storage>, String>
         Ok(storage) => Ok(Arc::clone(storage)),
         Err(error) => Err(format!("记忆服务不可用：{error}")),
     }
-}
-
-fn relationship_storage(state: &StorageState) -> Result<Arc<storage::Storage>, String> {
-    match &state.0 {
-        Ok(storage) => Ok(Arc::clone(storage)),
-        Err(error) => Err(format!("关系状态服务不可用：{error}")),
-    }
-}
-
-#[tauri::command]
-fn get_relationship_state(
-    state: State<'_, StorageState>,
-) -> Result<relationship::RelationshipState, String> {
-    relationship_storage(&state)?.relationship_state(unix_time_ms())
-}
-
-#[tauri::command]
-fn reset_relationship_state(
-    app: tauri::AppHandle,
-    state: State<'_, StorageState>,
-) -> Result<relationship::RelationshipState, String> {
-    let storage = relationship_storage(&state)?;
-    storage.reset_relationship_state()?;
-    let relationship = storage.relationship_state(unix_time_ms())?;
-    let _ = app.emit("relationship-updated", ());
-    Ok(relationship)
 }
 
 #[tauri::command]
@@ -1043,7 +1051,7 @@ struct ExtractMemoryCandidatesInput {
 
 #[tauri::command]
 fn extract_memory_candidates(
-    provider_state: State<'_, ProviderState>,
+    provider_state: State<'_, std::sync::Arc<ProviderState>>,
     storage_state: State<'_, StorageState>,
     input: ExtractMemoryCandidatesInput,
 ) -> Result<(), String> {
@@ -1095,9 +1103,12 @@ fn memory_extraction_config(
 }
 
 /// 自研 Agent 内核（rig）配置：复用 code 路由（与记忆提炼/播报精炼同源）。
-fn agent_config(
+pub(crate) fn agent_config(
     state: &ProviderState,
     storage: std::sync::Arc<storage::Storage>,
+    current_expression: Option<String>,
+    codex: Option<std::sync::Arc<codex::CodexManager>>,
+    minecraft: Option<std::sync::Arc<minecraft::MinecraftManager>>,
 ) -> Result<agent::AgentConfig, String> {
     let settings = state.settings.lock().expect("provider settings lock");
     let route = settings.model_routes.code.clone();
@@ -1106,14 +1117,29 @@ fn agent_config(
         .clone()
         .ok_or_else(|| "Agent 模型未配置，请在设置中启用。".to_string())?;
     let api_key = route_api_key(ModelRouteId::Code, &route)?.0;
+    let data_dir = storage::default_data_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let enabled_skills = settings.enabled_skills.clone();
+    // 技能即工具：preamble 只注入轻量清单提示模型可用技能，正文由技能工具按需加载。
+    let skill_context = skills::build_skill_catalog(&data_dir, &enabled_skills);
+    let enabled_skill_packages = skills::list_enabled_skills(&data_dir, &enabled_skills);
+    let tavily_api_key = read_tavily_api_key();
     Ok(agent::AgentConfig {
         base_url: route.base_url,
         auth_mode: route.auth_mode,
         api_key,
         model,
         custom_instructions: settings.custom_instructions.clone(),
-        tavily_api_key: settings.tavily_api_key.clone(),
+        tavily_api_key,
         command_mode: settings.agent_permissions.command_mode,
+        skill_context,
+        enabled_skills: enabled_skill_packages,
+        mcp_servers: settings.mcp_servers.clone(),
+        default_directory: settings.agent_permissions.default_directory.clone(),
+        current_expression,
+        // 设置里关闭 Codex 时不注册 coding_agent/codex_projects 工具。
+        codex: if settings.codex.enabled { codex } else { None },
+        // 设置里关闭 Minecraft 时不注册 minecraft_companion 工具。
+        minecraft: if settings.minecraft.enabled { minecraft } else { None },
         storage,
     })
 }
@@ -1121,17 +1147,40 @@ fn agent_config(
 #[tauri::command]
 async fn agent_submit(
     app: tauri::AppHandle,
-    provider_state: State<'_, ProviderState>,
+    provider_state: State<'_, std::sync::Arc<ProviderState>>,
     storage_state: State<'_, StorageState>,
     agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+    mcp_runtime: State<'_, std::sync::Arc<mcp::McpRuntime>>,
+    codex_manager: State<'_, std::sync::Arc<codex::CodexManager>>,
+    minecraft_manager: State<'_, std::sync::Arc<minecraft::MinecraftManager>>,
+    expression_state: State<'_, ExpressionState>,
     key: String,
     text: String,
     storage_text: String,
 ) -> Result<String, String> {
     let storage = storage_state.0.as_ref().map_err(Clone::clone)?.clone();
-    let config = agent_config(&provider_state, storage)?;
-    let engine = agent::AgentEngine::new(app, config, agent_state.inner().clone());
+    let expression = expression_state
+        .0
+        .lock()
+        .expect("expression state lock")
+        .clone();
+    let config = agent_config(&provider_state, storage, expression, Some(codex_manager.inner().clone()), Some(minecraft_manager.inner().clone()))?;
+    let engine = agent::AgentEngine::new(app, config, agent_state.inner().clone(), mcp_runtime.inner().clone());
     engine.submit(key, text, storage_text).await
+}
+
+/// P8-003：前端解析到模型表情标记后上报当前表情（白名单校验，非法值拒绝）。
+#[tauri::command]
+fn report_avatar_expression(
+    expression_state: State<'_, ExpressionState>,
+    expression: String,
+) -> Result<(), String> {
+    let expression = expression.trim();
+    if !agent::EXPRESSION_KEYS.contains(&expression) {
+        return Err("未知的表情状态。".to_string());
+    }
+    *expression_state.0.lock().expect("expression state lock") = Some(expression.to_string());
+    Ok(())
 }
 
 #[tauri::command]
@@ -1220,16 +1269,27 @@ fn agent_close_conversation(
 #[tauri::command]
 fn agent_resume_conversation(
     app: tauri::AppHandle,
-    provider_state: State<'_, ProviderState>,
+    provider_state: State<'_, std::sync::Arc<ProviderState>>,
     storage_state: State<'_, StorageState>,
     agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+    mcp_runtime: State<'_, std::sync::Arc<mcp::McpRuntime>>,
     key: String,
     conversation_id: String,
 ) -> Result<(), String> {
     let storage = storage_state.0.as_ref().map_err(Clone::clone)?.clone();
-    let config = agent_config(&provider_state, storage)?;
-    let engine = agent::AgentEngine::new(app, config, agent_state.inner().clone());
+    let config = agent_config(&provider_state, storage, None, None, None)?;
+    let engine = agent::AgentEngine::new(app, config, agent_state.inner().clone(), mcp_runtime.inner().clone());
     engine.resume_conversation(&key, &conversation_id)
+}
+
+/// Codex 编码任务历史（设置/任务面板展示用）。
+#[tauri::command]
+fn codex_session_history(
+    storage_state: State<'_, StorageState>,
+    limit: Option<u32>,
+) -> Result<Vec<storage::CodexSessionRow>, String> {
+    let storage = storage_state.0.as_ref().map_err(Clone::clone)?;
+    storage.list_codex_sessions(limit.unwrap_or(20).min(100) as usize)
 }
 
 #[tauri::command]
@@ -1242,6 +1302,318 @@ fn agent_delete_conversation(
     let mut inner = agent_state.inner.lock().expect("agent state lock");
     inner.conversations.retain(|_, runtime| runtime.id != conversation_id);
     storage.delete_conversation(&conversation_id)
+}
+
+#[tauri::command]
+fn mcp_list(state: State<'_, std::sync::Arc<ProviderState>>) -> Vec<settings::McpServerConfig> {
+    state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .mcp_servers
+        .clone()
+}
+
+#[tauri::command]
+fn mcp_add(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    input: settings::McpServerConfig,
+) -> Result<Vec<settings::McpServerConfig>, String> {
+    if input.name.trim().is_empty() {
+        return Err("MCP 服务器名称不能为空。".to_string());
+    }
+    match input.transport_kind.as_str() {
+        "stdio" => {
+            if input.command.as_deref().map_or(true, |value| value.trim().is_empty()) {
+                return Err("stdio 服务器需要启动命令。".to_string());
+            }
+        }
+        "http" => {
+            let url = input.url.as_deref().ok_or_else(|| "http 服务器需要服务地址。".to_string())?;
+            let parsed = url::Url::parse(url).map_err(|_| "http 服务地址无效。".to_string())?;
+            if parsed.scheme() != "http" && parsed.scheme() != "https" {
+                return Err("http 服务地址必须是 http/https。".to_string());
+            }
+        }
+        other => return Err(format!("不支持的传输类型：{other}")),
+    }
+    let mut servers = state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .mcp_servers
+        .clone();
+    if servers.iter().any(|server| server.name == input.name) {
+        return Err(format!("MCP 服务器「{}」已存在。", input.name));
+    }
+    servers.push(input);
+    let updated = {
+        let persisted = state.settings.lock().expect("provider settings lock");
+        let mut persisted = persisted.clone();
+        persisted.mcp_servers = servers.clone();
+        persisted
+    };
+    state.persist_settings(updated)?;
+    Ok(servers)
+}
+
+#[tauri::command]
+fn mcp_set_enabled(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    mcp_runtime: State<'_, std::sync::Arc<mcp::McpRuntime>>,
+    name: String,
+    enabled: bool,
+) -> Result<Vec<settings::McpServerConfig>, String> {
+    if !enabled {
+        mcp_runtime.disconnect(&name);
+    }
+    let servers = {
+        let persisted = state.settings.lock().expect("provider settings lock");
+        let mut updated = persisted.clone();
+        if let Some(server) = updated.mcp_servers.iter_mut().find(|server| server.name == name) {
+            server.enabled = enabled;
+        }
+        let servers = updated.mcp_servers.clone();
+        state.persist_settings(updated)?;
+        servers
+    };
+    Ok(servers)
+}
+
+#[tauri::command]
+fn mcp_delete(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    mcp_runtime: State<'_, std::sync::Arc<mcp::McpRuntime>>,
+    name: String,
+) -> Result<Vec<settings::McpServerConfig>, String> {
+    mcp_runtime.disconnect(&name);
+    let servers = {
+        let persisted = state.settings.lock().expect("provider settings lock");
+        let mut updated = persisted.clone();
+        updated.mcp_servers.retain(|server| server.name != name);
+        let servers = updated.mcp_servers.clone();
+        state.persist_settings(updated)?;
+        servers
+    };
+    Ok(servers)
+}
+
+fn tavily_credential() -> Result<keyring::Entry, String> {
+    keyring::Entry::new_with_target(
+        TAVILY_CREDENTIAL_TARGET,
+        MIMO_CREDENTIAL_SERVICE,
+        TAVILY_CREDENTIAL_ACCOUNT,
+    )
+    .map_err(|error| format!("无法访问 Windows 凭据管理器：{error}"))
+}
+
+/// 读取 Tavily Key（凭据管理器）；读取失败按未配置处理（搜索工具自动缺席）。
+pub(crate) fn read_tavily_api_key() -> Option<String> {
+    let credential = tavily_credential().ok()?;
+    match credential.get_password() {
+        Ok(key) if !key.trim().is_empty() => Some(key),
+        _ => None,
+    }
+}
+
+/// 回显掩码，避免完整密钥进入前端状态。
+fn mask_api_key(key: &str) -> String {
+    if key.len() <= 8 {
+        "****".to_string()
+    } else {
+        format!("{}…{}", &key[..4], &key[key.len() - 4..])
+    }
+}
+
+/// 启动迁移：历史版本把 Tavily Key 明文存在 settings.json，发现即搬进凭据管理器
+/// 并清空配置字段（写凭据失败时保留原状，下次启动重试）。
+fn migrate_tavily_key_to_credential(state: &ProviderState) {
+    let legacy = state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .tavily_api_key
+        .clone()
+        .filter(|key| !key.trim().is_empty());
+    let Some(key) = legacy else { return };
+    let Ok(credential) = tavily_credential() else { return };
+    if credential.set_password(&key).is_err() {
+        return;
+    }
+    let updated = {
+        let persisted = state.settings.lock().expect("provider settings lock");
+        let mut persisted = persisted.clone();
+        persisted.tavily_api_key = None;
+        persisted
+    };
+    let _ = state.persist_settings(updated);
+    memory_bridge::diag_log("[tavily] api key migrated from settings.json to credential manager");
+}
+
+#[tauri::command]
+fn get_tavily_api_key(_state: State<'_, std::sync::Arc<ProviderState>>) -> Option<String> {
+    read_tavily_api_key().map(|key| mask_api_key(&key))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TavilyKeyInput {
+    api_key: Option<String>,
+}
+
+#[tauri::command]
+async fn save_tavily_api_key(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    input: TavilyKeyInput,
+) -> Result<Option<String>, String> {
+    let api_key = input.api_key.as_deref().map(str::trim).filter(|key| !key.is_empty());
+    if let Some(key) = api_key {
+        // 保存前做一次连通性验证：key 无效（401）时立即反馈，避免填错后
+        // 搜索/子代理全部「搜索失败」却查不到原因。
+        validate_tavily_key(key).await?;
+    }
+    let credential = tavily_credential()?;
+    match api_key {
+        Some(key) => credential
+            .set_password(key)
+            .map_err(|error| format!("无法保存 Tavily API Key：{error}"))?,
+        None => match credential.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(error) => return Err(format!("无法移除 Tavily API Key：{error}")),
+        },
+    }
+    // 兜底清理历史明文（若迁移尚未发生）。
+    if state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .tavily_api_key
+        .is_some()
+    {
+        let updated = {
+            let persisted = state.settings.lock().expect("provider settings lock");
+            let mut persisted = persisted.clone();
+            persisted.tavily_api_key = None;
+            persisted
+        };
+        state.persist_settings(updated)?;
+    }
+    Ok(read_tavily_api_key().map(|key| mask_api_key(&key)))
+}
+
+/// 用给定 key 调一次 Tavily /search 验证有效性（不保存结果）。
+async fn validate_tavily_key(key: &str) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|error| format!("无法创建 Tavily 验证请求：{error}"))?;
+    let response = client
+        .post("https://api.tavily.com/search")
+        .json(&serde_json::json!({ "query": "test", "max_results": 1, "search_depth": "basic" }))
+        .header("Authorization", format!("Bearer {key}"))
+        .send()
+        .await
+        .map_err(|error| {
+            if error.is_timeout() {
+                "Tavily 连接超时（可能需要代理或网络检查）。".to_string()
+            } else {
+                format!("Tavily 请求失败：{error}")
+            }
+        })?;
+    match response.status() {
+        status if status.is_success() => Ok(()),
+        reqwest::StatusCode::UNAUTHORIZED => Err("Tavily API Key 无效（401），请检查是否复制完整、是否有空格，或在 tavily.com 控制台重新生成。".to_string()),
+        status => Err(format!("Tavily 返回 {status}，key 可能额度用尽或服务异常。")),
+    }
+}
+
+#[tauri::command]
+fn skill_list(state: State<'_, std::sync::Arc<ProviderState>>) -> Result<Vec<skills::SkillPackage>, String> {
+    let enabled = state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .enabled_skills
+        .clone();
+    let data_dir = storage::default_data_dir()?;
+    Ok(skills::scan_skills(&data_dir, &enabled))
+}
+
+#[tauri::command]
+fn skill_set_enabled(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    name: String,
+    enabled: bool,
+) -> Result<Vec<skills::SkillPackage>, String> {
+    // 技能名 = 工具名：与内置工具同名会顶替内置实现并绕过审批门，拒绝启用。
+    if enabled && agent_tools::builtin_tool_names().contains(&name) {
+        return Err(format!("技能名「{name}」与内置工具重名，请改名后再启用。"));
+    }
+    let updated = {
+        let persisted = state.settings.lock().expect("provider settings lock");
+        let mut persisted = persisted.clone();
+        if enabled {
+            if !persisted.enabled_skills.contains(&name) {
+                persisted.enabled_skills.push(name.clone());
+            }
+        } else {
+            persisted.enabled_skills.retain(|item| item != &name);
+        }
+        persisted
+    };
+    state.persist_settings(updated)?;
+    let enabled = state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .enabled_skills
+        .clone();
+    let data_dir = storage::default_data_dir()?;
+    Ok(skills::scan_skills(&data_dir, &enabled))
+}
+
+#[tauri::command]
+fn skill_import(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    source: String,
+) -> Result<Vec<skills::SkillPackage>, String> {
+    let data_dir = storage::default_data_dir()?;
+    skills::import_skill(&data_dir, std::path::Path::new(&source))?;
+    let enabled = state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .enabled_skills
+        .clone();
+    Ok(skills::scan_skills(&data_dir, &enabled))
+}
+
+#[tauri::command]
+fn skill_delete(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    name: String,
+) -> Result<Vec<skills::SkillPackage>, String> {
+    let data_dir = storage::default_data_dir()?;
+    skills::delete_skill(&data_dir, &name)?;
+    let updated = {
+        let persisted = state.settings.lock().expect("provider settings lock");
+        let mut persisted = persisted.clone();
+        persisted.enabled_skills.retain(|item| item != &name);
+        persisted
+    };
+    state.persist_settings(updated)?;
+    let enabled = state
+        .settings
+        .lock()
+        .expect("provider settings lock")
+        .enabled_skills
+        .clone();
+    Ok(skills::scan_skills(&data_dir, &enabled))
+}
+
+#[tauri::command]
+fn skill_choose_folder() -> Result<Option<String>, String> {
+    pick_folder_dialog()
 }
 
 #[tauri::command]
@@ -1259,6 +1631,7 @@ fn cron_create_job(
         prompt: &input.prompt,
         schedule_kind: &input.schedule_kind,
         schedule_value: &input.schedule_value,
+        task: false,
     })
 }
 
@@ -1290,10 +1663,33 @@ fn agent_active_conversation(
             .get(key)
             .map(|runtime| runtime.id.clone())
     });
+    let is_streaming = inner
+        .active_key
+        .as_deref()
+        .and_then(|key| inner.conversations.get(key))
+        .map_or(false, |runtime| runtime.streaming);
     agent::AgentActiveConversation {
         conversation_id,
-        is_streaming: inner.active_streaming,
+        is_streaming,
     }
+}
+
+#[tauri::command]
+fn agent_session_streaming(
+    agent_state: State<'_, std::sync::Arc<agent::AgentState>>,
+    conversation_id: String,
+) -> bool {
+    let inner = agent_state.inner.lock().expect("agent state lock");
+    inner
+        .conversations
+        .values()
+        .any(|runtime| runtime.streaming && runtime.id == conversation_id)
+}
+
+#[tauri::command]
+fn agent_any_streaming(agent_state: State<'_, std::sync::Arc<agent::AgentState>>) -> bool {
+    let inner = agent_state.inner.lock().expect("agent state lock");
+    inner.conversations.values().any(|runtime| runtime.streaming)
 }
 
 fn mimo_credential() -> Result<keyring::Entry, String> {
@@ -1462,7 +1858,7 @@ fn api_key_source_name(source: ApiKeySource) -> &'static str {
 }
 
 #[tauri::command]
-fn get_provider_settings(state: State<'_, ProviderState>) -> ProviderSettingsView {
+fn get_provider_settings(state: State<'_, std::sync::Arc<ProviderState>>) -> ProviderSettingsView {
     let persisted = state.settings.lock().expect("provider settings lock");
     ProviderSettingsView {
         routes: ModelRouteId::ALL
@@ -1493,28 +1889,10 @@ fn get_provider_settings(state: State<'_, ProviderState>) -> ProviderSettingsVie
     }
 }
 
-fn emotion_appraisal_config(state: &ProviderState) -> Option<EmotionAppraisalConfig> {
-    let route = state
-        .settings
-        .lock()
-        .expect("provider settings lock")
-        .model_routes
-        .emotion
-        .clone();
-    let model = route.model.clone()?;
-    let api_key = route_api_key(ModelRouteId::Emotion, &route).ok()?.0;
-    Some(EmotionAppraisalConfig {
-        base_url: route.base_url,
-        model,
-        auth_mode: route.auth_mode,
-        api_key,
-    })
-}
-
 #[tauri::command]
 fn save_model_route(
     app: tauri::AppHandle,
-    state: State<'_, ProviderState>,
+    state: State<'_, std::sync::Arc<ProviderState>>,
     input: ModelRouteInput,
 ) -> Result<ProviderSettingsView, String> {
     let route_id = ModelRouteId::parse(&input.route_id)?;
@@ -1561,7 +1939,7 @@ fn save_model_route(
 }
 
 #[tauri::command]
-fn get_audio_settings(state: State<'_, ProviderState>) -> AudioSettingsView {
+fn get_audio_settings(state: State<'_, std::sync::Arc<ProviderState>>) -> AudioSettingsView {
     let persisted = state.settings.lock().expect("audio settings lock");
     AudioSettingsView {
         microphone_enabled: persisted.audio.microphone_enabled,
@@ -1581,7 +1959,7 @@ fn get_audio_settings(state: State<'_, ProviderState>) -> AudioSettingsView {
 
 #[tauri::command]
 fn save_audio_settings(
-    state: State<'_, ProviderState>,
+    state: State<'_, std::sync::Arc<ProviderState>>,
     local_tts_runtime: State<'_, local_tts_runtime::LocalTtsRuntime>,
     input: AudioSettingsInput,
 ) -> Result<AudioSettingsView, String> {
@@ -1611,7 +1989,7 @@ fn save_audio_settings(
 
 #[tauri::command]
 async fn get_local_tts_status(
-    state: State<'_, ProviderState>,
+    state: State<'_, std::sync::Arc<ProviderState>>,
     local_tts_runtime: State<'_, local_tts_runtime::LocalTtsRuntime>,
 ) -> Result<LocalTtsStatusView, String> {
     let url = state
@@ -1674,7 +2052,7 @@ async fn get_local_tts_status(
 }
 
 #[tauri::command]
-fn get_perception_settings(state: State<'_, ProviderState>) -> PerceptionSettingsView {
+fn get_perception_settings(state: State<'_, std::sync::Arc<ProviderState>>) -> PerceptionSettingsView {
     let persisted = state.settings.lock().expect("perception settings lock");
     PerceptionSettingsView {
         mode: persisted.perception.mode,
@@ -1690,7 +2068,7 @@ fn get_perception_settings(state: State<'_, ProviderState>) -> PerceptionSetting
 #[tauri::command]
 fn save_perception_settings(
     app: tauri::AppHandle,
-    state: State<'_, ProviderState>,
+    state: State<'_, std::sync::Arc<ProviderState>>,
     runtime: State<'_, PerceptionRuntimeState>,
     assist: State<'_, PerceptionAssistState>,
     insight_gate: State<'_, ObservationInsightGateState>,
@@ -1724,7 +2102,7 @@ fn save_perception_settings(
 }
 
 #[tauri::command]
-fn get_proactive_settings(state: State<'_, ProviderState>) -> ProactiveSettingsView {
+fn get_proactive_settings(state: State<'_, std::sync::Arc<ProviderState>>) -> ProactiveSettingsView {
     let persisted = state.settings.lock().expect("proactive settings lock");
     ProactiveSettingsView {
         enabled: persisted.proactive.enabled,
@@ -1741,7 +2119,7 @@ fn get_proactive_settings(state: State<'_, ProviderState>) -> ProactiveSettingsV
 #[tauri::command]
 fn save_proactive_settings(
     app: tauri::AppHandle,
-    state: State<'_, ProviderState>,
+    state: State<'_, std::sync::Arc<ProviderState>>,
     runtime: State<'_, ProactiveRuntimeState>,
     input: ProactiveSettingsInput,
 ) -> Result<ProactiveSettingsView, String> {
@@ -1763,7 +2141,7 @@ fn save_proactive_settings(
 }
 
 #[tauri::command]
-fn get_agent_permissions(state: State<'_, ProviderState>) -> AgentPermissionsView {
+fn get_agent_permissions(state: State<'_, std::sync::Arc<ProviderState>>) -> AgentPermissionsView {
     let persisted = state.settings.lock().expect("agent permissions lock");
     AgentPermissionsView {
         command_mode: persisted.agent_permissions.command_mode,
@@ -1777,7 +2155,7 @@ fn get_agent_permissions(state: State<'_, ProviderState>) -> AgentPermissionsVie
 
 #[tauri::command]
 fn save_agent_permissions(
-    state: State<'_, ProviderState>,
+    state: State<'_, std::sync::Arc<ProviderState>>,
     input: AgentPermissionsInput,
 ) -> Result<AgentPermissionsView, String> {
     let updated = {
@@ -1791,7 +2169,207 @@ fn save_agent_permissions(
 }
 
 #[tauri::command]
-fn get_action_directory(state: State<'_, ProviderState>) -> ActionDirectoryView {
+fn get_codex_settings(state: State<'_, std::sync::Arc<ProviderState>>) -> CodexSettingsView {
+    let persisted = state.settings.lock().expect("codex settings lock");
+    CodexSettingsView {
+        enabled: persisted.codex.enabled,
+        executable: persisted.codex.executable.clone(),
+        model: persisted.codex.model.clone(),
+        effort: persisted.codex.effort.clone(),
+        persistence_warning: state
+            .load_warning
+            .lock()
+            .expect("provider warning lock")
+            .clone(),
+    }
+}
+
+#[tauri::command]
+fn save_codex_settings(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    codex_manager: State<'_, std::sync::Arc<codex::CodexManager>>,
+    input: CodexSettingsInput,
+) -> Result<CodexSettingsView, String> {
+    let executable = input.executable.filter(|path| !path.trim().is_empty());
+    let model = input.model.filter(|model| !model.trim().is_empty());
+    let effort = input.effort.filter(|effort| !effort.trim().is_empty());
+    let updated = {
+        let persisted = state.settings.lock().expect("codex settings lock");
+        let mut persisted = persisted.clone();
+        persisted.codex.enabled = input.enabled;
+        persisted.codex.executable = executable.clone();
+        persisted.codex.model = model.clone();
+        persisted.codex.effort = effort.clone();
+        persisted
+    };
+    state.persist_settings(updated)?;
+    codex_manager.update_config(executable, model, effort);
+    Ok(get_codex_settings(state))
+}
+
+/// 启动微信 Bot（凭据齐备时）；返回错误文案（不中断调用方）。
+fn start_wechat_bot(app: &tauri::AppHandle) -> Result<(), String> {
+    let data_dir = app
+        .state::<std::sync::Arc<ProviderState>>()
+        .data_dir
+        .clone()
+        .ok_or_else(|| "数据目录不可用。".to_string())?;
+    let context = bridge::wechat::WeChatBotContext {
+        app: app.clone(),
+        data_dir,
+        provider: app.state::<std::sync::Arc<ProviderState>>().inner().clone(),
+        agent_state: app.state::<std::sync::Arc<agent::AgentState>>().inner().clone(),
+        mcp: app.state::<std::sync::Arc<mcp::McpRuntime>>().inner().clone(),
+    };
+    let (stop, status) = bridge::wechat::start_bot(context)?;
+    app.state::<bridge::BridgeManager>().register_wechat(stop, status);
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MinecraftSettingsView {
+    enabled: bool,
+    node_path: Option<String>,
+    bot_name: Option<String>,
+    connected: bool,
+    persistence_warning: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MinecraftSettingsInput {
+    enabled: bool,
+    node_path: Option<String>,
+    bot_name: Option<String>,
+}
+
+#[tauri::command]
+fn get_minecraft_settings(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    minecraft_manager: State<'_, std::sync::Arc<minecraft::MinecraftManager>>,
+) -> MinecraftSettingsView {
+    let persisted = state.settings.lock().expect("minecraft settings lock");
+    MinecraftSettingsView {
+        enabled: persisted.minecraft.enabled,
+        node_path: persisted.minecraft.node_path.clone(),
+        bot_name: persisted.minecraft.bot_name.clone(),
+        connected: minecraft_manager.is_connected(),
+        persistence_warning: state
+            .load_warning
+            .lock()
+            .expect("provider warning lock")
+            .clone(),
+    }
+}
+
+#[tauri::command]
+fn save_minecraft_settings(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    minecraft_manager: State<'_, std::sync::Arc<minecraft::MinecraftManager>>,
+    input: MinecraftSettingsInput,
+) -> Result<MinecraftSettingsView, String> {
+    let node_path = input.node_path.filter(|path| !path.trim().is_empty());
+    let bot_name = input.bot_name.filter(|name| !name.trim().is_empty());
+    let updated = {
+        let persisted = state.settings.lock().expect("minecraft settings lock");
+        let mut persisted = persisted.clone();
+        persisted.minecraft.enabled = input.enabled;
+        persisted.minecraft.node_path = node_path.clone();
+        persisted.minecraft.bot_name = bot_name.clone();
+        persisted
+    };
+    state.persist_settings(updated)?;
+    minecraft_manager.update_config(node_path, bot_name);
+    Ok(get_minecraft_settings(state, minecraft_manager))
+}
+
+#[tauri::command]
+fn get_wechat_settings(
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    bridge: State<'_, bridge::BridgeManager>,
+) -> WeChatSettingsView {
+    let persisted = state.settings.lock().expect("wechat settings lock");
+    let has_credentials = state
+        .data_dir
+        .as_ref()
+        .and_then(|dir| bridge::wechat::load_account(dir))
+        .map(|account| bridge::wechat::load_token(&account.account_id).is_some())
+        .unwrap_or(false);
+    WeChatSettingsView {
+        enabled: persisted.wechat.enabled,
+        owner_user_id: persisted.wechat.owner_user_id.clone(),
+        has_credentials,
+        online: bridge.is_wechat_online(),
+        status: bridge.wechat_status(),
+        persistence_warning: state
+            .load_warning
+            .lock()
+            .expect("provider warning lock")
+            .clone(),
+    }
+}
+
+#[tauri::command]
+fn save_wechat_settings(
+    app: tauri::AppHandle,
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    bridge: State<'_, bridge::BridgeManager>,
+    input: WeChatSettingsInput,
+) -> Result<WeChatSettingsView, String> {
+    let updated = {
+        let persisted = state.settings.lock().expect("wechat settings lock");
+        let mut persisted = persisted.clone();
+        persisted.wechat.enabled = input.enabled;
+        persisted
+    };
+    state.persist_settings(updated)?;
+    if input.enabled {
+        if !bridge.is_wechat_online() {
+            start_wechat_bot(&app)?;
+        }
+    } else {
+        bridge.stop_wechat();
+    }
+    Ok(get_wechat_settings(state, bridge))
+}
+
+#[tauri::command]
+fn wechat_login_start(app: tauri::AppHandle, state: State<'_, std::sync::Arc<ProviderState>>) -> Result<(), String> {
+    let data_dir = state
+        .data_dir
+        .clone()
+        .ok_or_else(|| "数据目录不可用。".to_string())?;
+    tauri::async_runtime::spawn(async move {
+        bridge::wechat::qr_login(app, data_dir).await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn wechat_unpair(
+    app: tauri::AppHandle,
+    state: State<'_, std::sync::Arc<ProviderState>>,
+    bridge: State<'_, bridge::BridgeManager>,
+) -> Result<WeChatSettingsView, String> {
+    bridge.stop_wechat();
+    if let Some(dir) = state.data_dir.clone() {
+        bridge::wechat::clear_account(&dir);
+    }
+    let updated = {
+        let persisted = state.settings.lock().expect("wechat settings lock");
+        let mut persisted = persisted.clone();
+        persisted.wechat.enabled = false;
+        persisted.wechat.owner_user_id = None;
+        persisted
+    };
+    state.persist_settings(updated)?;
+    let _ = app.emit("wechat-status", serde_json::json!({ "status": "offline" }));
+    Ok(get_wechat_settings(state, bridge))
+}
+
+#[tauri::command]
+fn get_action_directory(state: State<'_, std::sync::Arc<ProviderState>>) -> ActionDirectoryView {
     let persisted = state.settings.lock().expect("action directory lock");
     ActionDirectoryView {
         directory: persisted.agent_permissions.default_directory.clone(),
@@ -1805,7 +2383,7 @@ fn get_action_directory(state: State<'_, ProviderState>) -> ActionDirectoryView 
 
 #[tauri::command]
 fn save_action_directory(
-    state: State<'_, ProviderState>,
+    state: State<'_, std::sync::Arc<ProviderState>>,
     input: ActionDirectoryInput,
 ) -> Result<ActionDirectoryView, String> {
     let directory = input
@@ -1832,7 +2410,7 @@ fn save_action_directory(
 }
 
 #[tauri::command]
-fn get_custom_instructions(state: State<'_, ProviderState>) -> CustomInstructionsView {
+fn get_custom_instructions(state: State<'_, std::sync::Arc<ProviderState>>) -> CustomInstructionsView {
     let persisted = state.settings.lock().expect("custom instructions lock");
     CustomInstructionsView {
         instructions: persisted.custom_instructions.clone(),
@@ -1846,7 +2424,7 @@ fn get_custom_instructions(state: State<'_, ProviderState>) -> CustomInstruction
 
 #[tauri::command]
 fn save_custom_instructions(
-    state: State<'_, ProviderState>,
+    state: State<'_, std::sync::Arc<ProviderState>>,
     input: CustomInstructionsInput,
 ) -> Result<CustomInstructionsView, String> {
     let instructions = settings::normalize_custom_instructions(&input.instructions)?;
@@ -1863,7 +2441,7 @@ fn save_custom_instructions(
 #[tauri::command]
 fn poll_proactive_prompt(
     app: tauri::AppHandle,
-    settings_state: State<'_, ProviderState>,
+    settings_state: State<'_, std::sync::Arc<ProviderState>>,
     runtime: State<'_, ProactiveRuntimeState>,
     click_through: State<'_, ClickThroughState>,
 ) -> Result<Option<proactive::ProactivePrompt>, String> {
@@ -1900,6 +2478,18 @@ fn respond_to_proactive_prompt(
         feedback.into(),
         unix_time_ms(),
     ))
+}
+
+/// P8-002：详细聊天窗口取出「去聊天」待注入的观察摘要（一次性，取出即清空）。
+#[tauri::command]
+fn take_pending_observation_context(
+    runtime: State<'_, ProactiveRuntimeState>,
+) -> Result<Option<String>, String> {
+    Ok(runtime
+        .0
+        .lock()
+        .expect("proactive runtime lock")
+        .take_pending_chat_context())
 }
 
 fn perception_runtime_view(
@@ -1985,7 +2575,7 @@ fn emit_perception_runtime(
 
 #[tauri::command]
 fn get_perception_runtime(
-    settings_state: State<'_, ProviderState>,
+    settings_state: State<'_, std::sync::Arc<ProviderState>>,
     runtime: State<'_, PerceptionRuntimeState>,
 ) -> PerceptionRuntimeView {
     current_perception_view_for_state(&settings_state, &runtime)
@@ -2009,7 +2599,7 @@ impl PerceptionInvocation {
 #[tauri::command]
 async fn start_perception_session(
     app: tauri::AppHandle,
-    settings_state: State<'_, ProviderState>,
+    settings_state: State<'_, std::sync::Arc<ProviderState>>,
     storage_state: State<'_, StorageState>,
     runtime: State<'_, PerceptionRuntimeState>,
     assist: State<'_, PerceptionAssistState>,
@@ -2213,7 +2803,7 @@ async fn run_assist_sample(app: tauri::AppHandle) {
     };
 
     let result = {
-        let settings_state = app.state::<ProviderState>();
+        let settings_state = app.state::<std::sync::Arc<ProviderState>>();
         let storage_state = app.state::<StorageState>();
         let runtime = app.state::<PerceptionRuntimeState>();
         let assist = app.state::<PerceptionAssistState>();
@@ -2271,7 +2861,7 @@ fn maybe_offer_observation_insight(
     let Ok(candidate) = candidate else {
         return;
     };
-    let provider_state = app.state::<ProviderState>();
+    let provider_state = app.state::<std::sync::Arc<ProviderState>>();
     let storage_state = app.state::<StorageState>();
     let (Some(config), Ok(storage)) = (
         memory_extraction_config(&provider_state),
@@ -2348,7 +2938,7 @@ async fn run_insight_judge(
 #[tauri::command]
 fn stop_perception_session(
     app: tauri::AppHandle,
-    settings_state: State<'_, ProviderState>,
+    settings_state: State<'_, std::sync::Arc<ProviderState>>,
     runtime: State<'_, PerceptionRuntimeState>,
 ) -> Result<PerceptionRuntimeView, String> {
     runtime.stop();
@@ -2377,7 +2967,7 @@ fn apply_blocking_auth(
 
 #[tauri::command]
 fn list_provider_models(
-    state: State<'_, ProviderState>,
+    state: State<'_, std::sync::Arc<ProviderState>>,
     input: ModelListInput,
 ) -> Result<Vec<ProviderModel>, String> {
     let route_id = ModelRouteId::parse(&input.route_id)?;
@@ -2430,79 +3020,6 @@ fn fetch_provider_models(
         .collect())
 }
 
-async fn run_emotion_appraisal(
-    app: tauri::AppHandle,
-    storage: Arc<storage::Storage>,
-    config: EmotionAppraisalConfig,
-    assistant_reply: String,
-) {
-    let recorder: Arc<dyn CallRecorder> = storage.clone();
-    let Ok(adapter) = OpenAiChatAdapter::new_with_capability(
-        &config.base_url,
-        config.auth_mode,
-        config.api_key,
-        recorder,
-        "emotion.appraisal",
-    ) else {
-        return;
-    };
-    let mut request = ChatRequest::new(
-        config.model,
-        emotion_appraisal::request_messages(&assistant_reply),
-        48,
-    );
-    request.temperature = Some(0.0);
-    let mut response = String::new();
-    let result = adapter
-        .stream_chat(request, StreamCancellation::default(), |event| {
-            let ChatStreamEvent::ContentDelta(content) = event;
-            response.push_str(&content);
-            Ok(())
-        })
-        .await;
-    let Some(appraisal) = result
-        .ok()
-        .and_then(|_| emotion_appraisal::parse(&response))
-    else {
-        return;
-    };
-
-    app.state::<emotion::EmotionRuntime>().record(
-        emotion::EmotionEventSource::SemanticAppraisal(appraisal),
-        Duration::from_millis(unix_time_ms()),
-    );
-    if storage
-        .record_relationship_appraisal(appraisal, unix_time_ms())
-        .is_ok()
-    {
-        let _ = app.emit("relationship-updated", ());
-    }
-}
-
-#[tauri::command]
-fn appraise_agent_reply(
-    app: tauri::AppHandle,
-    provider_state: State<'_, ProviderState>,
-    storage_state: State<'_, StorageState>,
-    assistant_reply: String,
-) -> Result<(), String> {
-    let reply = assistant_reply.trim();
-    if reply.is_empty() {
-        return Ok(());
-    }
-    let Some(config) = emotion_appraisal_config(&provider_state) else {
-        return Ok(());
-    };
-    let storage = storage_state.0.as_ref().map_err(Clone::clone)?.clone();
-    tauri::async_runtime::spawn(run_emotion_appraisal(
-        app,
-        storage,
-        config,
-        reply.to_string(),
-    ));
-    Ok(())
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CondenseSpeechInput {
@@ -2511,7 +3028,7 @@ struct CondenseSpeechInput {
 
 #[tauri::command]
 async fn condense_speech_text(
-    provider_state: State<'_, ProviderState>,
+    provider_state: State<'_, std::sync::Arc<ProviderState>>,
     storage_state: State<'_, StorageState>,
     input: CondenseSpeechInput,
 ) -> Result<String, String> {
@@ -2548,7 +3065,8 @@ async fn condense_speech_text(
             provider::chat::ChatRole::User,
             prompt,
         )],
-        160,
+        // 推理模型 reasoning 消耗不确定，给足空间避免 content 截断为空。
+        512,
     );
     request.temperature = Some(0.3);
     let mut response = String::new();
@@ -2573,7 +3091,7 @@ async fn condense_speech_text(
 #[tauri::command]
 async fn transcribe_ptt(
     model_state: State<'_, local_model::LocalModelState>,
-    settings_state: State<'_, ProviderState>,
+    settings_state: State<'_, std::sync::Arc<ProviderState>>,
     input: local_model::PttTranscriptionInput,
 ) -> Result<local_model::PttTranscription, String> {
     local_model::validate_ptt_input(&input)?;
@@ -2594,7 +3112,7 @@ async fn transcribe_ptt(
 
 #[tauri::command]
 async fn synthesize_tts(
-    provider_state: State<'_, ProviderState>,
+    provider_state: State<'_, std::sync::Arc<ProviderState>>,
     storage_state: State<'_, StorageState>,
     tts_state: State<'_, TtsSynthesisState>,
     local_tts_runtime: State<'_, local_tts_runtime::LocalTtsRuntime>,
@@ -2830,6 +3348,11 @@ fn select_active_hermes_conversation(
 
 #[tauri::command]
 fn select_agent_workspace_folder() -> Result<Option<String>, String> {
+    pick_folder_dialog()
+}
+
+/// 通用文件夹选择器（windows-rs IFileOpenDialog，FOS_PICKFOLDERS）。
+fn pick_folder_dialog() -> Result<Option<String>, String> {
     std::thread::spawn(|| unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED)
             .ok()
@@ -2872,8 +3395,7 @@ fn select_agent_workspace_folder() -> Result<Option<String>, String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    memory_bridge::diag_log("app startup: diag channel alive");
+pub fn run() {    memory_bridge::diag_log("app startup: diag channel alive");
     let shortcut_plugin = tauri_plugin_global_shortcut::Builder::new()
         .with_shortcut(CLICK_THROUGH_SHORTCUT)
         .expect("failed to register click-through recovery shortcut")
@@ -2900,9 +3422,10 @@ pub fn run() {
         .manage(PerceptionRuntimeState::default())
         .manage(PerceptionAssistState::default())
         .manage(ProactiveRuntimeState::default())
+        .manage(ExpressionState::default())
         .manage(ObservationInsightGateState::default())
-        .manage(emotion::EmotionRuntime::default())
-        .manage(ProviderState::initialize())
+        .manage(std::sync::Arc::new(ProviderState::initialize()))
+        .manage(bridge::BridgeManager::new())
         .manage(StorageState(
             storage::default_data_dir()
                 .and_then(|dir| storage::Storage::open_in_dir(&dir))
@@ -2913,7 +3436,7 @@ pub fn run() {
         .manage(local_tts_runtime::LocalTtsRuntime::default())
         .manage(local_model::LocalModelState::default())
         .manage(std::sync::Arc::new(agent::AgentState::default()))
-        .manage(cron_delivery::CronDeliveryState::default())
+        .manage(std::sync::Arc::new(mcp::McpRuntime::new()))
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::POSITION | StateFlags::SIZE)
@@ -2921,6 +3444,62 @@ pub fn run() {
         )
         .plugin(shortcut_plugin)
         .setup(|app| {
+            // Codex 外部编码 Agent 管理器（懒启动 app-server 子进程；存储不可用时降级为仅内存跟踪）。
+            {
+                let storage = app
+                    .state::<StorageState>()
+                    .0
+                    .as_ref()
+                    .ok()
+                    .cloned();
+                let codex_settings = app
+                    .state::<std::sync::Arc<ProviderState>>()
+                    .settings
+                    .lock()
+                    .expect("provider settings lock")
+                    .codex
+                    .clone();
+                app.manage(std::sync::Arc::new(codex::CodexManager::new(
+                    app.handle().clone(),
+                    storage,
+                    codex_settings.executable,
+                    codex_settings.model,
+                    codex_settings.effort,
+                )));
+            }
+            // 微信通道：启用且有凭据时启动即上线。
+            {
+                let enabled = app
+                    .state::<std::sync::Arc<ProviderState>>()
+                    .settings
+                    .lock()
+                    .expect("provider settings lock")
+                    .wechat
+                    .enabled;
+                if enabled {
+                    if let Err(error) = start_wechat_bot(app.handle()) {
+                        crate::memory_bridge::diag_log(&format!("[wechat] auto-start failed: {error}"));
+                    }
+                }
+            }
+            // Minecraft 化身管理器（懒启动 Node sidecar；首次 minecraft_companion 调用时 spawn）。
+            {
+                let minecraft_settings = app
+                    .state::<std::sync::Arc<ProviderState>>()
+                    .settings
+                    .lock()
+                    .expect("provider settings lock")
+                    .minecraft
+                    .clone();
+                app.manage(std::sync::Arc::new(minecraft::MinecraftManager::new(
+                    app.handle().clone(),
+                    app.state::<std::sync::Arc<ProviderState>>().inner().clone(),
+                    app.state::<std::sync::Arc<agent::AgentState>>().inner().clone(),
+                    app.state::<std::sync::Arc<mcp::McpRuntime>>().inner().clone(),
+                    minecraft_settings.node_path,
+                    minecraft_settings.bot_name,
+                )));
+            }
             let show_item = MenuItem::with_id(app, "show", "显示桌宠", true, None::<&str>)?;
             let settings_item = MenuItem::with_id(app, "settings", "打开设置", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 You AI", true, None::<&str>)?;
@@ -2949,7 +3528,7 @@ pub fn run() {
                     _ => {}
                 })
                 .build(app)?;
-            let provider = app.state::<ProviderState>();
+            let provider = app.state::<std::sync::Arc<ProviderState>>();
             let local_tts_runtime = app.state::<local_tts_runtime::LocalTtsRuntime>();
             let audio = provider.settings.lock().expect("audio settings lock").audio.clone();
             if audio.tts_engine == settings::TtsEngine::LocalCosyVoice {
@@ -2960,13 +3539,23 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_emotion_presentation,
             list_memories,
             get_usage_stats,
             cron_list_jobs,
             cron_create_job,
             cron_set_enabled,
             cron_delete_job,
+            skill_list,
+            skill_set_enabled,
+            skill_import,
+            skill_delete,
+            skill_choose_folder,
+            get_tavily_api_key,
+            save_tavily_api_key,
+            mcp_list,
+            mcp_add,
+            mcp_set_enabled,
+            mcp_delete,
             agent_submit,
             agent_interrupt,
             agent_approval_respond,
@@ -2974,10 +3563,11 @@ pub fn run() {
             agent_conversation_history,
             agent_close_conversation,
             agent_resume_conversation,
+            codex_session_history,
             agent_delete_conversation,
             agent_active_conversation,
-            get_relationship_state,
-            reset_relationship_state,
+            agent_session_streaming,
+            agent_any_streaming,
             correct_memory,
             hard_delete_memory,
             rebuild_memory_index,
@@ -3001,19 +3591,28 @@ pub fn run() {
             save_perception_settings,
             get_proactive_settings,
             save_proactive_settings,
-            get_agent_permissions,
-            save_agent_permissions,
+        get_agent_permissions,
+        save_agent_permissions,
+        get_codex_settings,
+        save_codex_settings,
+        get_wechat_settings,
+        save_wechat_settings,
+        wechat_login_start,
+        wechat_unpair,
+        get_minecraft_settings,
+        save_minecraft_settings,
             get_action_directory,
             save_action_directory,
             get_custom_instructions,
             save_custom_instructions,
             poll_proactive_prompt,
             respond_to_proactive_prompt,
+            take_pending_observation_context,
+            report_avatar_expression,
             get_perception_runtime,
             start_perception_session,
             stop_perception_session,
             list_provider_models,
-            appraise_agent_reply,
             condense_speech_text,
             transcribe_ptt,
             synthesize_tts,
@@ -3484,5 +4083,82 @@ mod tests {
                 .expect("system time")
                 .as_nanos()
         ))
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    const HANDLER_SRC: &str = include_str!("lib.rs");
+
+    fn handler_block() -> String {
+        let start = HANDLER_SRC
+            .find("generate_handler![")
+            .expect("generate_handler block");
+        let after = &HANDLER_SRC[start..];
+        let end = after.find(']').expect("handler end");
+        after[..end].to_string()
+    }
+
+    #[test]
+    fn critical_commands_stay_registered() {
+        let block = handler_block();
+        for command in [
+            "agent_submit",
+            "agent_interrupt",
+            "agent_approval_respond",
+            "agent_list_conversations",
+            "agent_conversation_history",
+            "agent_resume_conversation",
+            "codex_session_history",
+            "get_wechat_settings",
+            "save_wechat_settings",
+            "wechat_login_start",
+            "wechat_unpair",
+            "get_minecraft_settings",
+            "save_minecraft_settings",
+            "agent_close_conversation",
+            "agent_delete_conversation",
+            "agent_active_conversation",
+            "agent_session_streaming",
+            "agent_any_streaming",
+            "cron_list_jobs",
+            "cron_create_job",
+            "cron_set_enabled",
+            "cron_delete_job",
+            "skill_list",
+            "skill_set_enabled",
+            "skill_import",
+            "skill_delete",
+            "mcp_list",
+            "mcp_add",
+            "mcp_set_enabled",
+            "mcp_delete",
+            "get_tavily_api_key",
+            "save_tavily_api_key",
+            "get_usage_stats",
+            "list_memories",
+            "build_hermes_memory_context",
+            "extract_memory_candidates",
+            "select_active_hermes_conversation",
+            "get_active_hermes_conversation",
+            "take_pending_observation_context",
+            "report_avatar_expression",
+        ] {
+            assert!(block.contains(command), "关键命令未注册：{command}");
+        }
+    }
+
+    #[test]
+    fn async_modules_forbid_blocking_calls() {
+        for (path, name) in [
+            ("src/agent.rs", "agent.rs"),
+            ("src/agent_tools.rs", "agent_tools.rs"),
+            ("src/mcp.rs", "mcp.rs"),
+            ("src/cron_delivery.rs", "cron_delivery.rs"),
+        ] {
+            let source = std::fs::read_to_string(path).expect(name);
+            assert!(!source.contains("blocking_lock"), "{name} 含 blocking_lock");
+            assert!(!source.contains("block_in_place"), "{name} 含 block_in_place");
+        }
     }
 }

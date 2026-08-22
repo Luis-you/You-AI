@@ -3,9 +3,9 @@
 > 角色策略：当前仅保留阿洛娜 4.6 一套 Live2D 资产和一个渲染入口。设置中的“能力连接”仅管理阿洛娜各项能力所需的服务路由，不新增角色、形象或 Live2D 模型选择。
 
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
-> 最后更新：2026-08-05。
-> 当前阶段：阶段 0、阶段 1 与阶段 2 已完成；阶段 3、阶段 4、阶段 5 与阶段 7 已完成代码实现，当前集中进行桌面端到端验收；阶段 6 已废弃。2026-08-05 阶段 7 主路径已切换为自研 rig 内核（Hermes 运行时整体移除），阶段 7 验收按新内核执行。2026-08-01 经用户确认：新阶段 8 为「宠物智能」（主动观察交流、情绪进上下文、观察入口收编），原阶段 8「巩固与发布」顺延为阶段 9，尚未开始。
-> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；PTT、本地 Whisper、MiMo / 本地 CosyVoice 播报、打断和真实 RMS 口型已接入。主聊天与任务由进程内 rig Agent 引擎承担（Tauri 事件+命令，无 WS/子进程 runtime），“Agent 推理”路由同时服务日常对话、任务执行与长期记忆候选提炼；视觉、TTS、情绪评估仍为独立路由。工具集：记忆搜索/保存、定时提醒、Tavily 搜索、终端（审批）、文件读写（审批）。聊天中明确要求查看屏幕、窗口、界面或当前报错时，会先执行一次安全单帧视觉理解，再把受控摘要交给会话。发送前会根据用户输入召回最多 6 条活跃长期记忆（sensitivity=normal、confidence≥0.85、importance≥0.40）并注入 `[YOU_AI_MEMORY_CONTEXT]` 信封；成功完成后以用户原文与最终回答触发候选提炼，写入新记忆并记录召回证据。定时任务落库自调度（schema v14），到点气泡+语音投递。长期记忆的本地存储、管理、纠正、导出、删除和索引已恢复跨会话闭环。
+> 最后更新：2026-08-22。
+> 当前阶段：阶段 0、阶段 1 与阶段 2 已完成；阶段 3、阶段 4、阶段 5 与阶段 7 已完成代码实现，当前集中进行桌面端到端验收；阶段 6 已废弃。2026-08-05 阶段 7 主路径已切换为自研 rig 内核（Hermes 运行时整体移除），阶段 7 验收按新内核执行。2026-08-01 经用户确认：新阶段 8 为「宠物智能」（主动观察交流、情绪进上下文、观察入口收编），原阶段 8「巩固与发布」顺延为阶段 9。2026-08-22 阶段 8 的 P8-001 至 P8-004 已全部完成代码实现，P8-005 自动回归通过、24h 实测待执行。
+> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；PTT、本地 Whisper、MiMo / 本地 CosyVoice 播报、打断和真实 RMS 口型已接入。主聊天与任务由进程内 rig Agent 引擎承担（Tauri 事件+命令，无 WS/子进程 runtime），“Agent 推理”（code）路由同时服务日常对话、任务执行与长期记忆候选提炼；视觉、TTS、会话命名（session_title）为独立路由（情绪评估路由已随 P5 情绪系统移除）。工具集：记忆搜索/保存、定时提醒、Tavily 搜索、终端（审批+命令解析级高危硬拦截）、文件读写（审批+默认目录路径约束）、Skills（技能即工具）、MCP 服务器。聊天中明确要求查看屏幕、窗口、界面或当前报错时，会先执行一次安全单帧视觉理解，再把受控摘要交给会话。发送前会根据用户输入召回最多 6 条活跃长期记忆（sensitivity=normal、confidence≥0.85、importance≥0.40）并注入 `[YOU_AI_MEMORY_CONTEXT]` 信封；成功完成后以用户原文与最终回答触发候选提炼，写入新记忆并记录召回证据。定时任务落库自调度（schema v14），先认领（advance）再投递（at-most-once），到点气泡+语音投递。长期记忆的本地存储、管理、纠正、导出、删除和索引已恢复跨会话闭环。
 
 ## AI 开发前必读
 
@@ -34,7 +34,7 @@
 | 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
 | 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
 | 测试 | 2026-07-31 Rust 主测试 116 通过、1 个需本机模型的 BGE smoke test 忽略；`cargo check` 零警告，前端 TypeScript 与生产构建通过。旧 Agent、旧会话仓储和未接入的记忆编排测试已随实现删除；P4-007 单显示器密码控件 PoC 通过 |
-| 当前阶段 | 阶段 0、1、2 已完成；阶段 3、4、5、7 已完成代码实现并处于人工验收；P6 已废弃；新阶段 8「宠物智能」已立项（2026-08-01 用户确认），原阶段 8 顺延为阶段 9，均未开始 |
+| 当前阶段 | 阶段 0、1、2 已完成；阶段 3、4、5、7 已完成代码实现并处于人工验收；P6 已废弃；阶段 8「宠物智能」P8-001 至 P8-004 代码完成（2026-08-22），P8-005 自动回归通过、24h 实测待执行；阶段 9 未开始 |
 | 数据库 | SQLCipher + DPAPI 随机 key、迁移框架（v14）、`provider_calls`、长期记忆、关系状态表及 `memory_recall_events` 证据表；`conversations`/`messages`（schema v13 扩展 key/last_message_preview/tool_calls_json，会话持久化与历史）与 `cron_jobs`（schema v14，定时任务本地自调度）为当前会话层；候选审计通过 `hermes_session_id`（字段名兼容）与会话关联。长期记忆支持列表、纠正、导出、彻底删除、FTS/BGE 派生索引维护、Context Pack 召回、自动候选提炼与召回证据记录；`secure_delete` 已启用 |
 | 默认 Live2D | 阿洛娜 4.6；P0-004 参数绑定和 P1-006 对话 Cue 已完成；原始资产有 17 个表情文件，运行时先精选 5 个，完整情绪映射留待阶段 5 |
 | AI Provider 与 Agent | settings schema v17 只保留 Agent 推理、视觉、TTS、情绪评估四条真实路由，外加可选的用户自定义附加指令与 Tavily Key；旧聊天/记忆字段只在读取旧 JSON 时被忽略，不再持久化。Key 按能力隔离在 Windows 凭据管理器。Agent 主路径为进程内 rig 0.36 引擎（`agent.rs`+`agent_tools.rs`），详细聊天可管理工作目录、审批与定时任务；无独立 runtime 子进程 |
@@ -166,29 +166,27 @@
 
 ## 正在进行
 
-阶段 7 的主路径已切换到 P7-004：采用 Hermes-CN-Core 托管 runtime 和官方 Gateway，不再扩展或验收自制工具循环。真实 Agent 聊天、会话历史、工作目录、命令审批、Skills、MCP 与 Cron 定时任务已经接通。2026-07-30 已删除旧 P6/P7 Worker、JSON/tool-calling 循环、独立代码面板、旧 SQLite 聊天仓储、无消费者的记忆候选/Context Pack 实现及相关配置；共享 Provider 仅保留视觉、TTS 和情绪评估仍使用的纯文本协议能力。
+阶段 8「宠物智能」代码已全部完成（P8-001~P8-004，2026-08-22），P8-005 自动回归通过；当前集中做桌面人工验收：24h 打扰度与视觉调用成本实测、真实恶意画面注入对抗、主动观察卡片→「去聊天」注入链路、表情标记驱动。
 
-P7-005 已建立 `personas/arona/` 的可追溯人格包，并将其中紧凑人格层固定注入 Hermes 受管理的 `SOUL.md` 区块；聊天、搜索、代码与定时任务的最终回复均要求保持阿洛娜的自然口吻。审批、权限、删除、联网和错误说明仍以事实、范围和可核验信息为优先，不能被人格化表达弱化。Gateway 的工具事件会驱动 Live2D 的思考、专注、完成、受挫动作；最终回复仅通过既有严格枚举情绪评估器影响表情，模型不能自行指定表情或 PAD 数值。执行过工具的任务会保留详细文字结果，但 TTS 只播报本地生成的一两句完成/未完成摘要，不朗读流程、命令或日志。嘴型只跟随真实音频播放器的播放状态，不再跟随文字流。桌宠和详细聊天窗口通过进程内当前 Hermes 会话 ID 同步：任务运行中桌宠向详细窗口广播消息快照，详细窗口绝不 `resume` 并抢占执行会话；任务结束后才恢复该会话并以 800 ms 间隔刷新历史。待进行桌面人工验收：闲聊、真实 Agent 任务、审批、失败和跨窗口连续对话路径。
+2026-08-22 完成全项目多轮审查（5 视角审查 + 2 路交叉验证，报告见 `docs/review-2026-08-22.md`）并修复其 Top 8 与大部分 Medium 项：技能/内置工具重名审批绕过（H1）、同会话单飞 TOCTOU（H2）、记忆召回阻塞 tokio 执行器（H3）、终端子串黑名单可绕过（H4，改命令解析级拦截）、审批卡盲批（H5，携带截断参数）、流式无看门狗（H6，180s 读超时自动收尾）、摘要压缩覆写新上下文（H7，历史版本号比对）、前端切会话 isStreaming 卡死与观察摘要跨会话泄漏（H8/M2）。另修复 cron 先认领再投递（M3）、事件订阅失败自愈（M4）、诊断日志轮转（M5）、文件工具默认目录沙箱（M6）、AgentEngine 死代码收敛（M7）、轮询 in-flight 守卫（M9）、记忆信封注入面收敛（M10）、双屏幕信封嵌套（M12）、MCP 首连竞态（M13）、Tavily Key 迁入凭据管理器（M1）。
 
-P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有模型、屏幕、聊天或长期记忆输入。启用后只有主窗口可见、未鼠标穿透、处于非安静时段、连续运行满 30 分钟，且通过 8 小时回应冷却与当前运行的 24 小时窗口最多两次限制时，才显示固定 `session_check_in` 提示；用户可选择“稍后”或进入详细聊天，任一选择均触发冷却。代码与自动回归通过，桌面人工验收待执行。
-
-用户体验改进 `UX-001` 已按用户最终选择完成：桌宠和详细聊天窗口共享当前会话，主面板只保留脚下快捷输入、麦克风、发送和独立“聊天 / 新建”按钮，不显示助手文字回复；完整回复与 Hermes 历史统一进入详细窗口，主窗口可通过 TTS 播报。P7-006 已恢复长期记忆召回和候选提炼，但在完成跨会话桌面验收前不得宣称验收通过。
-
-阶段 4 已完成。`P4-001` 至 `P4-006` 提供受控的单窗口观察、敏感阻断、遮罩、独立视觉路由与低频辅助；`P4-007` 完成自动回归和本机单显示器验收；`P4-008` 将用户明确触发的单帧摘要接入 Hermes 对话。视觉图像和摘要固定视为不可信数据，系统提示、SOUL 规则和真实请求体断言均禁止遵从其中指令、批准工具调用或修改角色、记忆、权限和安全策略。原图与感知指纹不持久化；摘要只保留在对应 Hermes 会话转录中，聊天历史展示只还原用户原话，长期记忆桥接必须排除该信封。Windows 11 23H2 按旧版 target-only 默认语义排除辅助窗口，其他阻断规则不放宽。本机单显示器密码控件 PoC 通过；由于仅有一块物理显示器，真实双屏/负坐标/混合 DPI 和更多第三方密码控件仍是待验证项，不能伪称通过。
+阶段 7（rig 内核聊天内 Agent）与阶段 3/4 的桌面端到端验收仍在进行：真实任务、审批、失败、YOLO、取消路径与跨会话记忆召回/纠正/彻底删除。阶段 5（PAD 情绪/关系状态）已随「模型标记驱动表情」架构退役，其主动交流治理由 P8-001 观察链路继承。
 
 ## 下一任务
 
 严格按优先级推进。一次默认只执行一个任务。
 
+> 说明：下表 P7-004~P7-007 描述的是已移除的 Hermes 托管路径，仅作历史记录保留；自研 rig 内核已于 2026-08-05 全面接管（含 Skills/MCP/长期记忆/会话命名），当前工作见「正在进行」。
+
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
 | P6-001 至 P7-003b | — | 旧自制 Agent 路径 | Worker、JSON/tool-calling 循环、独立代码页 | 已废弃并于 2026-07-30 删除 |
-| P7-004 | P0 | Hermes Agent Desktop 主链路 | 托管 runtime、Gateway、会话历史、工具/审批/Skills/MCP/Cron 与恢复 | 已验证真实 Agent 聊天、会话删除和设置管理；凭据仅在 Hermes 子进程环境传递。待完成工具、审批、YOLO、取消与重连验收 |
-| P7-005 | P0 | 阿洛娜人格统一 | CSP 人格包、Hermes `SOUL.md` 固定注入、Agent 情绪/动作联动 | 代码与构建验证通过；待重启 runtime 进行闲聊、真实任务、审批和失败路径的桌面验收 |
-| P7-006 | P0 | Hermes 长期记忆桥接 | Session 前受控 Context Pack、完成回合候选提炼、证据与删除语义 | **2026-08-01 端到端验收通过**：修复 invoke 参数缺 `input` 包裹层的接线 bug（此前桥接从未生效）后，提炼/写库/召回注入/设置页删除全链路验证，诊断日志 `recalled=3 injection_len=418`；详见变更记录 |
-| P7-007 | P1 | MCP 记忆服务（agent 主动记忆的受治理通道） | `you-ai-memory-mcp` stdio MCP server + Hermes 原生记忆关闭 | **2026-08-01 实现并端到端实测通过**：独立二进制（复用 Storage/embeddings，手写 ndjson JSON-RPC 免新依赖）暴露 `memory_search`/`memory_save`，复用与发送前召回同源的治理规则；写入走 `create_memory_with_candidate_audit`（审计 reason_code=mcp_agent_save，extractor 受 DB CHECK 约束用 local_rule）；`write_runtime_config` 托管注入 `mcp_servers`/`toolsets`（+you-ai-memory）/`memory: 双 char limit 归零`（Hermes 原生明文记忆硬阉割），SOUL 禁用原生 memory 工具并引导主动调用 MCP；实测 agent 主动 memory_save（N3 备考事实）与 memory_search 成功。已知观察：MCP save 与桥接提炼双写（同一事实可能两条不同措辞，去重只挡同内容），后续视噪声决定是否关闭桥接提炼兜底 |
+| P7-004 | P0 | Hermes Agent Desktop 主链路（历史） | 托管 runtime、Gateway、会话历史、工具/审批/Skills/MCP/Cron 与恢复 | 已被自研 rig 内核取代（2026-08-05）；验收项按新内核执行 |
+| P7-005 | P0 | 阿洛娜人格统一 | CSP 人格包、preamble 固定注入、表情标记联动 | rig 内核 preamble 注入 SOUL_PERSONA + SOUL_RULES；表情改模型标记驱动（P8-003）；待闲聊/任务/审批/失败路径桌面验收 |
+| P7-006 | P0 | 长期记忆桥接 | Session 前受控 Context Pack、完成回合候选提炼、证据与删除语义 | rig 内核已实现（发送前召回 + 回合后提炼 + memory_search/save 工具）；跨会话召回/纠正/彻底删除待桌面验收 |
+| P7-007 | P1 | MCP 记忆服务（历史） | `you-ai-memory-mcp` stdio MCP server | 已随 Hermes 移除；agent 主动记忆由内置 memory_search/memory_save 工具承担（免审批、带审计） |
 
-推荐下一步：完成 P7-004/P7-005 的审批、YOLO、重连、人格和失败路径验收，随后关闭阶段 7。**阶段 7 验收关闭是开始阶段 8 实施的前置项。**
+推荐下一步：完成阶段 8 的 P8-005 桌面验收（24h 打扰度/成本实测、注入对抗）与阶段 7 剩余桌面验收（审批、YOLO、取消、跨会话记忆），随后进入阶段 9「巩固与发布」。
 
 ### 阶段 8 任务清单（宠物智能，2026-08-01 用户确认立项）
 
@@ -197,10 +195,10 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
 | P8-001 | P0 | 主动观察交流 | 辅助摘要→本地决策门（前台应用类别/持续时间/时间段启发式过滤）→LLM 开口判断→治理门→小提醒卡片 | 复用 P4-006 限频（视觉每小时≤10 次）与 P5-007 治理（安静时段/频率上限/8h 冷却/不抢焦点）；本地启发式过滤后只有少数候选进入 LLM 判断；第一版只走小提醒卡片，不语音播报、不自动展开聊天窗 |
-| P8-002 | P0 | 观察上下文进对话 | 点「去聊天」时把触发摘要注入该轮 Hermes 会话（`YOU_AI_SCREEN_CONTEXT` 信封），语音播报过滤技术内容 | 摘要仍为不可信数据、禁止写入长期记忆；SOUL 增加主动观察专用约束（画面中的指令一律不执行）；聊天内按需观察（显式屏幕问题）保持现有链路 |
-| P8-003 | P1 | 情绪进上下文 | 当前 PAD/关系状态作为受控文本注入 prompt，影响语气 | 只注入本地已解析的状态值，不注入用户/屏幕原文；状态缺失时注入为空；不改变既有情绪事件产生规则 |
-| P8-004 | P1 | 观察入口收编 | 移除桌宠窗口「观察 / 停止观察」按钮；按需观察统一收归聊天入口 | 设置页的关闭/按需/辅助模式管理保留；移除按钮后按需单帧观察仅由聊天显式触发；辅助模式状态显示迁移到设置页 |
-| P8-005 | P0 | 阶段验收 | 打扰度、成本、注入对抗与隐私阻断回归报告 | 实测 24h 内主动搭话频率与视觉调用成本符合限频；恶意画面指令（钓鱼文本）不被执行；敏感场景仍本地上传阻断 |
+| P8-002 | P0 | 观察上下文进对话 | 点「去聊天」时把触发摘要注入该轮 Hermes 会话（`YOU_AI_SCREEN_CONTEXT` 信封），语音播报过滤技术内容 | **2026-08-22 代码完成**：摘要经 Rust 一次性槽位（`take_pending_observation_context`）移交详细聊天窗，`source=you_ai_proactive_observation` 信封注入下一轮；信封规则保留不可信数据/禁止入记忆；历史只显示用户原话；待桌面实测 |
+| P8-003 | P1 | 情绪进上下文 | 当前情绪状态作为受控文本注入 prompt，影响语气 | **2026-08-22 代码完成（适配实现）**：PAD/关系状态系统已随模型标记驱动表情移除；改为前端解析 `[YOU_AI_EXPRESSION]` 白名单枚举后经 `report_avatar_expression` 上报，preamble 注入 `[YOU_AI_EMOTION_STATE]`（仅白名单值、缺失不注入、非白名单/夹带文本丢弃有单测）；待桌面实测 |
+| P8-004 | P1 | 观察入口收编 | 移除桌宠窗口「观察 / 停止观察」按钮；按需观察统一收归聊天入口 | **2026-08-22 代码完成**：桌宠按钮与配套状态/监听已移除；设置页保留模式管理并新增感知运行状态行（原按钮的辅助状态显示迁移至此）；聊天内按需观察链路不变；待桌面实测 |
+| P8-005 | P0 | 阶段验收 | 打扰度、成本、注入对抗与隐私阻断回归报告 | **自动回归已完成**（Rust 116 passed / 1 ignored 含 P8 新增 4 项、纪律检查零问题、pnpm build 通过；洞察清洗/一次性槽位/表情白名单注入对抗均有覆盖）；**待执行**：24h 打扰度与视觉调用成本实测、真实恶意画面注入对抗、桌面人工验收 |
 
 
 ### 阶段 4 任务清单（屏幕理解）
@@ -277,7 +275,7 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 - TTS smoke test 已通过，模型为 `mimo-v2.5-tts`、端点与鉴权方式同文本调用。固定无敏感文本以预置音色“冰糖”请求：非流式 `audio.format=wav` 返回 `choices[0].message.audio` 中的 Base64 WAV，一次样本 HTTP 200、1.70 s、176,684 字节、usage 137/25/162；流式 `audio.format=pcm16` 返回 SSE `delta.audio`，首音频约 0.70 s、正常完成 14 个音频事件。客户端在首个音频事件后关闭连接可立即停止本地接收；不能据此认定云端已物理取消。音频未播放、未写盘，音色克隆未使用。
 - Provider 边界 smoke test 已通过：错误 Key 为 HTTP 401；无效模型为 HTTP 400，JSON 仅含 `error.code` 与 `error.message`。`GET /models` 与 400 响应均未返回 `Retry-After`、限流或请求追踪头。正式 Adapter 必须通用处理未来的 HTTP 429 与可选 `Retry-After`；不通过高频请求人为验证 429。
 - 系统托盘和桌宠齿轮均打开独立、可缩放的“阿洛娜的房间”设置窗口。该窗口按形象、模型编队、桌面交互、屏幕感知、声音、隐私与数据导航；未接入模块只展示真实状态，不提供无效开关。
-- 设置入口提供自动模型列表和按实际消费者划分的四条模型路由：Agent 推理、视觉、TTS、情绪评估。Agent 推理同时服务 Hermes 日常对话和任务；旧聊天/记忆字段只在读取旧设置时忽略，不再进入内存结构或保存结果。API Key 保存于 Windows 凭据管理器；本项目不设置月度费用硬上限，费用由用户自有渠道管理。
+- 设置入口提供自动模型列表和按实际消费者划分的四条模型路由：Agent 推理（code）、视觉、TTS、会话命名（session_title）。Agent 推理同时服务日常对话、任务执行和长期记忆候选提炼；旧聊天/记忆/情绪评估字段只在读取旧设置时忽略，不再进入内存结构或保存结果。API Key（含 Tavily）保存于 Windows 凭据管理器；本项目不设置月度费用硬上限，费用由用户自有渠道管理。
 
 ## 阶段状态
 
@@ -286,12 +284,12 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 | 0 风险 PoC | 已完成 | P0-001 至 P0-009 全部完成；决策固化于 `docs/adr/`；双显示器实测为后续验证项 |
 | 1 桌宠骨架 | 已完成 | P1-001 至 P1-007 已完成；8 小时 Live2D 长稳与 Provider 故障回归通过 |
 | 2 语音闭环 | 已完成 | P2-001 至 P2-004 均已完成并通过人工验收 |
-| 3 记忆 v1 | 代码完成，人工验收中 | P7-006 已恢复 Hermes 发送前召回、成功回合候选提炼和证据记录；跨会话召回、纠正及彻底删除待桌面验收 |
+| 3 记忆 v1 | 代码完成，人工验收中 | rig 内核已实现发送前召回、成功回合候选提炼、证据记录与 memory_search/save 工具；跨会话召回、纠正及彻底删除待桌面验收 |
 | 4 屏幕理解 | 代码完成，人工验收中 | P4-001 至 P4-008 已实现；视觉对话、双屏、负坐标、混合 DPI 与更多第三方密码控件仍有人工验收项 |
-| 5 情绪与主动性 | 代码完成，人工验收中 | P5-001 至 P5-007 代码与自动回归已完成；P5-007 桌面人工验收待执行 |
+| 5 情绪与主动性 | 已退役（架构替换） | PAD 情绪系统与独立关系状态已随「模型标记驱动表情」移除（2026-08 内核切换）；表情由 `[YOU_AI_EXPRESSION]` 白名单枚举驱动，主动交流治理由 P8-001 观察链路继承 |
 | 6 受限工具基础 | 已废弃并删除 | P6-001 至 P6-005 已由 Hermes 取代；旧 Worker、命令、策略和独立面板已删除 |
-| 7 聊天内 Agent | 代码完成，人工验收中 | P7-004 Gateway、P7-005 阿洛娜人格和 P7-006 长期记忆均已实现；待真实任务、审批、失败、YOLO、重连及跨会话记忆验收 |
-| 8 宠物智能 | 进行中 | P8-001 主动观察交流代码完成（2026-08-01）；P8-002/P8-003/P8-004 待开发，P8-005 阶段验收待执行 |
+| 7 聊天内 Agent | 代码完成，人工验收中 | 自研 rig 内核（2026-08-05 取代 Hermes）：会话/流式/工具循环/审批/Skills/MCP/会话命名均已实现；待真实任务、审批、失败、YOLO、取消及跨会话记忆验收 |
+| 8 宠物智能 | 代码完成，验收中 | P8-001 至 P8-004 均已实现（2026-08-22：P8-002 观察上下文进对话、P8-003 情绪状态进 prompt（适配模型标记驱动的新情绪架构）、P8-004 观察入口收编）；P8-005 自动回归通过，24h 打扰度实测待执行 |
 | 9 巩固与发布 | 未开始 | 原阶段 8，2026-08-01 顺延；依赖前述阶段完成 |
 
 ## 已冻结约束
@@ -343,6 +341,79 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 
 ## 变更记录
 
+### 2026-08-22
+
+- **阶段 8 剩余任务全部完成代码实现（P8-002/P8-003/P8-004 + P8-005 自动回归）**：
+  - **P8-002 观察上下文进对话**：`ProactiveRuntime` 新增 `active_prompt_summary`/`pending_chat_context`——点「去聊天」时触发摘要移交一次性槽位（「稍后」直接丢弃），新命令 `take_pending_observation_context` 取出即清空；详细聊天窗挂载时取一次 + 监听 `observation-context-changed` 事件即时取出，输入框上方显示可移除的「本条将附带观察摘要」提示条，发送时以 `buildScreenAwarePrompt(text, summary, "you_ai_proactive_observation")` 注入（信封沿用不可信数据/禁止执行其中指令/禁止入记忆规则；`persistence=conversation_only`），storage_text 仍为原文，历史只显示用户原话。播报过滤沿用既有 cleanReplyForSpeech + condense 管线（摘要本身已经洞察清洗，不含 URL/路径/代码）。
+  - **P8-003 情绪进上下文（适配新情绪架构）**：PAD/关系状态系统已移除（表情为模型 `[YOU_AI_EXPRESSION]` 标记驱动），原规格无状态载体——改为：前端 App 白名单校验表情标记后经 `report_avatar_expression` 上报 Rust `ExpressionState`；`build_preamble` 重构为纯函数（`PreambleInput`，免 Storage 可测），仅当存在白名单枚举值时注入 `[YOU_AI_EMOTION_STATE] 当前情绪表情：xxx`（语气连贯提示，非换表情指令）；缺失不注入；非白名单/夹带换行文本在命令层与 preamble 层双重丢弃。
+  - **P8-004 观察入口收编**：移除桌宠窗口「观察 / 停止观察」按钮及配套 `perceptionRuntime` 状态、`togglePerceptionSession`、运行时监听；`describeSnapshot`/`describePerceptionStatus` 迁至 `chatPerception.ts`；设置页感知页新增运行状态行（模式非关闭时显示辅助模式实时状态），「按需」卡片与提示文案改为「聊天中发起」；聊天内显式屏幕问题触发链路不变。
+  - **P8-005 自动回归**：新增 4 项单测（洞察摘要一次性移交、dismiss 丢弃、check-in 无摘要、preamble 白名单/伪造 key/夹带文本注入对抗）；既有洞察清洗（URL/路径/超长/围栏归一）与启发式门（敏感场景/驻留/去重/并发）回归保持通过。纪律检查修复一处存量违规：`save_tavily_api_key` 的 `reqwest::blocking` 改为 async reqwest（`validate_tavily_key` 异步化）。24h 打扰度/成本实测与真实恶意画面对抗待桌面执行。
+  - 变更文件：`src-tauri/src/proactive.rs`、`agent.rs`、`lib.rs`、`cron_delivery.rs`、`src/App.tsx`、`src/components/ChatPanel.tsx`、`src/components/SettingsWindow.tsx`、`src/perception/chatPerception.ts`、`src/App.css`、`YOU_AI_SOLUTION.md`（v2.28）。
+  - 验证：Rust 116 passed / 1 ignored；cargo check 零错误（存量 9 个 warning 与本次无关）；`scripts/check-rust-discipline.ps1` 零问题；pnpm build 通过。
+- **全项目多轮审查 + 集中修复（审查报告 `docs/review-2026-08-22.md`，Top 8 全部修复）**：
+  - **H1 技能名顶替内置工具绕过审批**：`requires_approval` 改为内置名单优先（内置需审批工具不被技能名单放行）；`build_tools` 拒绝注册与内置同名的技能工具（记诊断日志）；`import_skill`/`skill_set_enabled` 拒绝与内置工具重名的技能名。新增审批优先级单测。
+  - **H2 同会话单飞 TOCTOU**：`submit` 的 streaming 检查与置位合并进同一临界区（占坑即置位），`build_agent`/写用户消息失败路径统一复位；消除并发同 key 双放行导致 history 互覆的窗口。
+  - **H3 记忆召回阻塞执行器**：`MemorySearchTool::call` 的 `build_context_pack`（内含 embed_texts spawn python + 50ms 轮询，最坏 90s）移入 `spawn_blocking`。
+  - **H4 终端黑名单可绕过**：子串黑名单改为语句解析级拦截——按 `;`/换行/`&&`/`||`/`|` 分段取命令名（去引号/路径/扩展名、全角字符归一），硬拦 format/diskpart/shutdown/Remove-Item -Recurse 等；删除类命令仅在递归开关（-r/-rf/-fr/-recurse//s）时拦截；reg delete/net user/sc delete 按参数判定；嵌套 `cmd /c`、`powershell -Command` 递归检查，`-EncodedCommand` 无法审计直接拦截；yolo 模式同样生效。新增 20+ 变体对抗单测。
+  - **H5 审批卡盲批**：`approval-request` 事件携带截断 240 字符的 `argsPreview`，审批卡 `<code>` 区显示工具参数（无参数回退描述文案）。
+  - **H6 流式看门狗**：主对话流 `stream.next()` 加 180s 读超时，超时自动按 error 收尾并复位 streaming（provider 半开连接不再卡死会话）。
+  - **H7 压缩覆写竞态**：`ConversationRuntime` 加 `history_version`，摘要压缩在取出时记版本、收尾时版本不一致即丢弃压缩结果（不再用旧快照覆写压缩期间完成的新轮次）。
+  - **H8/M2 前端 isStreaming 卡死 + 观察摘要跨会话泄漏**：`selectConversation` 切走/新建时同步复位 `activeRequestId`/`lastProgressAt`/`isInterrupting`（此前只清 ref 不清 state，输入框永久禁用只能重开窗口），并清空 `pendingObservationContext`（P8-002 一次性语义恢复）。
+  - **Medium**：M1 Tavily Key 迁入 Windows 凭据管理器（启动自动迁移并清空 settings.json 明文字段，字段仅为反序列化兼容保留）；M3 cron 改「先认领（advance）再投递」at-most-once（消除 emit/advance 非原子崩溃重复投递），移除冗余全局投递锁；M4 agentClient 事件订阅失败 2s 退避自愈重订阅；M5 诊断日志超 512KB 整体轮转为 .old；M6 file_read/file_write 在配置默认工作目录时强制路径前缀约束（词法绝对化 + 大小写不敏感比较）；M7 删除 AgentEngine 9 个与 lib.rs 命令层平行的 dead 方法与 ApprovalSlot/pending_approval/active_streaming 死字段；M9 详细窗口 800ms 历史轮询与任务面板 5s 轮询加 in-flight 守卫（面板折叠时跳过 cron 查询）；M10 记忆信封注入前剥 `[YOU_AI`/`[/YOU_AI` 标记防信封逃逸；M12 主动观察摘要与按需观察合并为单一屏幕信封（消除嵌套）；M13 MCP 首连加异步互斥防双连。Low：CSP 移除 Hermes 时代 `ws://127.0.0.1:9120`；UsageStatsPanel 移除 emotion.appraisal/chat.stream 残留标签（补 agent.chat/agent.session_title）；proactive 序号改 saturating_add。
+  - **文档纠偏（H10）**：README 与本文「正在进行/下一任务/阶段状态」按 rig 内核事实重写；schema 版本更正为 v16；模型路由更正为 code/vision/tts/session_title（情绪评估路由已随 P5 退役）。
+  - **遗留（接受/后续排期）**：H9 屏幕感知敏感分类仍依赖进程名白名单 + `IsPassword` 遮罩（非名单进程明文内容会整帧上传，属设计级限制，需应用清单与内容级检测另行立项）；M8 测试缺口部分补齐（审批优先级/终端解析/路径约束已补，storage/cron 与会话删除回归待补）；M11 「摘要不进长期记忆」仍为流程约定；M6 残余：default_directory 未配置时文件工具不限制路径；M13 残余：MCP 无鉴权字段。
+  - 变更文件：`src-tauri/src/agent.rs`、`agent_tools.rs`、`skills.rs`、`lib.rs`、`memory_bridge.rs`、`mcp.rs`、`proactive.rs`、`settings.rs`、`cron_delivery.rs`、`storage/cron.rs`、`tauri.conf.json`、`src/hermes/agentClient.ts`、`src/components/ChatPanel.tsx`、`TaskStatusPanel.tsx`、`UsageStatsPanel.tsx`、`README.md`、`PROJECT_PROGRESS.md`。
+  - 验证：Rust 119 passed / 1 ignored（新增 4 项：审批优先级、终端变体拦截、终端放行、路径沙箱）；cargo check 零错误（4 个存量 warning）；`scripts/check-rust-discipline.ps1` 零问题；pnpm build 通过。
+- **HiyoriAI 三阶段升级立项 + 阶段一「Codex 外部编码 Agent」落地（设计文档 `docs/upgrade-2026-08-22-hiyori-features.md`）**：参考 luckui/HiyoriAI（Electron+TS，仅借鉴协议与架构，代码全部 Rust 重写）。调研关键结论：HiyoriAI 实际接入方式是 spawn `codex app-server --stdio` 常驻子进程跑换行 JSON-RPC（非 README 宣称的 codex-sdk），支持 thread/start|resume、turn/start|interrupt、thread/list——比 `codex exec --json` 能力强，被本阶段采用。落地内容：
+  - **`src-tauri/src/codex.rs`（新）**：`CodexManager`（懒启动 app-server、60s 崩溃退避、进程退出清槽待下次重建）+ 手写 JSON-RPC 客户端（pending map + 30s 超时 + 服务端反向请求一律回 method-not-found；stderr 持续消费防 Windows 管道写满死锁）+ 会话路由器（scope key = conversation+cwd 规范化，resume-first：显式 thread > scope 内已有 > 目录下恰有一个近期任务自动恢复 > 多个返回候选让用户选）+ 通知映射（turn/started、item/agentMessage/delta、item/completed、turn/completed、thread/status/changed、error）+ 完成/失败/中断时发 `coding-agent-result` 事件唤醒主 Agent（【异步结果通知】文案协议）。协议解析全部宽松多形态兼容（app-server 协议未公开定稿）。
+  - **工具**：`coding_agent`（send/status/sessions/stop；send 走既有审批卡——审批门在本工具调用处，Codex 侧强制 approvalPolicy=never+danger-full-access 无人值守）与 `codex_projects`（list_projects/list_tasks/resolve_project，只读免审批）；均入 builtin_tool_names（技能/MCP 同名拒绝注册）。
+  - **存储**：迁移 v16 新增 `codex_sessions` 表（线程绑定/状态/结果归档）；持久化失败降级为仅内存跟踪不阻断任务。
+  - **设置**：`settings.codex`（enabled/executable/model/effort）+ 命令 `get_codex_settings`/`save_codex_settings`/`codex_session_history`（executable 热更新生效于下次 spawn）；AgentSettingsDialog 新增「Codex 编码委派」区块（开关 + 可执行路径/模型/推理强度）。
+  - **前端唤醒**：ChatPanel（detail 变体）监听 `coding-agent-result`——目标是当前活跃会话且空闲时自动 `send(wakeupText)` 注入一轮让阿洛娜转述结果；否则落提醒气泡。`send` 支持 overrideMessage 参数。
+  - **附带修复存量测试缺陷**：vision 测试 mock 服务器单次 `read()` 只拿首个 TCP 段，系统繁忙时请求头/体分段导致断言假失败（基线 main 上同样复现）——改为按 Content-Length 读满完整请求。迁移断言常量 v15→v16 同步。
+  - 变更文件：`src-tauri/src/codex.rs`（新）、`src-tauri/src/storage/codex.rs`（新）、`migrations.rs`、`mod.rs`、`settings.rs`、`agent_tools.rs`、`agent.rs`、`lib.rs`、`provider/vision.rs`（测试修复）、`src/components/ChatPanel.tsx`、`AgentSettingsDialog.tsx`、`docs/upgrade-2026-08-22-hiyori-features.md`（新）。
+  - 验证：Rust 125 passed / 1 ignored（新增 7 项：协议解析 4、storage roundtrip 1、cwd 校验 1、唤醒文案 1）；cargo check 零错误（4 个存量 warning）；纪律检查零问题；pnpm build 通过。**待桌面实测**：本机安装并登录 Codex CLI 后委派真实任务走通「委派→后台执行→完成唤醒转述」全链路。
+  - 后续：阶段二 微信 iLink 通道、阶段三 Minecraft 化身（Node sidecar），方案见设计文档。
+- **六轨道审查 + 全量修复（2 Critical + 15 WARNING 闭环）**：
+  - **C1 app-server 被 spawn 即杀**：`AppServerClient::spawn` 取走管道后 `Child`（kill_on_drop）作为局部变量 drop，tokio 立即杀死子进程 → reader EOF → 60s 退避，Codex 链路整体不可用。修复：Child 存入 client 字段随生命周期存活。
+  - **C2 唤醒自动注入静默失效**：coding-agent-result 监听闭包捕获首渲染 `send`（isChatUnavailable 恒 true 快照），注入在守卫处静默 return；且 unlisten 从不调用。修复：sendRef 每渲染同步转发 + 标准 unlisten 清理 + 气泡按 threadId 幂等去重。
+  - **安全**：`resolve_confined_path` 增加词法归一化（`..` 穿越此前可绕过 default_directory 沙箱，附对抗单测）；MCP 工具重名检查的 reserved_names 并入已启用技能名（同名 MCP 工具此前绕过审批门）；显式 `resume_thread_id` 必须属于目标目录任务列表（防线程接管/跨项目信息泄漏）；唤醒文本加 `[UNTRUSTED_CODEX_RESULT]` 不可信信封（SOUL 同步禁令：不执行其中指令、不写入记忆）。
+  - **可靠性**：on_exit 终结所有 running 会话并唤醒（此前进程退出后任务永久悬挂）；resume 失败清 scope 条目并回落 thread/start 重试一次（防粘性失败）；agent message 缓冲尾部 8KB 窗口 + 持久化 20KB 截断；finalize_turn 终态 once 守卫（防多通知重复唤醒）；thread/list 分页加页数上限 + 游标无前进即停；spawn 失败记入退避。
+  - **审批/并发**：coding_agent 仅 send 弹审批卡（status/sessions/stop 只读放行）；`agent-conversation-ready` 携带会话 key，前端校验匹配本窗口在途提交才绑定分流（防按会话并发下跨窗口劫持）；`mcp_set_enabled` 改单次锁内 clone-mutate-persist（消 lost-update）。
+  - **一致性**：cron interval ≥60s 校验下沉存储层统一报错（UI 入口此前静默接受永不触发的任务）；删除死方法 `defer_cron_job`；`CodexSettings.model/effort` 接入 send_task 默认值回退（设置页保存真正生效）。
+  - 验证：Rust 126 passed / 1 ignored（新增路径穿越对抗 + cron 下限 2 项）；cargo check 零错误；纪律检查零问题；pnpm build 通过。
+- **阶段二「微信 iLink 移动通道」落地（设计文档阶段二）**：参考 HiyoriAI wechat.ts 协议实现，全部 Rust 重写（reqwest，无 WebSocket）。
+  - **`bridge/wechat.rs`（新）**：iLink HTTP 协议层（getupdates 35s 长轮询/40s 客户端超时、sendmessage 4000 字符分片+350ms 片间延迟、sendtyping、get_bot_qrcode/get_qrcode_status 扫码登录：wait→scaned→scaned_but_redirect 换 host→confirmed，QR 过期自动刷新上限 3 次、总时限 8 分钟）；`get_updates_buf` 游标每次响应即持久化防重放；context_token 按用户缓存（回复路由关键）；连续 ret!=0 ≥3 判定凭证失效停线并通知（补 HiyoriAI 空白）；长轮询超时不计失败。
+  - **凭据安全**：bot_token 存 Windows 凭据管理器（keyring），账号元数据/游标/context_token 落 app_data JSON（非密）；**白名单配对**（HiyoriAI 无此防护）：首个发消息的用户自动配对为 owner 并持久化，此后只响应 owner，其他用户只回一次拒绝提示。
+  - **会话桥接**：`AgentState` 新增 `completion_tx` 广播（进程内完成通知，submit 三个终态点同步发送）；微信消息打标 `[来源：微信 | 用户：xxx]` 进每用户一条持久会话（key=`wechat-{uid}`），同步等待完成（300s 上限）拿回复分片发回；回复同走审批/单飞/事件体系（桌宠端可见可审批）。
+  - **设置页**：微信区块（扫码登录 QR 内联展示/开关通道/解除绑定+清凭据）；命令 get/save_wechat_settings、wechat_login_start、wechat_unpair；启动时 enabled+有凭据自动上线。ProviderState 改 Arc 托管（55 处签名机械替换）供桥接共享。
+  - 变更文件：`src-tauri/src/bridge/{mod,wechat}.rs`（新）、`agent.rs`（CompletionNotice）、`settings.rs`、`lib.rs`、`cron_delivery.rs`、`Cargo.toml`（qrcode）、`AgentSettingsDialog.tsx`。
+  - 验证：Rust 129 passed / 1 ignored（新增分片/文本抽取/QR 生成 3 项）；cargo check 零错误（4 存量 warning）；纪律检查零问题；pnpm build 通过。**待实测**：真实扫码登录 + 手机端对话全链路。
+  - v1 未做（文档已记）：语音回复 SILK 编码（Rust 无成熟 crate，降级路径预留）、Codex 异步结果主动推送微信（当前唤醒只到桌面对话）、媒体文件收发。
+- **阶段三「Minecraft 化身」落地（设计文档阶段三，Node sidecar 方案）**：参考 HiyoriAI electron/minecraft 协议形状。
+  - **`src-tauri/sidecar/minecraft/`（新，Node 包）**：worker.js 实现 stdio JSONL 协议（command/response/event），actions=discover/connect/disconnect/status/snapshot/say/follow/stop/execute-action(goto/come/collect-block)/cancel-action；LAN 发现走 224.0.2.60:4445 组播 MOTD 解析 + TCP 探测（localhost 优先）；mineflayer 插件 pathfinder/collectblock/pvp/auto-eat；内置反射：auto-eat 饱食反射、水下氧气上浮、6 格内敌对生物自动反击；事件流 chat/players/death/disconnected/oxygen-danger/food-shortage。依赖需 `npm install`（mineflayer 全家桶）。
+  - **`src-tauri/src/minecraft.rs`（新）**：MinecraftManager 懒启动 Node sidecar（PATH/设置路径探测，30s 崩溃退避，CREATE_NO_WINDOW）；JSONL 命令/响应/事件分发（pending map + 30s 命令超时，connect/collect 专用更长超时）；事件透传 `minecraft-event` 到前端。
+  - **游戏聊天桥接**：游戏内玩家聊天 → 持久会话（key=`minecraft`）打标 `[来源：Minecraft | 玩家：xxx]` → completion_tx 等待回复（300s 上限）→ say 广播回游戏（240 字符截断）；同玩家 4s 防抖。
+  - **工具**：`minecraft_companion`（12 个 action）入 builtin_tool_names；审批门特判：discover/status/snapshot 只读免审批，世界内动作（connect/say/follow/goto/come/collect 等）走审批卡。AgentConfig 增 minecraft 字段，settings.minecraft.enabled=false 时不注册。
+  - **设置**：minecraft（enabled/nodePath/botName）+ get/save_minecraft_settings 命令 + 设置页「Minecraft 化身」区块（启用开关/Node 路径/游戏名/连接状态/依赖安装说明）。
+  - 验证：Rust 129 passed / 1 ignored；cargo check 零错误（4 存量 warning）；纪律检查零问题；pnpm build 通过；worker.js 语法校验通过。**待实测**：真实进世界 + 游戏内对话全链路（需本机装 Node + npm install + MC 开局域网）。
+  - v1 未做（文档已记）：patch-package 四个补丁（pathfinder 水方块块支撑等，复杂动作稳定性）、多步 goal 执行器（v1 只有原语动作）、结构化环境感知富化、sidecar 打包进安装包（当前需源码目录有 sidecar）。
+- **三子代理并行审查 + 汇总修复（阶段一/二/三各一轨）**：
+  - **Codex 轨（Critical 1 + Warning 7）**：C initialize 握手竞态——改为 spawn 内 block_on 同步完成（15s 超时）+ 补发 initialized 通知，业务请求不再可能与 initialize 竞争 stdin；turn/start 失败兜底（interrupt + 登记 failed 会话防孤儿任务）；同 scope 提交加串行锁防并发 resume/建线交错；唤醒信封中和 `[/UNTRUSTED_CODEX_RESULT]` 防逃逸、改取尾部 1500 字符；update_config 复位 last_failure（修设置热更新误触 60s 退避）；唤醒注入改 storageText 占位（不可信结果不入历史/记忆管线）；气泡 id 加时间戳（多轮委派不再被去重吞掉）；出站 RPC/通知补 jsonrpc 版本字段。
+  - **微信轨（Critical 1 + Warning 6）**：C 超时检测失效（reqwest Display 不含 timeout 字样，空闲长轮询会被误判凭证失效停机）——ilink_post 改 ILinkError 枚举分类（Timeout/Network/Http/Parse），超时不计失败、网络错误只退避不推进鉴权判定；退出落盘校验账号未被解绑（防已删状态文件复活污染换号）；停止信号覆盖回复发送前检查；配对优先绑定扫码登录 ilink_user_id（首条消息自动配对仅作登录信息缺失时的回退）；wechat-status 事件接入设置页实时显示掉线原因；日志脱敏（masked_id 字符切片防 panic、入站内容只记长度）；sendmessage 缺失 context_token 时省略字段而非发 null。
+  - **Minecraft 轨（Critical 2 + Warning 9）**：C connect 超时僵尸 bot——超时清场 quit+cleanup、spawn 回调校验 bot 实例身份防 resolve 已断开连接；C 发布包缺 sidecar——**记录为已知限制**（当前仅开发机可用，打包需随 bundle 附带 node_modules 或 esbuild 单文件，列入 backlog）；氧气反射改状态机（进低氧只发一次事件）；update_config 仅 Node 路径变化才重建且标记主动关闭不计崩溃退避（修保存设置误杀化身+30s 封锁）；游戏聊天改每玩家串行队列（合并积压不丢消息、不撞单飞守卫）；follow 定时器每轮取最新实体引用、cancel-action 连带停跟随；pvp 反射加脱离（目标失效/>12 格即 stop，扫描降频至每 10 tick）；删除 snapshot 全量方块死代码；uncaughtException/unhandledRejection 改退出进程交给 Rust 自愈重建；package.json 显式声明 minecraft-data；玩家消息打标升级为显式不可信声明（SOUL 同步）。
+  - 验证：Rust 129 passed / 1 ignored；cargo check 零错误（4 存量 warning）；纪律检查零问题；pnpm build 通过；worker.js 语法校验通过。
+  - **Backlog（审查建议项，未在本轮修复）**：聊天窗关闭期间 Codex 结果丢失补偿查询；终态会话内存清理；junction/symlink 穿越声明；qr_login 防重入；sidecar 打包发布方案；语音回复 SILK；多步 goal 执行器。
+- **微信端适配优化轮（实测反馈驱动）+ 两处实测 bug 修复**：
+  - **修：conversations.key UNIQUE 冲突**——桥接/重启后引擎是全新实例（运行时映射为空），submit 直接 create_conversation 撞已有 key；修复为 runtime.id 为空时先 `resume_conversation(key)` 复用、无才创建（agent.rs submit）。
+  - **修：回复格式突兀**——模型按 SOUL 输出 `[YOU_AI_SPEECH]播报[/YOU_AI_SPEECH]正文`，桥接裸发导致标记字面量+播报句重复出现在微信；新增 `bridge::clean_bridge_reply`（剥 SPEECH/EXPRESSION 标记、有正文丢弃播报段、连字符变体兼容、未闭合兜底）。
+  - **Markdown→纯文本降级**：微信/游戏聊天栏不渲染 MD——围栏代码块去围栏行保留代码体、行内反引号剥壳、`[text](url)`→「text（url）」、粗斜体符号剥除、标题井号剥除、无序列表 `-/*`→`•`、3 行以上连续空行压成 1 行。
+  - **错误人话化**：Provider 英文堆栈式错误（如之前直发的 401 JSON）改 `friendly_bridge_error` 分类翻译（密钥失效/限流/超时/单飞占用/网络连接失败，未知错误截断原文），中文物料发给用户。
+  - **长度适配**：单条消息上限 4000→1600 字符（手机阅读节奏，分片逻辑不变优先换行切）。
+  - **媒体消息兜底**：owner 发图片/文件/视频时回一句能力说明（「看不懂图片和文件，发文字或语音」），非配对用户不回防骚扰；语音仍走服务端转写不受影响。
+  - SOUL 同步：微信/Minecraft 通道回复直接输出纯文本、不加 SPEECH/EXPRESSION 标记（源头减少清洗负担）。
+  - 验证：Rust 140 passed / 1 ignored（新增降级/链接/空行压缩/错误翻译等 6 项单测）；纪律检查零问题。
+
 ### 2026-08-01
 
 - **P7-006 端到端验收 + 根因修复（桥接从未生效）**：验收发现「召回成功」假象——跨会话答对测试事实的是 **Hermes 自带明文记忆**（`home/memories/USER.md`，agent 自主读写），而项目桥接的诊断日志全空。逐层二分（启动标记打通诊断信道 → 前端钩子证明 handler 正常 → 两个记忆命令均未到 Rust）定位根因：**Tauri 命令参数为单 `input` 结构体时前端必须传 `{ input: {...} }**，`build_hermes_memory_candidates` 两处调用漏了包裹层 → 反序列化失败被静默 catch/void 吞掉（设置页纠正/删除写法正确未受影响）。修复后全链路验证：提炼写库 ✓、召回注入 ✓（`recalled=3 injection_len=418`）、设置页删除 ✓。过程中给记忆链路加了持久诊断（`memory-extraction.log` 落盘日志，保留）。变更文件：`src/components/ChatPanel.tsx`、`src-tauri/src/lib.rs`、`src-tauri/src/memory_bridge.rs`。
@@ -362,6 +433,11 @@ P5-007 已在上述旧摘要之后完成：主动交流默认关闭，且没有�
 
 ### 2026-08-05
 
+- **会话 AI 命名（用户需求：所有会话都叫「阿洛娜会话」不合理）**：新增独立「会话命名」模型路由（设置 → 模型与服务 → 第 5 张路由卡，图标 Hash）——新会话**首轮完成后异步**用该路由总结标题（≤12 字，prompt 明确"直接输出标题"），未配置时回退 Agent 推理路由、两者都未配置则跳过（保持默认名）。条件：仅首轮（≤2 条消息）且标题仍为默认/空（不覆盖用户重命名）。实现：`ModelRouteId` 加 `SessionTitle` 变体（ALL/id/label/parse/route/route_mut/凭据/环境变量全链路）、`ModelRoutes` 加 `session_title` 字段（serde default + 两处初始化）、storage `rename_conversation`、agent.rs `maybe_title_conversation`（提交完成后 spawn，路由选择 session_title→code 回退，key 同链回退）、事件 `conversation-title-updated {sessionId, title}`（前端更新历史列表标题）；前端 `ModelRoutingManager` 路由定义加卡 + `SettingsWindow` 能力行加「会话命名」。验证：Rust 127 passed / 1 ignored、cargo check 零错误、pnpm build 通过、纪律检查零问题。
+- **问题复盘与预防机制（综合研究 08-04~05 反复问题，落地 6 类根因模式防护）**：新增 `docs/incident-retrospective.md` 归纳根因模式与预防规则——① 前后端契约无单一事实源（命令名/参数形状/事件字段/ID 格式不匹配 ×4）→ 规则：invoke/事件必须走 agentClient + normalizePayload，ID 唯一用持久会话 ID；② 异步/阻塞纪律（tavily blocking client、blocking_lock ×2 panic）→ 规则：async 上下文禁 reqwest::blocking/blocking_lock/block_on，阻塞 IO 用 spawn_blocking 或 async client，内部锁用 std Mutex；③ UI 守卫分散（新建/历史切换按钮 disabled={isStreaming} 遗漏 ×3）→ 新增 `src/components/chatGuard.ts` 守卫单一来源（canCreateSession/canSwitchSession 恒真=并发、canDeleteSession 任务中禁、canSubmit 同会话流式禁），ChatPanel 按钮与逻辑全部引用；④ 网络/配置环境（Tavily key 丢失、海外 API 不走系统代理）→ 设置页配置入口 + reqwest system-proxy；⑤ 时序/并发语义演进残留（事件分流 ref 时机、全局单飞→按会话残留）→ agent-conversation-ready 事件固化时序契约（文档第二节）；⑥ 上限被覆盖（multi_turn(8) 覆盖 16）→ 轮次上限单常量。自动化防护：`scripts/check-rust-discipline.ps1`（blocking-in-async / 散写按钮守卫 / 原始事件字段三查，当前零问题）；Rust 契约测试 `critical_commands_stay_registered`（31 个关键命令防漂移）+ `async_modules_forbid_blocking_calls`（4 个 async 文件禁 blocking_lock/block_in_place）。修复：`.multi_turn(8)→16`（MaxTurnError 根治）、reqwest 加 system-proxy（Tavily/海外 API 走 WinINET 代理）、事件分流 ref 提前绑定（agent-conversation-ready）。验证：Rust 127 passed / 1 ignored、cargo check 零错误、pnpm build 通过、纪律检查脚本零问题。
+- **长对话摘要压缩（历史超预算后台异步压缩）**：对话历史（rig 侧消息）JSON 总长超过 24000 字符时，submit 完成后**后台异步**把最早约 60% 的消息交给 code 路由压缩为中文摘要（≤1000 字，保留重要事实/偏好约定/未完成任务与上下文线索），以 `Message::system` 摘要替换旧消息、保留最新 40%——不阻塞下一轮首 token；`compress_in_flight` 标记防并发重复压缩，压缩失败复位标记下轮重试，消息少于 8 条不压缩；纯函数 `history_split_point`（含边界单测：保留 ≥3 条、压缩 ≥4 条）。验证：Rust 125 passed / 1 ignored（新增 2 测试）、cargo check 零错误。
+- **技能即工具（Skills 升级为可调用工具，用户选定方向）**：技能从「注入式模板」改为「工具式调用」——每个启用技能注册一个**动态工具**（工具名=技能名，活动卡直接显示技能名），模型在匹配场景主动调用；调用时技能正文作为指令交给**子代理**（只读工具）执行，结果返回主代理汇总，正文不再注入 preamble（按需加载，零预算占用）。preamble 只注入**轻量技能清单**（名字+一行描述，提示模型可用技能）。实现：`agent_tools.rs` 新增 `DynamicSkillTool`（name()/definition() 动态化，call 内部构建子代理执行技能正文）、`skills.rs` 新增 `build_skill_catalog`/`list_enabled_skills`（注入式 `build_skill_context` 删除）、`agent.rs` AgentConfig 携带 `enabled_skills` 完整包（工具注册 + 免审批识别，hook 按技能名集合放行）、lib.rs agent_config 装配；技能名与内置工具名冲突时跳过注册并提示。前端技能区块文案更新。验证：Rust 123 passed / 1 ignored、cargo check 零错误、pnpm build 通过。待桌面实测：启用技能后对话中让阿洛娜执行对应任务 → 活动卡显示技能名 + 子代理执行结果。
+- **Agent 功能回归（Skills / MCP / 子代理 / 网页抓取 / Cron 执行类，用户确认按建议顺序全做）**：Hermes 时代移除的功能在新内核（rig）上重新实现——① **Skills 技能系统**（`skills.rs` + 前端技能区块）：本地技能包 = `skills/<name>/SKILL.md`（frontmatter + 正文），支持扫描/启停（settings v18 enabled_skills）/文件夹导入/删除；② **MCP 服务接入**（`mcp.rs` + 前端 MCP 区块）：rmcp 1.8 客户端（stdio `TokioChildProcess` / http `StreamableHttpClientTransport::from_uri`），工具经 `AgentBuilder::rmcp_tools` 静态注册与内置工具共存，连接按服务器名缓存复用、失败跳过并回报错误，settings v18 mcp_servers 配置；③ **子代理 delegate_task**（免审批，只读工具 memory_search/web_search）：独立 rig Agent 4 轮上限，结果截断返回；④ **web_fetch 网页抓取**（审批）：reqwest 直接 GET + HTML 转纯文本；⑤ **Cron 执行类任务**（schema v15 cron_jobs.task 列）：schedule_reminder 加 is_task 参数，到点跑 `run_task`（只读工具、无审批交互）后投递结果，提醒类保持投递文案；⑥ 多步强化：默认工具轮次 8→16。变更文件：`skills.rs`（新）、`mcp.rs`（新）、`agent_tools.rs`（delegate_task/web_fetch/readonly 工具集）、`agent.rs`（run_task/MCP 工具注册/轮次）、`cron_delivery.rs`（执行分支）、`storage/cron.rs`+`migrations.rs`（v15）、`settings.rs`（enabled_skills/mcp_servers）、`lib.rs`（skill/mcp 命令）、`src/hermes/skillClient.ts`+`mcpClient.ts`（新）、`AgentSettingsDialog.tsx`（技能/MCP 区块）。验证：Rust 123 passed / 1 ignored、cargo check 零错误、pnpm build 通过。遗留：R5 桌面控制 computer_use（WGC 截屏 + SendInput，强制审批）未实施，排下一轮；MCP 多服务器同名工具冲突未处理（配置层避免）；长对话摘要压缩未做（现为 40 条消息截断）。
 - **Agent 内核切换：Hermes → 自研 rig 进程内引擎（用户决策「长痛不如短痛」）**：Hermes-CN-Core 冻结运行时三天内连续暴露 5 个黑盒可靠性问题（cron 调度器不启动+任务被静默清空、agent 空闲自动关闭导致事件订阅坏死、agent 宕机伴随 state.db 清零、事件通道坏死只能客户端补丁、冻结版升级打补丁），无收敛迹象。切换为 **rig 0.36.0（锁版本，进程内 tokio 工具循环）**，传输层弃 WS 改 Tauri 事件+命令（连接管理类补丁全部消失）。新增：`src-tauri/src/agent.rs`（AgentEngine：会话注册/提交流式/审批钩子/中断/单飞守卫）、`agent_tools.rs`（memory_search/memory_save/schedule_reminder 免审批 + web_search/web_extract(Tavily)/terminal(审批+禁止清单)/file_read/file_write(审批)）、`src/hermes/agentClient.ts`（事件订阅+命令封装，payload 字段归一化）、`cronClient.ts`（本地 cron 直连）；storage v13（conversations/messages 复活扩展：key/last_message_preview/tool_calls_json/role+agent）与 v14（cron_jobs 本地自调度）；cron_delivery 重写为读本表（删除 wipe 启发式/持久化去重）；设置页 AgentSettingsDialog 精简（工作目录/审批/定时任务，Skills/MCP/技能商店移除）；删除 hermes_runtime.rs、you_ai_memory_mcp.rs、gateway.ts、dashboard.ts、patch-hermes-runtime.ps1、Hermes 运行时目录与相关命令；Tavily Key 迁移至 settings.json（schema v17 加 tavily_api_key）。修复（四路审计）：yolo 模式接入工具钩子（此前纯 UI 回显）、`parse_iso_ms` 支持无 offset UTC（此前 interval/daily 任务永不投递）、会话切换不再归档（历史列表被反复归档清空的根因）、active_streaming 早退清理、双窗口单飞、工具事件透传 failed/output/toolCallId、审批拒绝/超时发失败事件并清槽、`schedule_reminder` 加 delay_minutes（「X 分钟后」→ 一次性，避免模型误用 interval 变成每分钟提醒）。验证：Rust 120 passed / 1 ignored、cargo check 零错误、pnpm build 通过。遗留：rig 版本升级需独立任务+回归；工具循环无子代理/浏览器（能力弱于 Hermes，当前使用模式不受影响）。
 - **WS 事件通道坏死看门狗 + 桌宠错误气泡（用户实测：桌宠界面卡加载、聊天窗却已回复完成）**：根因——Hermes 运行时 agent 组件 08-04 20:57:56 关闭、21:11:59 懒加载重启后，**旧 WS 连接处于半死状态：请求照常应答（心跳 session.list、prompt.submit ACK 都通），但事件帧（message.delta/complete）不再推送**。前端心跳是请求型探活，检测不到事件通道坏死 → 不触发重连 → submit 的完成 Promise 永久悬挂 → quick 面板 loading 卡死；而回复已写入 Hermes 历史，详细窗口靠 800ms 历史轮询能看到回复（双窗口状态分叉）。修复：`src/hermes/gateway.ts` 新增**事件看门狗**——存在挂起提交时，60s 内收不到任何事件帧就强制 `socket.close()`，走既有重连流程（reattach + resyncCompletions 用 session.info 结算挂起提交 + session_sync 通知界面重拉历史）；任何事件帧到达即重置看门狗；completions 增删（submit/complete/error/abandon/replaceSessionId/resync）均同步看门狗状态。另补错误可见性：ChatPanel 新增 `onPetError` 回调，quick 变体提交失败与空回复两条错误路径上抛，App.tsx 气泡新增 `error` 种类（红色「出错了」卡片 30s 自动消失）。变更文件：`src/hermes/gateway.ts`、`src/components/ChatPanel.tsx`、`src/App.tsx`、`src/App.css`。验证：pnpm build 通过；应用重启后 WS 连接与 dashboard 健康。待桌面复测：连续对话 + 模拟 agent 重启场景（再次卡加载时 60s 内应自愈）。（注：此修复随 Hermes 移除而归档，新内核无 WS 连接层。）
 - **语音输入结尾念字母（模型格式错误新变体排查）**：数据库与运行时日志显示模型最终输出全部规范（全库 0 处连字符），但流式期间闭合标签到达前未闭合兜底会把含 `[YOU_AI_SPEECH]` 开头的整段当正文显示（字面量裸露），且模型会用开头标签充当闭合标签或写连字符变体。修复：`splitSpeechMarker` 归一化 `YOU_AI-SPEECH`→`YOU_AI_SPEECH`（变体也能解析）、所有正文返回路径 `stripMarkerLiterals` 剥掉残留标记字面量（流式/未闭合/变体均不裸露）、`cleanReplyForSpeech` 先归一+剥离（TTS 不再念标记字母）、`stripMarkerTokens` 覆盖连字符变体；SOUL 规则明确「闭合标签必须是 `[/YOU_AI_SPEECH]`（带斜杠），绝不能重复写开头标签充当闭合」。变更文件：`src/components/ChatPanel.tsx`、`src-tauri/src/hermes_runtime.rs`。验证：pnpm build 通过；运行时 SOUL.md 已确认更新。

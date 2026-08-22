@@ -2013,29 +2013,6 @@ h1 {
 .preference-card p { max-width: 480px; margin: 5px 0 0; color: var(--room-muted); font-size: 12px; line-height: 1.7; }
 .preference-card--spaced { margin-top: 12px; }
 
-.relationship-card {
-  max-width: 690px;
-  margin-top: 12px;
-  padding: 19px 21px;
-  border: 1px solid var(--room-line);
-  border-radius: 14px;
-  background: rgb(255 255 255 / 62%);
-  box-shadow: 0 10px 30px rgb(69 95 136 / 7%);
-}
-
-.relationship-card > header { display: flex; gap: 12px; align-items: flex-start; }
-.relationship-card__icon { display: grid; place-items: center; width: 33px; height: 33px; border-radius: 11px; color: #7d93be; background: #eef4ff; }
-.relationship-card strong { font-size: 14px; }
-.relationship-card p { margin: 4px 0 0; color: var(--room-muted); font-size: 12px; line-height: 1.65; }
-.relationship-card__metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 15px; }
-.relationship-card__metrics > div { padding: 10px; border: 1px solid #dde5f0; border-radius: 10px; background: rgb(248 251 255 / 72%); }
-.relationship-card__metrics span, .relationship-card__metrics strong { display: block; }
-.relationship-card__metrics span { color: var(--room-muted); font-size: 10px; }
-.relationship-card__metrics strong { margin-top: 3px; color: var(--room-ink); font-size: 16px; }
-.relationship-card > footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 13px; }
-.relationship-card > footer p { margin: 0; }
-.relationship-card__actions { display: flex; flex: 0 0 auto; gap: 8px; }
-
 .proactive-card {
   max-width: 690px;
   margin-top: 12px;
@@ -2147,6 +2124,50 @@ h1 {
 }
 .perception-privacy-note strong { color: var(--room-ink); font-size: 13px; }
 .perception-privacy-note p { margin: 4px 0 0; color: var(--room-muted); font-size: 11px; line-height: 1.65; }
+
+/* P8-004：辅助模式运行状态（原桌宠观察按钮的状态显示迁移至此）。 */
+.perception-runtime-status {
+  display: flex;
+  max-width: 736px;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+  padding: 12px 18px;
+  border: 1px solid #e3dcf2;
+  border-radius: 12px;
+  background: rgb(246 243 255 / 70%);
+  color: #6f6394;
+}
+.perception-runtime-status p { margin: 0; color: var(--room-muted); font-size: 11px; line-height: 1.65; }
+
+/* P8-002：详细聊天窗「本条将附带观察摘要」提示条。 */
+.chat-observation-context {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border: 1px solid #d5e4f3;
+  border-radius: 8px;
+  background: rgb(234 245 255 / 80%);
+  color: #4f78ad;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.chat-observation-context p { margin: 0; flex: 1; min-width: 0; }
+.chat-observation-context button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  border: 1px solid #c3d8ec;
+  border-radius: 6px;
+  background: transparent;
+  color: #4f78ad;
+  cursor: pointer;
+}
+.chat-observation-context button:hover { background: rgb(79 120 173 / 10%); }
 .perception-settings-actions { display: flex; max-width: 780px; align-items: center; gap: 14px; margin-top: 16px; }
 .perception-settings-actions .voice-settings-note { margin: 0; }
 .voice-settings-actions .voice-settings-note { margin: 0; }
@@ -3221,7 +3242,6 @@ h1 {
 .model-provider-card,
 .preference-card,
 .voice-settings-card,
-.relationship-card,
 .proactive-card,
 .perception-card,
 .memory-card,
@@ -3348,7 +3368,7 @@ h1 {
 .routing-card__footer { border-top-color: #d7e4eb; }
 .routing-card__message { color: #698291; }
 
-.settings-content :is(.preference-card, .relationship-card, .proactive-card, .voice-settings-card, .perception-card) {
+.settings-content :is(.preference-card, .proactive-card, .voice-settings-card, .perception-card) {
   max-width: 830px;
   border-radius: 0;
 }
@@ -3529,7 +3549,6 @@ h1 {
 .model-provider-card,
 .preference-card,
 .voice-settings-card,
-.relationship-card,
 .proactive-card,
 .perception-card,
 .memory-card,

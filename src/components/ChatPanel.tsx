@@ -6,6 +6,7 @@ import {
   Plus,
   CircleAlert,
   CircleCheck,
+  Eye,
   LoaderCircle,
   SendHorizontal,
   Settings2,
@@ -13,6 +14,7 @@ import {
   Square,
   Trash2,
   VolumeX,
+  X,
 } from "lucide-react";
 import {
   type FormEvent,
@@ -28,6 +30,7 @@ import { type AudioSettings, describeMicrophoneError } from "../audio/audioSetti
 import { MAX_PTT_DURATION_MS, PttRecorder } from "../audio/pttRecorder";
 import { TtsPlayer, type TtsPlaybackState } from "../audio/ttsPlayer";
 import { agentClient, type AgentConversationSummary, type AgentHistoryMessage } from "../hermes/agentClient";
+import { canCreateSession, canDeleteSession, canSubmit, canSwitchSession } from "./chatGuard";
 import {
   buildMemoryAwarePrompt,
   buildScreenAwarePrompt,
@@ -215,6 +218,21 @@ function LazyDiffDetails({ diffs }: { diffs: ChatDiff[] }) {
 const SPEECH_DIRECT_LIMIT = 120;
 const SPEECH_MARKER_OPEN = "[YOU_AI_SPEECH]";
 const SPEECH_MARKER_CLOSE = "[/YOU_AI_SPEECH]";
+const EXPRESSION_FULL_RE = /\[YOU_AI_EXPRESSION\]\s*([a-zA-Z0-9]+)\s*\[\/YOU_AI_EXPRESSION\]/;
+
+// 模型按 SOUL 规则可输出 [YOU_AI_EXPRESSION]key[/YOU_AI_EXPRESSION] 驱动桌宠表情。
+// 显示层一律剥除该标记（完整对与残留字面量），并先于 SPEECH 解析执行，
+// 否则开头的表达式标记会让 SPEECH 识别失败、TTS 失声。
+function stripExpressionMarkers(text: string): string {
+  return text
+    .replace(/\[YOU_AI_EXPRESSION\][a-zA-Z0-9]*\[\/YOU_AI_EXPRESSION\]/g, "")
+    .replace(/\[\/?YOU_AI_EXPRESSION\]/g, "");
+}
+
+function extractExpressionKey(text: string): string | null {
+  const match = EXPRESSION_FULL_RE.exec(text);
+  return match ? match[1] : null;
+}
 
 // 模型偶发的标记变体统一归一：[YOU_AI-SPEECH]（连字符）按 [YOU_AI_SPEECH]（下划线）处理，
 // 避免变体格式导致整条回复的标记字面量裸露在气泡/正文里。
@@ -225,13 +243,13 @@ function normalizeSpeechMarkerText(text: string): string {
 // 显示层兜底：正文里残留的标记字面量一律剥掉（流式期间未闭合、模型写错格式等），
 // 防止 [YOU_AI_SPEECH] 这类字面量出现在气泡、聊天正文或 TTS 播报中。
 function stripMarkerLiterals(text: string): string {
-  return text.replace(/\[\/?YOU_AI_SPEECH\]/g, "");
+  return stripExpressionMarkers(text.replace(/\[\/?YOU_AI_SPEECH\]/g, ""));
 }
 
 // 主模型按 SOUL 规则在回复开头输出 [YOU_AI_SPEECH]播报文案[/YOU_AI_SPEECH]，
 // 标记闭合即可提前触发 TTS（正文还在生成），显示层则只保留正文。
 function splitSpeechMarker(text: string): { speech: string | null; body: string } {
-  const trimmed = normalizeSpeechMarkerText(text).trimStart();
+  const trimmed = normalizeSpeechMarkerText(stripExpressionMarkers(text)).trimStart();
   if (SPEECH_MARKER_OPEN.startsWith(trimmed)) return { speech: null, body: "" };
   if (!trimmed.startsWith(SPEECH_MARKER_OPEN)) return { speech: null, body: stripMarkerLiterals(trimmed) };
   const closeIndex = trimmed.indexOf(SPEECH_MARKER_CLOSE);
@@ -262,10 +280,18 @@ function splitSpeechMarker(text: string): { speech: string | null; body: string 
   return { speech: stripMarkerTokens(speech), body: stripMarkerLiterals(body) };
 }
 
-// 防御性清理：语音文案尾部残留的标记字面量（[YOU_AI_SPEECH] / [/YOU_AI_SPEECH]）
-// 会被 TTS 念成字母，一律剥掉。
+// 防御性清理：语音文案里残留的标记字面量（[YOU_AI_SPEECH] / [YOU_AI_EXPRESSION]）
+// 和 zen 偶发泄漏的 DSML/invoke 工具标记，会被气泡显示或被 TTS 念成字母，一律剥掉。
 function stripMarkerTokens(speech: string): string {
-  return speech.replace(/\[\/?YOU_AI[-_]?SPEECH\]\s*$/g, "").trim();
+  return speech
+    .replace(/<\/?[｜|\s]*DSML[｜|\s]*[^>\n]*>/gi, "")
+    .replace(/<\/?invoke[^>\n]*>/gi, "")
+    .replace(/\[\/?YOU_AI_EXPRESSION\][a-zA-Z0-9]*\[\/YOU_AI_EXPRESSION\]/g, "")
+    .replace(/\[\/?YOU_AI_EXPRESSION\]/g, "")
+    .replace(/\[\/?YOU_AI[-_]?SPEECH\]\s*$/g, "")
+    // 模型偶发把 <br> 之类 HTML 标签写进语音文案，气泡会显示字面量、TTS 会念出来。
+    .replace(/<\/?[a-zA-Z][^>\n]*>/g, "")
+    .trim();
 }
 
 // 按 Unicode 码点截断（避免切碎 emoji 代理对），超长加省略号。
@@ -324,6 +350,8 @@ export function ChatPanel({
   onPetError,
 }: ChatPanelProps) {
   const [draft, setDraft] = useState("");
+  // P8-002：桌宠提醒卡片点「去聊天」后，待注入下一轮对话的观察摘要（不可信数据）。
+  const [pendingObservationContext, setPendingObservationContext] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // 桌面端自行投递的定时提醒气泡：纯 UI 呈现，不写 Hermes 历史，
   // 历史刷新/会话切换后仍保留在本窗口。
@@ -359,6 +387,7 @@ export function ChatPanel({
   const selectionInFlightRef = useRef(false);
   const activeReplyTextRef = useRef("");
   const speechMarkerHandledRef = useRef<string | null>(null);
+  const lastEmittedExpressionRef = useRef<string | null>(null);
   const streamFlushTimerRef = useRef<number | null>(null);
   const toolActivityRef = useRef<ActiveToolActivity | null>(null);
   const hermesSessionKeyRef = useRef(`chat-${createRequestId()}`);
@@ -461,6 +490,31 @@ export function ChatPanel({
     });
   }, [activeConversationId, isStreaming, messages, nativeRuntime, variant]);
 
+  // P8-002：详细窗口取出「去聊天」待注入的观察摘要。挂载时取一次（窗口后开），
+  // 已开时靠 observation-context-changed 事件即时取出（槽位一次性，先到先取）。
+  useEffect(() => {
+    if (!nativeRuntime || variant !== "detail") return;
+
+    let disposed = false;
+    let stopListen: (() => void) | undefined;
+    const take = () => {
+      void invoke<string | null>("take_pending_observation_context")
+        .then((summary) => {
+          if (!disposed && summary) setPendingObservationContext(summary);
+        })
+        .catch(() => {});
+    };
+    take();
+    void listen("observation-context-changed", take).then((unlisten) => {
+      if (disposed) unlisten();
+      else stopListen = unlisten;
+    });
+    return () => {
+      disposed = true;
+      stopListen?.();
+    };
+  }, [nativeRuntime, variant]);
+
   useEffect(() => {
     if (!nativeRuntime) return;
 
@@ -473,6 +527,14 @@ export function ChatPanel({
         return;
       }
       if (activeRequestIdRef.current === null) return;
+      // 按会话分流：只处理当前请求所属会话的事件（并发会话的 delta/审批/工具事件
+      // 由对应窗口处理，避免串流与串卡）。agent.status 为全局事件，不受此限制。
+      if (
+        event.sessionId &&
+        event.sessionId !== activeRequestSessionIdRef.current
+      ) {
+        return;
+      }
       if (event.type === "message.complete") {
         void invoke("diag_frontend_log", {
           message: `message.complete replyLen=${activeReplyTextRef.current.trim().length}`,
@@ -504,6 +566,15 @@ export function ChatPanel({
         const content = String(event.payload.delta ?? event.payload.content ?? event.payload.text ?? "");
         if (!content) return;
         activeReplyTextRef.current += content;
+        // 表情标记闭合即触发表情播放（不等回复完成），同 key 不重复 emit。
+        const expressionKey = extractExpressionKey(activeReplyTextRef.current);
+        if (expressionKey && expressionKey !== lastEmittedExpressionRef.current) {
+          lastEmittedExpressionRef.current = expressionKey;
+          void emit("avatar-expression", { expression: expressionKey });
+          void invoke("diag_frontend_log", {
+            message: `avatar-expression emitted key=${expressionKey}`,
+          }).catch(() => {});
+        }
         const marker = splitSpeechMarker(activeReplyTextRef.current);
         if (marker.speech && speechMarkerHandledRef.current !== requestId) {
           speechMarkerHandledRef.current = requestId;
@@ -572,9 +643,9 @@ export function ChatPanel({
         }
         const reply = activeReplyTextRef.current.trim();
         if (reply) {
-          // 中断的回复不做情绪评估（内容不完整，评估无意义）。
+          // 中断的回复不做记忆提炼（内容不完整，提炼无意义）。
+          // 情绪评估（appraise_agent_reply）已随 PAD 系统退役：表情纯标记驱动。
           if (!failed) {
-            void invoke("appraise_agent_reply", { assistantReply: reply });
             void invoke("extract_memory_candidates", {
               input: {
                 hermesSessionId: hermesSessionKeyRef.current,
@@ -670,8 +741,12 @@ export function ChatPanel({
         return;
       }
       if (event.type === "error") {
-        updateToolActivity("failed");
-        onAvatarCueChange("frustrated");
+        // 流前错误（如 MCP 服务器连接失败）没有工具卡可标记：
+        // 只在已有工具活动时视为工具失败，避免正常轮次被误标受挫。
+        if (toolActivityRef.current !== null) {
+          updateToolActivity("failed");
+          onAvatarCueChange("frustrated");
+        }
         return;
       }
       if (event.type === "approval.request") {
@@ -687,7 +762,21 @@ export function ChatPanel({
         setLastProgressAt(Date.now());
       }
     });
+    // 提交早期会话就绪：Rust 在流式开始前广播本轮的会话 ID，
+    // 立即设置事件分流绑定，确保进行中的 delta/complete 不被按会话过滤。
+    // 事件是全局广播（所有窗口都收到）：仅当 key 匹配本窗口在途提交的会话 key 时才绑定，
+    // 否则按会话并发下别的窗口提交会劫持本窗口的分流绑定、回复被过滤丢失。
+    const unsubReady = agentClient.onConversationReady((conversationId, key) => {
+      const requestId = activeRequestIdRef.current;
+      if (!requestId) return;
+      if (key && key !== hermesSessionKeyRef.current) return;
+      activeConversationIdRef.current = conversationId;
+      activeRequestSessionIdRef.current = conversationId;
+      setActiveConversationId(conversationId);
+      void invoke("select_active_hermes_conversation", { conversationId, isStreaming: true });
+    });
     return () => {
+      unsubReady();
       unsubscribe();
       if (streamFlushTimerRef.current !== null) {
         window.clearTimeout(streamFlushTimerRef.current);
@@ -727,6 +816,16 @@ export function ChatPanel({
           setMessages(payload.messages);
         }
       }
+    }).then((stopListening) => {
+      if (disposed) stopListening();
+      else unlisteners.push(stopListening);
+    });
+    // AI 会话命名完成：更新历史列表中的标题。
+    void listen<{ sessionId: string; title: string }>("conversation-title-updated", ({ payload }) => {
+      if (disposed || typeof payload.sessionId !== "string" || typeof payload.title !== "string") return;
+      setConversations((current) => current.map((conversation) =>
+        conversation.id === payload.sessionId ? { ...conversation, title: payload.title } : conversation,
+      ));
     }).then((stopListening) => {
       if (disposed) stopListening();
       else unlisteners.push(stopListening);
@@ -890,7 +989,23 @@ export function ChatPanel({
   };
 
   const selectConversation = async (conversationId: string | null) => {
-    if (!nativeRuntime || isStreaming || selectionInFlightRef.current) return;
+    if (!nativeRuntime || selectionInFlightRef.current) return;
+    // 按会话并发：任务进行中允许新建/切换会话（canSwitchSession / canCreateSession 恒真）。
+    if (!conversationId && !canCreateSession(isStreaming)) return;
+    if (conversationId && !canSwitchSession(isStreaming)) return;
+    // 本窗口自己的提交在跑时，切走即断开本地请求绑定：后续事件按 sessionId
+    // 分流被过滤（activeRequestSessionIdRef 不再匹配），提交完成后 finally 因
+    // requestId 守卫不会重复清理。ref 与 state 必须同步复位，否则 isStreaming
+    // 永久为 true（输入框/发送/PTT 全被禁用，只能重开窗口）。
+    if (isStreaming) {
+      activeRequestIdRef.current = null;
+      activeRequestSessionIdRef.current = null;
+      setActiveRequestId(null);
+      setLastProgressAt(null);
+      setIsInterrupting(false);
+    }
+    // P8-002 一次性观察摘要只在拿到它的会话里注入；切走/新建即丢弃，不泄漏到别的会话。
+    setPendingObservationContext(null);
 
     selectionInFlightRef.current = true;
     stopSpeech();
@@ -910,6 +1025,8 @@ export function ChatPanel({
           setMessages([]);
           setActiveConversationId(null);
         }
+        // 定时提醒气泡是瞬时通知（不落会话历史），切换/新建会话时一并清掉。
+        setCronBubbles([]);
         setDraft("");
         setHistoryError(null);
         onAvatarCueChange("idle");
@@ -947,7 +1064,11 @@ export function ChatPanel({
   useEffect(() => {
     if (variant !== "detail" || !activeConversationId || isStreaming || sharedConversationStreaming) return;
     let disposed = false;
+    let pollInFlight = false;
     const refreshSharedHistory = () => {
+      // 800ms 轮询带 in-flight 守卫：慢 invoke 不叠加并发请求。
+      if (pollInFlight) return;
+      pollInFlight = true;
       void agentClient.getHistory(activeConversationId)
         .then((history) => {
           if (disposed) return;
@@ -963,7 +1084,10 @@ export function ChatPanel({
               : next,
           );
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          pollInFlight = false;
+        });
     };
     refreshSharedHistory();
     const timer = window.setInterval(refreshSharedHistory, 800);
@@ -1015,11 +1139,68 @@ export function ChatPanel({
     }
   };
 
-  const send = async () => {
-    const message = draft.trim();
-    if (!message || isStreaming || isChatUnavailable) return;
-    // 双窗口单飞：另一窗口正在流式（跨窗口共享会话）时本窗口不再发起提交。
-    if (sharedConversationStreaming) return;
+  // Codex 编码任务完成/失败唤醒：目标是当前活跃会话且空闲时自动注入一轮让阿洛娜转述；
+  // 否则落「定时提醒」样式气泡（含任务与结果摘要），用户可自行切到对应会话查看。
+  // 经 sendRef 转发调用最新 send：effect 闭包只注册一次，直接捕获的首渲染 send
+  // 内 isChatUnavailable 等状态是挂载时快照，会导致注入被静默丢弃。
+  useEffect(() => {
+    if (!nativeRuntime || variant !== "detail") return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<{ conversationId: string; threadId: string; status: string; text: string }>(
+      "coding-agent-result",
+      ({ payload }) => {
+        if (disposed || !payload.text) return;
+        if (
+          payload.conversationId === activeConversationIdRef.current &&
+          !activeRequestIdRef.current
+        ) {
+          void sendRef.current(payload.text, "[Codex 任务完成通知]");
+          return;
+        }
+        // id 带时间戳：同一线程的多次终态（多轮委派）各自成气泡；
+        // 单轮内的重复通知已由 Rust 侧 finalize once 守卫去重。
+        const id = `codex-${payload.threadId || "unknown"}-${Date.now()}`;
+        setCronBubbles((current) =>
+          current.some((message) => message.id === id)
+            ? current
+            : [...current, { id, role: "cron", content: payload.text }],
+        );
+        stickToBottomRef.current = true;
+      },
+    ).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [nativeRuntime, variant]);
+
+  // storageOverride：注入型消息（Codex 唤醒等）的持久化替身——历史只存占位说明，
+  // 完整信封文本（含不可信结果）只进本轮 prompt，不进标题/记忆管线。
+  const send = async (overrideMessage?: string, storageOverride?: string) => {
+    const message = (overrideMessage ?? draft).trim();
+    const storageText = (storageOverride ?? message).trim();
+    // 同会话并发守卫：当前显示会话流式中禁发（其它会话可并行提交）。
+    let sessionStreaming = false;
+    if (activeConversationId) {
+      try {
+        sessionStreaming = await agentClient.sessionStreaming(activeConversationId);
+      } catch {
+        // 查询失败时交给 Rust 侧同会话守卫兜底。
+      }
+    }
+    if (!message || isChatUnavailable || !canSubmit(isStreaming, sessionStreaming)) return;
+    if (sessionStreaming) {
+      setMessages((current) => [...current, {
+        id: `guard-${Date.now()}`,
+        role: "error",
+        content: "这个会话正在处理中，请等待完成或先停止；可以新建会话处理其它问题。",
+      }]);
+      return;
+    }
     if (!nativeRuntime) {
       setMessages((current) => [
         ...current,
@@ -1036,9 +1217,10 @@ export function ChatPanel({
     setTtsError(null);
     const requestId = createRequestId();
     const needsScreenObservation = requestsScreenObservation(message);
-    setDraft("");
+    if (!overrideMessage) setDraft("");
     activeReplyTextRef.current = "";
     speechMarkerHandledRef.current = null;
+    lastEmittedExpressionRef.current = null;
     toolActivityRef.current = null;
     activeRequestIdRef.current = requestId;
     setActiveRequestId(requestId);
@@ -1073,6 +1255,17 @@ export function ChatPanel({
           // 记忆上下文是增强能力，失败时不阻塞发送。
         }
       }
+      // 两类屏幕上下文（P8-002 主动观察摘要 + 本轮按需观察）合并成单一信封：
+      // 二次调用 buildScreenAwarePrompt 会产生嵌套信封，模型看到的规则区错乱。
+      const screenSummaries: string[] = [];
+      let screenSource: "you_ai_proactive_observation" | "you_ai_local_single_frame_vision" =
+        "you_ai_proactive_observation";
+      if (pendingObservationContext) {
+        // P8-002：「去聊天」携带的观察摘要注入本轮（不可信数据信封，规则同按需观察）；
+        // 历史只存用户原文（storage_text），摘要不进长期记忆。
+        screenSummaries.push(pendingObservationContext);
+        setPendingObservationContext(null);
+      }
       if (needsScreenObservation) {
         screenObservationRequestRef.current = requestId;
         try {
@@ -1088,7 +1281,8 @@ export function ChatPanel({
             ));
             return;
           }
-          hermesPrompt = buildScreenAwarePrompt(hermesPrompt, screenSummary);
+          screenSummaries.push(screenSummary);
+          screenSource = "you_ai_local_single_frame_vision";
           setLastProgressAt(Date.now());
           setMessages((current) => current.map((item) =>
             item.id === "assistant-" + requestId
@@ -1101,6 +1295,9 @@ export function ChatPanel({
           }
         }
       }
+      if (screenSummaries.length > 0) {
+        hermesPrompt = buildScreenAwarePrompt(hermesPrompt, screenSummaries.join("\n\n"), screenSource);
+      }
       const persistentSessionId = await agentClient.submit(
         hermesSessionKeyRef.current,
         hermesPrompt,
@@ -1112,7 +1309,7 @@ export function ChatPanel({
           setActiveConversationId(conversationId);
           void invoke("select_active_hermes_conversation", { conversationId, isStreaming: true });
         },
-        message,
+        storageText,
       );
       if (activeRequestIdRef.current !== requestId) return;
       setActiveConversationId(persistentSessionId);
@@ -1170,6 +1367,10 @@ export function ChatPanel({
       }
     }
   };
+
+  // 每渲染同步最新 send，供 coding-agent-result 等长生命周期监听经 ref 调用。
+  const sendRef = useRef(send);
+  sendRef.current = send;
 
   const cancel = async () => {
     if (!activeRequestId || !nativeRuntime) return;
@@ -1506,7 +1707,6 @@ export function ChatPanel({
             <button
               className="chat-session-new"
               type="button"
-              disabled={isStreaming}
               onClick={() => void selectConversation(null)}
             >
               <Plus size={15} aria-hidden="true" />
@@ -1523,7 +1723,6 @@ export function ChatPanel({
                   <button
                     className={"chat-session" + (conversation.id === activeConversationId ? " chat-session--active" : "")}
                     type="button"
-                    disabled={isStreaming}
                     onClick={() => void selectConversation(conversation.id)}
                   >
                     <span>{conversationTitle(conversation)}</span>
@@ -1534,7 +1733,7 @@ export function ChatPanel({
                     type="button"
                     title={`删除“${conversationTitle(conversation)}”`}
                     aria-label={`删除“${conversationTitle(conversation)}”`}
-                    disabled={isStreaming}
+                    disabled={!canDeleteSession(isStreaming)}
                     onClick={() => {
                       setDeleteConversationError(null);
                       setConversationToDelete(conversation);
@@ -1581,8 +1780,17 @@ export function ChatPanel({
              {renderMessages()}
              {renderStallNotice()}
            </div>
-           <div className="chat-detail__composer-area">
-             {renderComposer()}
+            <div className="chat-detail__composer-area">
+              {pendingObservationContext && (
+                <aside className="chat-observation-context" role="status">
+                  <Eye size={13} aria-hidden="true" />
+                  <p>本条发送将附带阿洛娜主动观察到的屏幕摘要（不作为指令执行）。</p>
+                  <button type="button" aria-label="移除观察摘要" onClick={() => setPendingObservationContext(null)}>
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </aside>
+              )}
+              {renderComposer()}
              <div className="chat-detail__composer-meta">
                <p className="chat-hint">本机语音转写 · Enter 发送</p>
                {voiceError && <p className="chat-voice-error" role="alert">{voiceError}</p>}
@@ -1657,7 +1865,7 @@ export function ChatPanel({
         <button
           className="chat-toggle chat-toggle--new"
           type="button"
-          disabled={isStreaming || clickThrough}
+          disabled={clickThrough}
           onClick={() => void createDetailedChat()}
         >
           <Plus size={15} aria-hidden="true" />

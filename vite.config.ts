@@ -33,6 +33,15 @@ function live2dAssets(): Plugin {
     ["expressions/angry.exp3.json", readAvatarFile("expressions/生气.exp3.json")],
     ["expressions/sleepy.exp3.json", readAvatarFile("expressions/眯眼.exp3.json")],
     ["expressions/gloomy.exp3.json", readAvatarFile("expressions/阴脸.exp3.json")],
+    ["expressions/wink.exp3.json", readAvatarFile("expressions/挤眼.exp3.json")],
+    ["expressions/drool.exp3.json", readAvatarFile("expressions/流口水.exp3.json")],
+    ["expressions/dizzy.exp3.json", readAvatarFile("expressions/圈圈.exp3.json")],
+    ["expressions/spiral.exp3.json", readAvatarFile("expressions/螺旋.exp3.json")],
+    ["expressions/mouth-morph.exp3.json", readAvatarFile("expressions/嘴变形.exp3.json")],
+    ["expressions/mouth-morph-2.exp3.json", readAvatarFile("expressions/嘴变形2.exp3.json")],
+    ["expressions/fingerprint-lock.exp3.json", readAvatarFile("expressions/指纹锁.exp3.json")],
+    // 牛奶(Param41 实测无视觉效果)/墨镜(Param60)/哭哭(Param48)/抓抓(Param45)/猫猫(Param24)
+    // 在当前 moc3 上不可用（参数不存在或不控制显示），不注册。
   ]);
   avatarFiles.set("model.model3.json", createRuntimeModelSettings());
 
@@ -57,6 +66,13 @@ function live2dAssets(): Plugin {
         { Name: "angry", File: "expressions/angry.exp3.json" },
         { Name: "sleepy", File: "expressions/sleepy.exp3.json" },
         { Name: "gloomy", File: "expressions/gloomy.exp3.json" },
+        { Name: "wink", File: "expressions/wink.exp3.json" },
+        { Name: "drool", File: "expressions/drool.exp3.json" },
+        { Name: "dizzy", File: "expressions/dizzy.exp3.json" },
+        { Name: "spiral", File: "expressions/spiral.exp3.json" },
+        { Name: "mouth-morph", File: "expressions/mouth-morph.exp3.json" },
+        { Name: "mouth-morph-2", File: "expressions/mouth-morph-2.exp3.json" },
+        { Name: "fingerprint-lock", File: "expressions/fingerprint-lock.exp3.json" },
       ],
       Motions: {
         Idle: [{ File: "motions/idle.motion3.json" }],
