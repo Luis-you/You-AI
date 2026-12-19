@@ -43,6 +43,7 @@ const capabilityLabels: Record<string, string> = {
   "speech.condense": "播报精炼",
   "agent.chat": "对话",
   "agent.session_title": "会话命名",
+  "codex.review": "Codex 复核",
 };
 
 const failureLabels: Record<string, string> = {

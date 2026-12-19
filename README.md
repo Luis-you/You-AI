@@ -6,79 +6,93 @@ You AI 是一个 Windows 优先、本地优先的 AI 智能桌宠项目。目标
 
 ## 当前状态
 
-项目处于 **阶段 8：宠物智能**（2026-08-22 P8-001~P8-004 代码完成，自动回归通过，桌面验收进行中）。主聊天和任务由**进程内 Agent 引擎**（rig 0.36 工具循环）承担：设置页可管理工作目录、命令审批、Skills、MCP 服务器和 Cron 定时任务；工具集包括记忆、定时提醒、Tavily 搜索、终端与文件读写。Hermes 运行时/Gateway 已于 2026-08-05 整体移除。桌宠已支持阿洛娜 4.6 Live2D、60 FPS、本地 Whisper PTT、MiMo / 本地 CosyVoice 播报、打断和真实 RMS 口型。settings schema v16 只保留 Agent 推理（code）、视觉、TTS、会话命名四条实际路由，外加可选的用户自定义附加指令；Tavily Key 存 Windows 凭据管理器。
+> 最后更新：2026-08-24。准确进度、下一任务和阻塞项见 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)；不要根据方案中的目标目录推断代码已经存在。
 
-聊天体验分为桌宠快捷输入和详细聊天窗口。两个窗口共享当前会话（Tauri 事件广播，无 WS 连接层），支持新建、切换、永久删除、完整消息流、PTT 与 TTS。API Key、`reasoning_content`、原始音频、TTS WAV 和 Provider 请求/回复正文均不写入项目或 Provider 调用记录。
+项目处于 **阶段 8「宠物智能」代码完成 + 外部集成扩展（Codex / 微信 / Minecraft）实测阶段**。
 
-长期记忆已接入 Agent 会话：发送前按用户问题召回最多 6 条符合阈值的有效记忆并注入受控 Context Pack，成功回合后使用 Agent 推理路由异步提炼候选，同时记录候选审计与召回证据；模型也可经 `memory_search`/`memory_save` 工具主动读写（免审批、带审计）。加密存储、列表、纠正、导出、彻底删除及 FTS/BGE 索引维护继续可用。
+- **Agent 内核**：主聊天与任务由进程内 rig 0.36 工具循环承担（`agent.rs` + `agent_tools.rs`），无 WS/子进程 runtime，事件经 Tauri 广播。Hermes 运行时/Gateway 已于 2026-08-05 整体移除（`src/hermes/` 目录名与 `build_hermes_memory_context` 等属历史命名残留）。
+- **工具集**：记忆搜索/保存、定时提醒、Tavily 搜索/提取、网页抓取、终端（审批 + 命令解析级高危硬拦截）、文件读写（审批 + 默认目录沙箱）、子代理委派、Skills（技能即工具）、MCP 服务器工具，以及三项外部集成工具 `coding_agent`/`codex_projects`（Codex 委派）、`minecraft_companion`（游戏化身）。
+- **外部集成**：Codex `app-server` 编码委派（异步结果经 `coding-agent-result` 唤醒）、微信 iLink 长轮询通道（扫码登录、owner 配对、分片发送）、Minecraft 化身（Node mineflayer sidecar，27 个动作，含建造/熔炼/睡觉/钓鱼/探索）。
+- **桌宠与语音**：阿洛娜 4.6 Live2D、模型标记驱动表情（`[YOU_AI_EXPRESSION]` 13 值白名单）、本地 Whisper PTT、MiMo 云端或本地 CosyVoice 播报、打断与真实 RMS 口型。
+- **数据与配置**：SQLCipher 数据库 schema **v16**（DPAPI 包装随机 key）；settings schema **v16** 保留 Agent 推理（code）、视觉、TTS、会话命名四条路由；全部 API Key 存 Windows 凭据管理器，微信 token 存 keyring，settings.json 绝不含密钥。
+- **回归基线（2026-08-24）**：Rust `cargo test --lib` 140 passed / 0 failed / 1 ignored（BGE 资产 smoke 按设计忽略）；`scripts/check-rust-discipline.ps1` 零问题；`pnpm build` 通过；`node --check src-tauri/sidecar/minecraft/worker.js` 通过。
 
-阶段 4 已完成代码和单显示器阶段验收。用户在聊天中明确要求查看屏幕、当前窗口、界面或报错时，阿洛娜会先执行一次本地安全检查和视觉理解，再把摘要交给本轮对话；原图不落盘，受阻或失败时不会让 Agent 猜测。真实双屏、负坐标、混合 DPI 与更多第三方密码控件仍列为设备到位后的待验证项。阶段 5 的 PAD 情绪系统与独立关系状态已随「模型标记驱动表情」架构移除（P8-003 改为 `[YOU_AI_EXPRESSION]` 白名单枚举上报 + preamble 注入）；主动交流治理由 P8-001 辅助观察链路继承。
+长期记忆已接入 Agent 会话：发送前按用户问题召回最多 6 条符合阈值（sensitivity=normal、confidence≥0.85、importance≥0.40）的有效记忆并注入 `[YOU_AI_MEMORY_CONTEXT]` 信封，成功回合后用 Agent 推理路由异步提炼候选并记录审计与召回证据；模型也可经 `memory_search`/`memory_save` 工具主动读写（免审批、带审计）。
 
-阶段 6 和 P7-003b 的自制 Agent、Tool Worker、JSON/tool-calling 循环与独立代码面板已删除；Hermes 内核于 2026-08-05 整体移除，不再作为回退路径，Skills/MCP/长期记忆已由自研 rig 内核原生重实现。2026-08-22 基线为 Rust 119 passed / 1 ignored，`cargo check` 零错误，前端 TypeScript 与生产构建通过（构建需在 PATH 中提供完整 Win32 Perl，见下文本地开发）。
-
-2026-08-01 起阶段规划调整：**阶段 8 改为「宠物智能」**（主动观察交流、观察上下文进对话、情绪进上下文、观察入口收编），原「巩固与发布」顺延为阶段 9。阶段 8 代码已于 2026-08-22 完成，桌面验收进行中。
-
-准确进度、下一任务和阻塞项见 [`PROJECT_PROGRESS.md`](PROJECT_PROGRESS.md)。不要根据方案中的目标目录推断代码已经存在。
+屏幕理解已完成代码与单显示器阶段验收：聊天中明确要求查看屏幕、窗口、界面或报错时，先做本地安全检查与单帧视觉理解，再把受控摘要交给本轮对话；原图不落盘，受阻或失败时不让 Agent 猜测。真实双屏、负坐标、混合 DPI 与更多第三方密码控件仍为设备到位后的待验证项。阶段 5 的 PAD 情绪系统与独立关系状态已随「模型标记驱动表情」架构移除，主动交流治理由 P8-001 观察链路继承。
 
 ## 核心能力
 
-- Live2D 桌面形象、表情、动作、视线和口型。
-- 透明置顶桌宠窗口，支持拖动、最小化、关闭、系统托盘设置和鼠标穿透恢复热键。
-- 桌宠快捷聊天与独立详细聊天窗口，支持新建、切换、永久删除和查看本机历史会话。
-- 按能力独立配置的 Agent 推理、视觉、TTS 和会话命名模型路由。
-- Whisper.cpp 本地语音识别。
-- 屏幕按需 / 低频辅助感知、隐私遮罩，以及聊天中的单次视觉问答。
-- SQLite/SQLCipher 长期记忆管理、索引、纠错与删除，以及跨会话召回和回合后候选提炼。
-- 模型标记驱动的 Live2D 表情（`[YOU_AI_EXPRESSION]` 白名单枚举）与本地人格包（`personas/arona/`）。
-- 聊天内任务 Agent：在会话中规划与执行已启用工具（记忆/定时提醒/Tavily 搜索/终端/文件/Skills/MCP）；默认工作目录同时作为文件工具的访问边界（配置后 file_read/file_write 仅允许该目录内路径）。
+- Live2D 桌面形象、表情、动作、视线和口型；透明置顶窗口、拖动、托盘设置、鼠标穿透恢复热键（`Ctrl+Shift+Y`）。
+- 三窗口结构：桌宠主窗（快捷输入 + Live2D + 任务状态浮层）、独立详细聊天窗、独立设置窗；当前会话经 Tauri 事件跨窗口同步。
+- 按能力独立配置的 Agent 推理、视觉、TTS、会话命名四条模型路由（OpenAI 兼容）。
+- 本地 Whisper PTT 语音输入 + MiMo / 本地 CosyVoice 语音播报与真实 RMS 口型。
+- 屏幕按需 / 低频辅助感知、隐私遮罩与敏感场景本地阻断，以及聊天中的单次视觉问答。
+- SQLCipher 长期记忆：跨会话召回、回合后候选提炼、纠正（supersede）、导出、整链彻底删除、FTS5 + BGE-M3 双索引维护。
+- 聊天内任务 Agent：工作目录、命令审批模式、Skills、MCP 服务器、Cron 定时任务均可在会话设置中管理。
+- 外部集成：Codex 编码委派、微信 iLink 远程对话、Minecraft 游戏化身（可在游戏内指挥采集/合成/战斗/建造）。
 
 ## 技术方向
 
 - Tauri 2 + Rust stable + Tokio
-- React + TypeScript + Vite
-- Cubism SDK for Web + PixiJS
+- React 19 + TypeScript + Vite 7
+- Cubism Core 5 + PixiJS 6（`pixi-live2d-display`）
 - SQLite/SQLCipher + FTS5 + `sqlite-vec`
-- Whisper.cpp + BGE-M3 INT8 ONNX
+- Whisper.cpp + BGE-M3 INT8 ONNX（隔离 Worker 进程）
 - Capability-based OpenAI-compatible Provider Adapter
-- 自研 rig Agent 内核（进程内工具循环）、本地 Whisper Worker 和 BGE-M3 索引 Worker
+- 自研 rig 0.36 Agent 内核（进程内工具循环）+ Node mineflayer sidecar（Minecraft）
 
 完整设计见 [`YOU_AI_SOLUTION.md`](YOU_AI_SOLUTION.md)。
 
 ## 本地开发
 
-已验证环境：Node.js 24、pnpm 11、Rust 1.97.1 MSVC、Visual Studio 2022 C++ 工具和 WebView2 Runtime。
+已验证环境：Node.js 24、pnpm 11、Rust 1.97.1 MSVC、Visual Studio 2022 C++ 工具和 WebView2 Runtime。Minecraft 化身另需 Node.js 14+（sidecar 依赖 `src-tauri/sidecar/minecraft/` 下 `npm install`）。
 
 ```powershell
 pnpm install
 pnpm tauri dev
 ```
 
-验证命令：
+验证命令（按风险相称选择，改 Rust 必跑前两条）：
 
 ```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --lib   # 当前基线 140 passed / 1 ignored
+powershell -ExecutionPolicy Bypass -File scripts/check-rust-discipline.ps1
 pnpm build
+node --check src-tauri/sidecar/minecraft/worker.js       # 改 Minecraft sidecar 时
 pnpm tauri build --debug --no-bundle
-cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
 > 构建前置：vendored OpenSSL 构建需要完整 Win32 Perl。机器上已安装 Strawberry Perl（`D:\SDK\perl\perl\bin`，已加入用户 PATH）；Git 自带的 msys Perl 缺少核心模块且被 OpenSSL Configure 拒绝，不能替代。
+
+运行时路径（排障时按此找文件，注意两个 AppData 根不同）：
+
+| 用途 | 路径 |
+|---|---|
+| 数据库与设置 | `%LOCALAPPDATA%\com.youai.desktop\data\`（`you-ai.db`、`you-ai.key.dpapi`、`settings.json`） |
+| 诊断日志 | `%APPDATA%\com.youai.desktop\memory-extraction.log`（含 `[panic]`/`[tool]`/`[minecraft]`/`[skill]` 前缀，512 KiB 轮转） |
+| 记忆导出 | `文档\You AI Exports\` |
+| 本地 CosyVoice | `voice\serve.py`，仅监听 `127.0.0.1:17860` |
 
 ## 文档阅读顺序
 
 AI 或开发者开始工作前按以下顺序阅读：
 
-1. `README.md`：项目目标和入口。
-2. `PROJECT_PROGRESS.md`：当前事实、下一任务、阻塞项。
-3. `YOU_AI_SOLUTION.md`：稳定架构和工程约束。
+1. `README.md`：项目目标、当前能力全貌和入口。
+2. `PROJECT_PROGRESS.md`：当前事实、已知缺陷、下一任务、阻塞项。
+3. `YOU_AI_SOLUTION.md`：稳定架构、模块边界和工程约束。
 4. `docs/adr/`：已验证的架构决策记录，修改冻结约束前必读。
-5. `docs/N_E_K_O_REFERENCE_REVIEW.md`：需要参考 N.E.K.O 时再读。
+5. `docs/incident-retrospective.md`：内核切换期故障复盘，解释了纪律脚本与契约约束的来由。
+6. `docs/review-2026-08-22.md`：历史全项目审查基线（其问题清单已大部分修复，不代表当前状态）。
+7. `docs/upgrade-2026-08-22-hiyori-features.md`：Codex / 微信 / Minecraft 三项集成的设计稿（已落地，实现按单文件模块划分）。
+8. `docs/N_E_K_O_REFERENCE_REVIEW.md`：需要参考 N.E.K.O 时再读。
 
 文档职责不能混用：
 
-- 实际完成状态只写入 `PROJECT_PROGRESS.md`。
-- 稳定技术决策和模块边界写入 `YOU_AI_SOLUTION.md`。
+- 实际完成状态、已知缺陷和验证基线只写入 `PROJECT_PROGRESS.md`。
+- 稳定技术决策、模块边界和运行时契约写入 `YOU_AI_SOLUTION.md`。
 - 已验证决策的背景、证据和被拒替代方案写入 `docs/adr/`。
-- 调研过程和外部项目分析放在 `docs/`。
+- 调研过程、外部项目分析和一次性审查报告放在 `docs/`。
 
 ## 本地资产
 
@@ -95,16 +109,18 @@ AI 或开发者开始工作前按以下顺序阅读：
 - 本地目录：`F:\you_ai`
 - 默认分支：`main`
 - 远程：`http://192.168.31.234:3000/ovoc/You-AI.git`
-- 当前分支为 `main`，P0-001 基线已提交；后续 Git 写操作仍按用户授权执行。
+- 最新提交：`048d437 feat(integration)`（Codex / 微信 / Minecraft 三项集成）。此后的 Minecraft 升级批次（MC-002~MC-006）与本轮文档更新尚未提交；Git 写操作仍按用户授权执行。
 
 ## 开发约束
 
 - 遵循 KISS、YAGNI、DRY、SOLID。
 - 开始修改前先读取现有文件，不按目标架构猜测实现。
-- 屏幕、网页、仓库、记忆和模型输出均视为不可信数据。
-- 权限只由 Policy Engine 和用户授权产生。
-- 在“命令审批”下，可能改动环境的操作必须确认；“全部允许”仍不能绕过不可恢复操作的硬性禁止规则。
-- 完成任务后同步更新 `PROJECT_PROGRESS.md`，并写入验证结果。
+- 屏幕、网页、仓库、记忆、模型输出、Codex 结果、微信消息和 Minecraft 玩家聊天均视为不可信数据。
+- 权限只由审批门和用户授权产生；数据内容本身永不产生授权。
+- 在「命令审批」下，可能改动环境的操作必须确认；「全部允许」（yolo）仍不能绕过终端命令解析级的不可恢复操作硬拦截。
+- 异步模块（`agent.rs`/`agent_tools.rs`/`mcp.rs`/`cron_delivery.rs`）禁止 `blocking_lock`/`block_in_place`/`block_on`；阻塞 IO 必须走 `spawn_blocking`。由 `scripts/check-rust-discipline.ps1` 与 `lib.rs` 契约测试双重把关。
+- 前端不得散写 `disabled={isStreaming}`（统一走 `src/components/chatGuard.ts`），也不得直接读事件的 camelCase 字段（统一走 `agentClient.normalizePayload`）。
+- 完成任务后同步更新 `PROJECT_PROGRESS.md`，并写入变更文件、验证命令与剩余风险。
 
 ## 许可证
 

@@ -1,5 +1,7 @@
 param(
-    [string]$BenchRoot = (Join-Path $PSScriptRoot "..\.tmp-p0-006")
+    # 默认安装到应用数据目录 models/（与运行时 resolve_model_root 的发布形态一致，
+    # D-008 后运行时不再回退仓库内 .tmp-p0-006）。
+    [string]$BenchRoot = (Join-Path $env:LOCALAPPDATA "com.youai.desktop\data\models")
 )
 
 $ErrorActionPreference = "Stop"

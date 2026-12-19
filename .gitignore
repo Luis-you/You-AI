@@ -32,3 +32,6 @@ Desktop.ini
 /voice/.venv/
 /voice/CosyVoice/
 /voice/__pycache__/
+
+__pycache__/
+*.pyc

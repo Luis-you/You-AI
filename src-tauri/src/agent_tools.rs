@@ -1,4 +1,4 @@
-﻿//! Agent 工具集（rig Tool）：记忆（进程内直调）、Tavily 搜索、终端（审批）、文件（审批）。
+//! Agent 工具集（rig Tool）：记忆（进程内直调）、Tavily 搜索、终端（审批）、文件（审批）。
 //! 审批由 AgentHook::on_tool_call 统一处理：terminal/file/web 弹卡，memory_* 直接放行。
 
 use crate::storage::Storage;
@@ -8,6 +8,21 @@ use rig::tool::{Tool, ToolDyn, ToolError};
 use serde::{Deserialize, Serialize};
 use std::net::ToSocketAddrs;
 use std::sync::Arc;
+use tauri::Emitter;
+
+/// AG-003：工具结果截断时附加显式标记（含原文总量），不再静默丢信息——
+/// 模型看到标记后可以收窄命令/分段读取，避免把截断处当成完整输出推理。
+pub(crate) fn truncate_with_notice(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_string();
+    }
+    let mut kept: String = text.chars().take(max_chars).collect();
+    kept.push_str(&format!(
+        "\n…[已截断：原文共 {total} 字，仅保留前 {max_chars} 字]"
+    ));
+    kept
+}
 
 // ---------- 记忆 ----------
 
@@ -92,6 +107,8 @@ pub(crate) struct MemorySaveArgs {
 #[derive(Clone)]
 pub(crate) struct MemorySaveTool {
     pub(crate) storage: Arc<Storage>,
+    /// 写入后广播 `memory-updated`；无 AppHandle（后台任务/单测）时跳过。
+    pub(crate) app: Option<tauri::AppHandle>,
 }
 
 impl Tool for MemorySaveTool {
@@ -122,13 +139,19 @@ impl Tool for MemorySaveTool {
     }
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        // 重要度下限对齐召回门槛（D-003）：低于门槛写进去也永不召回，
+        // 与其留下静默无效记忆，不如提到最低可召回值。
+        let importance = args
+            .importance
+            .unwrap_or(0.6)
+            .clamp(crate::memory_bridge::MEMORY_RECALL_MIN_IMPORTANCE, 1.0);
         let memory = crate::storage::memory::NewMemory {
             memory_type: "semantic",
             content: &args.content,
             subject: "老师",
             source_event_id: None,
             confidence: 0.9,
-            importance: args.importance.unwrap_or(0.6).clamp(0.0, 1.0),
+            importance,
             sensitivity: "normal",
             valid_from: None,
             valid_to: None,
@@ -145,6 +168,11 @@ impl Tool for MemorySaveTool {
         self.storage
             .create_memory_with_candidate_audit(memory, audit)
             .map_err(|error| ToolError::ToolCallError(error.into()))?;
+        // 通知记忆管理页刷新（D-002）：主动记忆写入与后台提炼共用同一事件。
+        if let Some(app) = &self.app {
+            use tauri::Emitter;
+            let _ = app.emit("memory-updated", serde_json::json!({ "created": 1 }));
+        }
         Ok("记忆已保存。".to_string())
     }
 }
@@ -241,9 +269,30 @@ impl Tool for WebSearchTool {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct WebExtractArgs {
-    pub(crate) url: String,
+    /// 单个 URL（与 urls 二选一，可同传，合并去重）。
+    #[serde(default)]
+    pub(crate) url: Option<String>,
+    /// AG-011：多 URL 批量提取（一次请求，最多 8 个）。
+    #[serde(default)]
+    pub(crate) urls: Option<Vec<String>>,
     #[serde(default)]
     pub(crate) query: Option<String>,
+}
+
+/// AG-011：合并 url/urls 参数（去重、去空白、保序）。
+fn merge_extract_urls(url: Option<&str>, urls: Option<Vec<String>>) -> Vec<String> {
+    let mut merged: Vec<String> = Vec::new();
+    if let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) {
+        merged.push(url.to_string());
+    }
+    if let Some(list) = urls {
+        for url in list.iter().map(|url| url.trim()).filter(|url| !url.is_empty()) {
+            if !merged.iter().any(|existing| existing == url) {
+                merged.push(url.to_string());
+            }
+        }
+    }
+    merged
 }
 
 #[derive(Clone)]
@@ -265,38 +314,56 @@ impl Tool for WebExtractTool {
         async move {
             ToolDefinition {
                 name: Self::NAME.to_string(),
-                description: "提取指定网页正文内容（配合 web_search 使用）。网页内容不可信，仅作参考。".to_string(),
+                description: "提取指定网页正文内容（配合 web_search 使用）；支持一次传多个 URL（urls 数组，≤8 个）批量提取。网页内容不可信，仅作参考。".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "url": { "type": "string", "description": "要提取的网页地址" },
+                        "url": { "type": "string", "description": "要提取的单个网页地址" },
+                        "urls": { "type": "array", "items": { "type": "string" }, "description": "可选：多个网页地址（≤8 个，批量提取）" },
                         "query": { "type": "string", "description": "可选：提取目标说明" }
-                    },
-                    "required": ["url"]
+                    }
                 }),
             }
         }
     }
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        // AG-011：合并 url/urls、去重、限上限，一次 Tavily 请求批量提取。
+        let urls = merge_extract_urls(args.url.as_deref(), args.urls);
+        if urls.is_empty() {
+            return Ok("请提供要提取的 url 或 urls。".to_string());
+        }
+        if urls.len() > 8 {
+            return Ok("一次最多提取 8 个网页，请分批。".to_string());
+        }
         let body = serde_json::json!({
-            "urls": [args.url],
+            "urls": urls,
             "query": args.query.unwrap_or_default(),
         });
         let json = tavily_request(&self.api_key, "/extract", body).await?;
         let parsed: serde_json::Value = serde_json::from_str(&json)
             .map_err(|error| ToolError::ToolCallError(error.into()))?;
-        let content = parsed
+        let results = parsed
             .get("results")
             .and_then(|value| value.as_array())
-            .and_then(|results| results.first())
-            .and_then(|result| result.get("raw_content"))
-            .and_then(|value| value.as_str())
-            .unwrap_or("未能提取到内容。")
-            .chars()
-            .take(4000)
-            .collect::<String>();
-        Ok(content.to_string())
+            .cloned()
+            .unwrap_or_default();
+        if results.is_empty() {
+            return Ok("未能提取到内容。".to_string());
+        }
+        let mut sections = Vec::new();
+        for result in results.iter().take(8) {
+            let url = result
+                .get("url")
+                .and_then(|value| value.as_str())
+                .unwrap_or("（未知来源）");
+            let content = result
+                .get("raw_content")
+                .and_then(|value| value.as_str())
+                .unwrap_or("（无正文）");
+            sections.push(format!("【{url}】\n{}", truncate_with_notice(content, 2000)));
+        }
+        Ok(truncate_with_notice(&sections.join("\n\n"), 8000))
     }
 }
 
@@ -477,8 +544,8 @@ impl Tool for TerminalTool {
             .output()
             .await
             .map_err(|error| ToolError::ToolCallError(format!("命令执行失败：{error}").into()))?;
-        let stdout = String::from_utf8_lossy(&output.stdout).chars().take(3000).collect::<String>();
-        let stderr = String::from_utf8_lossy(&output.stderr).chars().take(1000).collect::<String>();
+        let stdout = truncate_with_notice(&String::from_utf8_lossy(&output.stdout), 3000);
+        let stderr = truncate_with_notice(&String::from_utf8_lossy(&output.stderr), 1000);
         let mut result = String::new();
         if !stdout.trim().is_empty() {
             result.push_str(&stdout);
@@ -516,9 +583,60 @@ fn normalize_lexically(path: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(normalized)
 }
 
+/// 把路径归约为「可比较的真实路径」：对存在的最深祖先做 `canonicalize`
+/// （解析 junction / symlink / 8.3 短名），再把余下的词法分量拼回。
+///
+/// 只做词法 `..` 归一化不足以防越界（D-009）：`默认目录\link` 若是指向
+/// `C:\Windows` 的目录联接，词法上仍在根目录内，实际却已越出。
+fn canonicalize_existing_prefix(path: &std::path::Path) -> std::path::PathBuf {
+    let mut remainder: Vec<std::ffi::OsString> = Vec::new();
+    let mut probe = path.to_path_buf();
+    loop {
+        match std::fs::canonicalize(&probe) {
+            Ok(real) => {
+                let mut resolved = real;
+                for part in remainder.iter().rev() {
+                    resolved.push(part);
+                }
+                return resolved;
+            }
+            Err(_) => {
+                let Some(name) = probe.file_name().map(|name| name.to_os_string()) else {
+                    // 连根都无法 canonicalize（盘符不存在等）：退回词法路径。
+                    return path.to_path_buf();
+                };
+                remainder.push(name);
+                if !probe.pop() {
+                    return path.to_path_buf();
+                }
+            }
+        }
+    }
+}
+
+/// 用于前缀比较的规范化字符串：统一分隔符、去 `\\?\` 前缀、小写、去尾部分隔符。
+fn comparable_path_text(path: &std::path::Path) -> String {
+    let mut text = path.to_string_lossy().replace('/', "\\");
+    // canonicalize 在 Windows 会加 `\\?\` / `\\?\UNC\` 前缀，比较前统一剥掉。
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        text = format!(r"\\{rest}");
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        text = rest.to_string();
+    }
+    let mut text = text.to_lowercase();
+    while text.len() > 3 && text.ends_with('\\') {
+        text.pop();
+    }
+    text
+}
+
 /// 文件工具路径约束：配置了默认工作目录（settings.agent_permissions.default_directory）
-/// 时，file_read/file_write 只允许访问该目录内的路径（词法绝对化 + `..` 归一化后
-/// 按前缀判定，Windows 大小写不敏感）。未配置时不做限制（保持现状）。
+/// 时，file_read/file_write 只允许访问该目录内的路径。
+///
+/// 判定分两层：① 词法绝对化 + `..` 归一化（拦截 `..\..\` 穿越）；
+/// ② 对存在的最深祖先 `canonicalize`，解析 junction / symlink / 短名后再比较前缀
+/// （拦截「目录内放一个指向系统盘的联接」这类绕过，D-009）。
+/// 未配置默认目录时不做限制（保持现状）。
 fn resolve_confined_path(path: &str, allowed_root: Option<&str>) -> Result<std::path::PathBuf, ToolError> {
     let absolute = std::path::absolute(path)
         .map_err(|error| ToolError::ToolCallError(format!("路径无效：{error}").into()))?;
@@ -529,15 +647,28 @@ fn resolve_confined_path(path: &str, allowed_root: Option<&str>) -> Result<std::
             .map_err(|error| ToolError::ToolCallError(format!("默认工作目录无效：{error}").into()))?;
         let root_absolute = normalize_lexically(&root_absolute)
             .ok_or_else(|| ToolError::ToolCallError("默认工作目录无效。".into()))?;
-        // 统一为字符串前缀比较（Windows 不区分大小写；追加分隔符防止 sibling 前缀误判）。
-        let path_text = absolute.to_string_lossy().replace('/', "\\").to_lowercase();
-        let mut root_text = root_absolute.to_string_lossy().replace('/', "\\").to_lowercase();
-        while root_text.ends_with('\\') {
-            root_text.pop();
-        }
-        if path_text != root_text && !path_text.starts_with(&format!("{root_text}\\")) {
+
+        let confined = |candidate: &std::path::Path, root: &std::path::Path| {
+            let path_text = comparable_path_text(candidate);
+            let root_text = comparable_path_text(root);
+            path_text == root_text || path_text.starts_with(&format!("{root_text}\\"))
+        };
+
+        // 词法层拦截。
+        if !confined(&absolute, &root_absolute) {
             return Err(ToolError::ToolCallError(
                 format!("路径超出默认工作目录（{root}），已被安全策略拦截。").into(),
+            ));
+        }
+        // 真实路径层拦截（junction / symlink / 短名）。
+        let real_path = canonicalize_existing_prefix(&absolute);
+        let real_root = canonicalize_existing_prefix(&root_absolute);
+        if !confined(&real_path, &real_root) {
+            return Err(ToolError::ToolCallError(
+                format!(
+                    "路径经目录链接指向了默认工作目录（{root}）之外，已被安全策略拦截。"
+                )
+                .into(),
             ));
         }
     }
@@ -585,7 +716,7 @@ impl Tool for FileReadTool {
         let content = tokio::fs::read_to_string(&path)
             .await
             .map_err(|error| ToolError::ToolCallError(format!("读取失败：{error}").into()))?;
-        Ok(content.chars().take(5000).collect::<String>())
+        Ok(truncate_with_notice(&content, 5000))
     }
 }
 
@@ -761,6 +892,69 @@ pub(crate) struct DelegateTaskArgs {
     pub(crate) prompt: String,
     #[serde(default)]
     pub(crate) context: Option<String>,
+    /// AG-004：验收判据——子代理自评「完成/未完成」的依据（如「找到 3 条以上来源」）。
+    #[serde(default)]
+    pub(crate) acceptance: Option<String>,
+}
+
+/// AG-004：子代理结构化结果（严格 JSON，serde 校验；done/summary 必填——
+/// 缺核心字段视为非结构化输出回退原文，防止半成品 JSON 冒充自评）。
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct DelegateResult {
+    pub(crate) done: bool,
+    pub(crate) summary: String,
+    #[serde(default)]
+    pub(crate) findings: Vec<String>,
+    #[serde(default)]
+    pub(crate) incomplete: Option<String>,
+}
+
+/// 解析子代理最终回复：容忍 ```json 围栏与首尾空白；解析失败返回 None（回退原文）。
+pub(crate) fn parse_delegate_result(text: &str) -> Option<DelegateResult> {
+    let trimmed = text.trim();
+    let unfenced = trimmed
+        .strip_prefix("```json")
+        .and_then(|rest| rest.strip_suffix("```"))
+        .map(str::trim)
+        .or_else(|| {
+            trimmed
+                .strip_prefix("```")
+                .and_then(|rest| rest.strip_suffix("```"))
+                .map(str::trim)
+        })
+        .unwrap_or(trimmed);
+    serde_json::from_str(unfenced).ok()
+}
+
+/// 把结构化/非结构化子代理结果统一格式化为返回主循环的文本。
+pub(crate) fn format_delegate_result(text: &str) -> String {
+    match parse_delegate_result(text) {
+        Some(parsed) => {
+            let mut out = String::new();
+            out.push_str(if parsed.done { "[子代理结果｜自评完成]\n" } else { "[子代理结果｜自评未完成]\n" });
+            if !parsed.summary.trim().is_empty() {
+                out.push_str("结论：");
+                out.push_str(parsed.summary.trim());
+                out.push('\n');
+            }
+            if !parsed.findings.is_empty() {
+                out.push_str("关键发现：\n");
+                for finding in parsed.findings.iter().take(8) {
+                    out.push_str("- ");
+                    out.push_str(finding.trim());
+                    out.push('\n');
+                }
+            }
+            if !parsed.done {
+                let reason = parsed.incomplete.as_deref().unwrap_or("未说明原因");
+                out.push_str("未完成部分：");
+                out.push_str(reason);
+                out.push_str("\n提示：主代理可缩小范围重试、换用其他工具，或把剩余部分拆成新任务。");
+            }
+            out.trim_end().to_string()
+        }
+        None => format!("[子代理结果（非结构化）]\n{text}"),
+    }
 }
 
 #[derive(Clone)]
@@ -787,12 +981,13 @@ impl Tool for DelegateTaskTool {
         async move {
             ToolDefinition {
                 name: Self::NAME.to_string(),
-                description: "把独立的小任务委托给子代理执行（子代理只能搜索和查记忆，不能操作本机）。适合并行调研、长文档整理等耗时任务；子代理结果会返回给你汇总。prompt 要自包含（包含全部必要上下文）。".to_string(),
+                description: "把独立的小任务委托给子代理执行（子代理只能搜索和查记忆，不能操作本机）。适合并行调研、长文档整理等耗时任务；子代理结果会返回给你汇总。prompt 要自包含（包含全部必要上下文），acceptance 写清完成判据。".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "prompt": { "type": "string", "description": "子代理要完成的任务（自包含）" },
-                        "context": { "type": "string", "description": "可选的补充上下文" }
+                        "context": { "type": "string", "description": "可选的补充上下文" },
+                        "acceptance": { "type": "string", "description": "可选的完成判据（如「找到 3 条以上可靠来源」），子代理据此自评完成/未完成" }
                     },
                     "required": ["prompt"]
                 }),
@@ -831,36 +1026,235 @@ impl Tool for DelegateTaskTool {
         let agent = client
             .agent(&self.model)
             .preamble(
-                "你是阿洛娜的子助手，负责独立完成一项委托任务。你的输出会交给主助手汇总给老师。\
-                 只能使用记忆检索、网页抓取和联网搜索工具，不得编造事实；完成时给出结论与关键依据，保持中文。\
-                 如果工具调用失败（如搜索 401、网页打不开），必须在最终回复中明确指出失败原因和工具名，不要用「无法完成」含糊带过。",
+                "你是阿洛娜的子助手，负责独立完成一项委托任务，输出会交给主助手汇总。\
+                 只能使用记忆检索、网页抓取和联网搜索工具，不得编造事实，保持中文。\
+                 如果工具调用失败（如搜索 401、网页打不开），必须在 incomplete 里明确指出失败原因和工具名。\
+                 【最终输出纪律】结束前的最后一条回复必须只输出一个 JSON 对象（不要围栏、不要前后文字）：\
+                 {\"done\": true/false, \"summary\": \"≤200字结论\", \"findings\": [\"关键发现\"], \"incomplete\": \"未完成部分及原因或null\"}。\
+                 done 按任务书验收判据自评；确实做不完就把已完成的部分写进 findings/summary，未完成写进 incomplete，不要硬说完成。",
             )
             .max_tokens(2048)
             .default_max_turns(4)
             .tools(toolset)
             .build();
 
-        let full_prompt = match args.context {
+        let mut full_prompt = match args.context {
             Some(context) if !context.trim().is_empty() => format!("{}\n\n补充上下文：\n{}", args.prompt, context),
             _ => args.prompt,
         };
+        // AG-004：验收判据进任务书——子代理自评 done 的依据。
+        if let Some(acceptance) = args.acceptance.as_deref().filter(|text| !text.trim().is_empty()) {
+            full_prompt.push_str(&format!("\n\n验收判据：{}", acceptance.trim()));
+        }
         crate::memory_bridge::diag_log(&format!(
             "[delegate] subagent start model={} prompt={:?}",
             self.model,
             full_prompt.chars().take(60).collect::<String>()
         ));
-        let result = agent
-            .prompt(full_prompt)
-            .await
-            .map_err(|error| {
+        // AG-004：子代理整体失败不再以 Err 中断主循环——返回结构化失败提示，
+        // 让主代理带着归因信息重规划（缩小范围/换工具/自己处理）。
+        let result = match agent.prompt(full_prompt).await {
+            Ok(result) => result,
+            Err(error) => {
                 crate::memory_bridge::diag_log(&format!("[delegate] subagent failed: {error}"));
-                ToolError::ToolCallError(format!("子代理执行失败：{error}").into())
-            })?;
+                return Ok(format!(
+                    "[子代理执行失败] {error}\n建议：缩小任务范围重试、换用其他工具，或由你直接分步处理。"
+                ));
+            }
+        };
         crate::memory_bridge::diag_log(&format!(
             "[delegate] subagent done, result {} chars",
             result.chars().count()
         ));
-        Ok(result.chars().take(4000).collect::<String>())
+        Ok(truncate_with_notice(&format_delegate_result(&result), 4000))
+    }
+}
+
+// ---------- 计划看板（AG-002：plan-act-replan 的 plan 载体） ----------
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) enum PlanStepStatus {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "in_progress")]
+    InProgress,
+    #[serde(rename = "done")]
+    Done,
+}
+
+impl PlanStepStatus {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Done => "done",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct PlanStepArg {
+    pub(crate) title: String,
+    pub(crate) status: PlanStepStatus,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct UpdatePlanArgs {
+    /// 全量替换的步骤清单；空数组 = 清除计划。
+    pub(crate) steps: Vec<PlanStepArg>,
+    #[serde(default)]
+    pub(crate) summary: Option<String>,
+}
+
+const PLAN_MAX_STEPS: usize = 12;
+const PLAN_STEP_TITLE_MAX: usize = 80;
+const PLAN_SUMMARY_MAX: usize = 120;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlanSnapshot {
+    pub(crate) steps: Vec<PlanStepView>,
+    pub(crate) summary: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PlanStepView {
+    pub(crate) title: String,
+    pub(crate) status: &'static str,
+}
+
+/// 会话级计划看板（进程内，key = 会话 ID，重启即失）。模型经 update_plan 工具
+/// 全量改写；前端订阅 plan-updated 事件渲染 checklist。
+/// 注：不实现 Clone——共享经 Arc<PlanBoard>，避免 Mutex 误拷贝出平行看板。
+#[derive(Debug, Default)]
+pub(crate) struct PlanBoard {
+    inner: std::sync::Mutex<std::collections::HashMap<String, PlanSnapshot>>,
+}
+
+impl PlanBoard {
+    pub(crate) fn set(&self, conversation_id: &str, snapshot: PlanSnapshot) {
+        self.inner
+            .lock()
+            .expect("plan board lock")
+            .insert(conversation_id.to_string(), snapshot);
+    }
+
+    pub(crate) fn clear(&self, conversation_id: &str) {
+        self.inner.lock().expect("plan board lock").remove(conversation_id);
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct UpdatePlanTool {
+    pub(crate) board: Arc<PlanBoard>,
+    pub(crate) conversation_id: String,
+    pub(crate) app: Option<tauri::AppHandle>,
+}
+
+impl Tool for UpdatePlanTool {
+    const NAME: &'static str = "update_plan";
+    type Args = UpdatePlanArgs;
+    type Output = String;
+    type Error = ToolError;
+
+    fn name(&self) -> String {
+        Self::NAME.to_string()
+    }
+
+    fn definition(&self, _prompt: String) -> impl std::future::Future<Output = ToolDefinition> + Send {
+        async move {
+            ToolDefinition {
+                name: Self::NAME.to_string(),
+                description: "更新本轮任务的步骤计划（看板，会展示给老师）。只在多步任务（预计 3 步以上或要用多个工具）时使用：开始任务时列出全部步骤，执行中有实质进展时更新状态（pending=未做/in_progress=正在做/done=已完成），全部完成或任务结束时可用空 steps 清除。简单闲聊不要使用本工具，也不要为更新而更新。".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "steps": {
+                            "type": "array",
+                            "description": "全部步骤（最多 12 步，全量替换；空数组=清除计划）",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": { "type": "string", "description": "步骤名（≤15 字）" },
+                                    "status": { "type": "string", "enum": ["pending", "in_progress", "done"] }
+                                },
+                                "required": ["title", "status"]
+                            }
+                        },
+                        "summary": { "type": "string", "description": "一句话当前进展（可选，≤60 字）" }
+                    },
+                    "required": ["steps"]
+                }),
+            }
+        }
+    }
+
+    async fn call(&self, args: Self::Args) -> Result<Self::Output, Self::Error> {
+        Ok(self.apply(args))
+    }
+}
+
+impl UpdatePlanTool {
+    /// 纯同步逻辑核心（无 IO、可单测）：校验 → 写看板 → 广播事件 → 返回提示文案。
+    /// Tool::call 只是它的薄封装（async trait 要求）。
+    fn apply(&self, args: UpdatePlanArgs) -> String {
+        if args.steps.len() > PLAN_MAX_STEPS {
+            return format!("步骤太多（最多 {PLAN_MAX_STEPS} 步），请合并为关键步骤。");
+        }
+        for step in &args.steps {
+            let title = step.title.trim();
+            if title.is_empty() || title.chars().count() > PLAN_STEP_TITLE_MAX {
+                return format!("步骤名需为 1-{PLAN_STEP_TITLE_MAX} 字：{title}");
+            }
+        }
+        let summary = args
+            .summary
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty());
+        if summary
+            .as_deref()
+            .map(|text| text.chars().count() > PLAN_SUMMARY_MAX)
+            .unwrap_or(false)
+        {
+            return format!("summary 需不超过 {PLAN_SUMMARY_MAX} 字。");
+        }
+        if args.steps.is_empty() {
+            self.board.clear(&self.conversation_id);
+            if let Some(app) = &self.app {
+                let _ = app.emit(
+                    "plan-updated",
+                    serde_json::json!({ "sessionId": self.conversation_id, "steps": Vec::<PlanStepView>::new(), "summary": null }),
+                );
+            }
+            return "计划已清除。".to_string();
+        }
+        let snapshot = PlanSnapshot {
+            steps: args
+                .steps
+                .iter()
+                .map(|step| PlanStepView {
+                    title: step.title.trim().to_string(),
+                    status: step.status.as_str(),
+                })
+                .collect(),
+            summary,
+        };
+        self.board.set(&self.conversation_id, snapshot.clone());
+        if let Some(app) = &self.app {
+            let _ = app.emit(
+                "plan-updated",
+                serde_json::json!({
+                    "sessionId": self.conversation_id,
+                    "steps": snapshot.steps,
+                    "summary": snapshot.summary,
+                }),
+            );
+        }
+        format!(
+            "计划已更新（{} 步）。按步骤执行，有实质进展时再更新看板。",
+            snapshot.steps.len()
+        )
     }
 }
 
@@ -948,7 +1342,7 @@ impl Tool for WebFetchTool {
         if text.is_empty() {
             return Ok("未能从页面提取到文本内容（可能是 JS 渲染页面，建议改用 web_extract）。".to_string());
         }
-        Ok(text.chars().take(max_chars).collect::<String>())
+        Ok(truncate_with_notice(text, max_chars))
     }
 }
 
@@ -1127,7 +1521,7 @@ impl DynamicSkillTool {
              只能使用记忆检索和联网搜索工具，不得编造事实，保持中文。\
              如果工具调用失败，必须在最终回复中明确指出失败原因和工具名。",
             self.skill_name,
-            self.skill_body.chars().take(1200).collect::<String>(),
+            truncate_with_notice(&self.skill_body, 1200),
             task
         );
         let agent = client
@@ -1154,7 +1548,7 @@ impl DynamicSkillTool {
             self.skill_name,
             result.chars().count()
         ));
-        Ok(result.chars().take(4000).collect::<String>())
+        Ok(truncate_with_notice(&result, 4000))
     }
 }
 
@@ -1462,8 +1856,13 @@ impl Tool for CodexProjectsTool {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct MinecraftCompanionArgs {
     /// discover=扫描局域网房间；connect=进入世界；disconnect=离开；status=状态；
-    /// snapshot=环境快照；say=游戏内说话；follow/stop=跟随/停止；goto/come=移动；
-    /// collect=采集方块；cancel=取消当前动作。
+    /// snapshot=环境快照（含自我中心语义网格）；say=游戏内说话；follow/stop=跟随/停止；
+    /// goto/come=移动；mine/collect=挖掘采集（自动选工具）；equip=装备物品；
+    /// craft=按配方合成（自动找/放工作台）；attack=攻击生物；place=放置方块；
+    /// give=把物品丢给玩家；look=朝向玩家或坐标；smelt=熔炉熔炼；chest=箱子存取；
+    /// build=按坐标清单建造；fill=长方体填充（hollow 只铺外壳）；dig=按坐标破坏方块；
+    /// sleep=睡觉跳过夜晚；eat=进食；fish=钓鱼；explore=随机方向探索；
+    /// cancel=取消当前动作。
     pub(crate) action: String,
     #[serde(default)]
     pub(crate) host: Option<String>,
@@ -1482,12 +1881,30 @@ pub(crate) struct MinecraftCompanionArgs {
     #[serde(default)]
     pub(crate) block: Option<String>,
     #[serde(default)]
+    pub(crate) item: Option<String>,
+    #[serde(default)]
+    pub(crate) target: Option<String>,
+    #[serde(default)]
+    pub(crate) mode: Option<String>,
+    #[serde(default)]
+    pub(crate) blocks: Option<serde_json::Value>,
+    #[serde(default)]
+    pub(crate) x2: Option<f64>,
+    #[serde(default)]
+    pub(crate) y2: Option<f64>,
+    #[serde(default)]
+    pub(crate) z2: Option<f64>,
+    #[serde(default)]
+    pub(crate) hollow: Option<bool>,
+    #[serde(default)]
+    pub(crate) radius: Option<u32>,
+    #[serde(default)]
     pub(crate) count: Option<u32>,
 }
 
 /// 只读 action（免审批）：与 agent.rs 审批钩子的特判保持一致。
 pub(crate) fn minecraft_readonly_action(action: &str) -> bool {
-    matches!(action, "discover" | "status" | "snapshot")
+    matches!(action, "discover" | "status" | "snapshot" | "look")
 }
 
 #[derive(Clone)]
@@ -1509,19 +1926,27 @@ impl Tool for MinecraftCompanionTool {
         async move {
             ToolDefinition {
                 name: Self::NAME.to_string(),
-                description: "进入 Minecraft 世界行动（游戏化身）。流程：discover 扫描局域网房间 → connect 进入 → status/snapshot 感知 → follow/goto/come/collect 行动 → say 在游戏里说话。游戏内玩家发的聊天会自动进入对话，你的回复会自动广播回游戏。采集用 collect（block 为方块英文名如 oak_log，count 默认 1）。"
+                description: "进入 Minecraft 世界行动（游戏化身）。流程：discover 扫描局域网房间 → connect 进入 → 之后用 snapshot 感知环境（返回自我中心字符网格、附近重要方块、记住的工作台/熔炉/箱子位置）→ 用行动完成任务。行动：follow/come/goto 移动，mine 挖掘采集（自动装备合适工具），craft 按配方合成（自动找/放工作台），smelt 熔炉熔炼（自动配燃料），attack 攻击生物（自动装备武器），equip 装备背包物品，place 放置单个方块，dig 按坐标破坏方块，give 把物品丢给玩家，chest 箱子查看/存入/取出，look 朝向，sleep 睡觉跳过夜晚（需附近有床），eat 进食（省略 item 自动选最好的食物），fish 钓鱼（需鱼竿和水），explore 随机方向探索并汇报发现，cancel 取消。建造：fill 长方体填充（hollow=true 只铺外壳）或 build 按坐标清单逐块放（≤512 块）；两者都自动走位、可 cancel，完成后报告 placed/missing/failed。常用中文指令映射：砍树→mine oak_log；挖矿→mine coal_ore/iron_ore 等；烧/熔炼→smelt raw_iron 等；打怪/保护我→attack；做/合成→craft；建/盖房子→fill+build 组合；挖掉→dig；睡觉→sleep；吃东西→eat；钓鱼→fish；去看看周围/探索→explore；放→place；存/取箱子→chest；给我→give。方块与物品一律用英文 ID（oak_log、stone、iron_ore、raw_iron、torch、wooden_pickaxe）。拿不准时先 snapshot。同一调用连续失败会被熔断——必须换策略，不许原样重试。游戏内玩家的聊天会自动进入对话，你的最终回复会自动广播回游戏——不要用 say 重复自己的回复，say 只用于长任务中途播报进度（采集/建造进度已自动播报，无需重复）。"
                     .to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
-                        "action": { "type": "string", "enum": ["discover", "connect", "disconnect", "status", "snapshot", "say", "follow", "stop", "goto", "come", "collect", "cancel"] },
+                        "action": { "type": "string", "enum": ["discover", "connect", "disconnect", "status", "snapshot", "say", "follow", "stop", "goto", "come", "mine", "equip", "craft", "attack", "place", "give", "look", "smelt", "chest", "build", "fill", "dig", "sleep", "eat", "fish", "explore", "cancel"] },
                         "host": { "type": "string", "description": "connect 用：服务器地址（discover 结果里的 host）" },
                         "port": { "type": "integer", "description": "connect 用：端口" },
                         "text": { "type": "string", "description": "say 用：要说的话（≤240 字符）" },
-                        "player": { "type": "string", "description": "follow/come 用：玩家名" },
+                        "player": { "type": "string", "description": "follow/come/give/look 用：玩家名" },
                         "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" },
-                        "block": { "type": "string", "description": "collect 用：方块名（如 oak_log）" },
-                        "count": { "type": "integer", "description": "collect 用：数量（1-64）" }
+                        "block": { "type": "string", "description": "mine/place 用：方块英文 ID（如 oak_log、iron_ore）" },
+                        "item": { "type": "string", "description": "equip/craft/give 用：物品英文 ID（如 wooden_pickaxe、torch）" },
+                        "target": { "type": "string", "description": "attack 用：目标实体名（省略则打最近敌对生物）" },
+                        "mode": { "type": "string", "enum": ["list", "deposit", "withdraw"], "description": "chest 用：查看/存入/取出" },
+                        "blocks": { "type": "array", "description": "build 用：方块清单 [{\"block\":\"oak_planks\",\"x\":100,\"y\":64,\"z\":200},...]（绝对坐标，≤512 块）", "items": { "type": "object", "properties": { "block": { "type": "string" }, "x": { "type": "number" }, "y": { "type": "number" }, "z": { "type": "number" } }, "required": ["block", "x", "y", "z"] } },
+                        "x2": { "type": "number", "description": "fill 用：长方体对角第二个角" },
+                        "y2": { "type": "number" }, "z2": { "type": "number" },
+                        "hollow": { "type": "boolean", "description": "fill 用：true 只铺外壳（墙体/屋顶省材料）" },
+                        "radius": { "type": "integer", "description": "explore 用：探索半径（8-96 格，默认 32）" },
+                        "count": { "type": "integer", "description": "mine/craft/give/smelt/chest 用：数量（1-64）；fish 用：等待秒数（10-120）" }
                     },
                     "required": ["action"]
                 }),
@@ -1539,6 +1964,15 @@ impl Tool for MinecraftCompanionTool {
         if let Some(y) = args.y { payload["y"] = serde_json::json!(y); }
         if let Some(z) = args.z { payload["z"] = serde_json::json!(z); }
         if let Some(block) = args.block { payload["block"] = serde_json::json!(block); }
+        if let Some(item) = args.item { payload["item"] = serde_json::json!(item); }
+        if let Some(target) = args.target { payload["target"] = serde_json::json!(target); }
+        if let Some(mode) = args.mode { payload["mode"] = serde_json::json!(mode); }
+        if let Some(blocks) = args.blocks { payload["blocks"] = blocks; }
+        if let Some(x2) = args.x2 { payload["x2"] = serde_json::json!(x2); }
+        if let Some(y2) = args.y2 { payload["y2"] = serde_json::json!(y2); }
+        if let Some(z2) = args.z2 { payload["z2"] = serde_json::json!(z2); }
+        if let Some(hollow) = args.hollow { payload["hollow"] = serde_json::json!(hollow); }
+        if let Some(radius) = args.radius { payload["radius"] = serde_json::json!(radius); }
         if let Some(count) = args.count { payload["count"] = serde_json::json!(count); }
         let result = self
             .minecraft
@@ -1562,17 +1996,28 @@ pub(crate) fn build_tools(
     default_directory: Option<String>,
     codex: Option<Arc<crate::codex::CodexManager>>,
     minecraft: Option<Arc<crate::minecraft::MinecraftManager>>,
+    app: Option<tauri::AppHandle>,
+    plans: Option<Arc<PlanBoard>>,
 ) -> Vec<Box<dyn ToolDyn>> {
     let codex_session_id = session_id.clone();
+    let plan_session_id = session_id.clone();
     let mut tools: Vec<Box<dyn ToolDyn>> = vec![
         Box::new(MemorySearchTool { storage: storage.clone(), session_id: Some(session_id) }),
-        Box::new(MemorySaveTool { storage: storage.clone() }),
+        Box::new(MemorySaveTool { storage: storage.clone(), app: app.clone() }),
         Box::new(ScheduleReminderTool { storage: storage.clone() }),
         Box::new(TerminalTool),
         Box::new(FileReadTool { allowed_root: default_directory.clone() }),
         Box::new(FileWriteTool { allowed_root: default_directory.clone() }),
         Box::new(WebFetchTool),
     ];
+    // 计划看板工具：只写进程内会话状态 + 广播事件，免审批；无看板（后台任务）不注册。
+    if let Some(board) = plans {
+        tools.push(Box::new(UpdatePlanTool {
+            board,
+            conversation_id: plan_session_id,
+            app,
+        }));
+    }
     if let Some((base_url, auth_mode, api_key, model)) = provider {
         tools.push(Box::new(DelegateTaskTool {
             base_url: base_url.to_string(),
@@ -1656,6 +2101,7 @@ pub(crate) fn builtin_tool_names() -> std::collections::HashSet<String> {
         WebSearchTool::NAME,
         WebExtractTool::NAME,
         DelegateTaskTool::NAME,
+        UpdatePlanTool::NAME,
         CodingAgentTool::NAME,
         CodexProjectsTool::NAME,
         MinecraftCompanionTool::NAME,
@@ -1665,25 +2111,212 @@ pub(crate) fn builtin_tool_names() -> std::collections::HashSet<String> {
     .collect()
 }
 
-/// 免审批工具（进程内、低风险）：其余工具弹审批卡。
-/// 判定顺序：内置免审批名单 → 内置工具名单（同名技能已被拒绝注册，内置名
-/// 必须继续走审批门，不能被 skill_names 放行）→ 技能名单放行 → 其余弹卡。
-pub(crate) fn requires_approval(tool_name: &str, skill_names: &std::collections::HashSet<String>) -> bool {
-    if matches!(
-        tool_name,
-        "memory_search" | "memory_save" | "schedule_reminder" | "delegate_task" | "codex_projects"
-    ) {
-        return false;
+/// 审批决策（AG-009 声明式分级）：免审批 / 弹审批卡。
+/// 参数级硬拦截（终端解析黑名单、路径沙箱）在执行层，与此决策正交。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ApprovalDecision {
+    Auto,
+    Require,
+}
+
+/// 工具审批策略：决策 + 风险等级 + 给审批卡看的原因说明（书第 13 章：
+/// 审批信息质量决定审批质量——盲批的根源是卡面上没有风险上下文）。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ToolPolicy {
+    pub(crate) decision: ApprovalDecision,
+    /// 展示用风险等级："低" | "中" | "高"。
+    pub(crate) risk: &'static str,
+    /// 一句话说明为何需要关注（进入审批卡）。
+    pub(crate) why: &'static str,
+}
+
+/// 内置工具审批策略表（声明式，按工具名精确匹配）。
+const BUILTIN_POLICIES: &[(&str, ToolPolicy)] = &[
+    ("memory_search", ToolPolicy { decision: ApprovalDecision::Auto, risk: "低", why: "本地只读记忆检索" }),
+    ("memory_save", ToolPolicy { decision: ApprovalDecision::Auto, risk: "低", why: "本地记忆写入，带审计" }),
+    ("schedule_reminder", ToolPolicy { decision: ApprovalDecision::Auto, risk: "低", why: "本地定时任务" }),
+    ("delegate_task", ToolPolicy { decision: ApprovalDecision::Auto, risk: "低", why: "只读子代理" }),
+    ("codex_projects", ToolPolicy { decision: ApprovalDecision::Auto, risk: "低", why: "Codex 历史只读查询" }),
+    ("update_plan", ToolPolicy { decision: ApprovalDecision::Auto, risk: "低", why: "会话内计划看板" }),
+    // AG-009：联网只读查询免审批（无本机副作用）；local 读写与执行仍审批。
+    ("web_search", ToolPolicy { decision: ApprovalDecision::Auto, risk: "低", why: "联网只读搜索" }),
+    ("web_extract", ToolPolicy { decision: ApprovalDecision::Auto, risk: "低", why: "联网只读抓取" }),
+    ("web_fetch", ToolPolicy { decision: ApprovalDecision::Require, risk: "中", why: "访问外部网页，内容不可信" }),
+    ("file_read", ToolPolicy { decision: ApprovalDecision::Require, risk: "中", why: "读取本机文件（隐私面）" }),
+    ("file_write", ToolPolicy { decision: ApprovalDecision::Require, risk: "高", why: "写入/覆盖本机文件" }),
+    ("terminal", ToolPolicy { decision: ApprovalDecision::Require, risk: "高", why: "执行本机命令（含解析级硬拦截）" }),
+    ("coding_agent", ToolPolicy { decision: ApprovalDecision::Require, risk: "高", why: "向 Codex 委派编码任务（send 动作）" }),
+    ("minecraft_companion", ToolPolicy { decision: ApprovalDecision::Require, risk: "中", why: "游戏内世界动作" }),
+];
+
+/// 查询工具审批策略。
+/// 判定顺序：内置策略表 → 内置名单兜底（Require，防表遗漏）→ 技能名单（Auto，
+/// 与内置同名的技能已被拒绝注册，不能顶替内置语义）→ 未知（Require，保守默认：
+/// MCP 等外部服务器工具一律弹卡）。
+pub(crate) fn tool_policy(tool_name: &str, skill_names: &std::collections::HashSet<String>) -> ToolPolicy {
+    if let Some((_, policy)) = BUILTIN_POLICIES.iter().find(|(name, _)| *name == tool_name) {
+        return *policy;
     }
     if builtin_tool_names().contains(tool_name) {
-        return true;
+        return ToolPolicy { decision: ApprovalDecision::Require, risk: "中", why: "内置工具（未在策略表登记，保守弹卡）" };
     }
-    !skill_names.contains(tool_name)
+    if skill_names.contains(tool_name) {
+        return ToolPolicy { decision: ApprovalDecision::Auto, risk: "低", why: "已启用技能（只读子代理执行）" };
+    }
+    ToolPolicy { decision: ApprovalDecision::Require, risk: "中", why: "外部工具（MCP 服务器等），能力未知" }
+}
+
+/// 免审批判定（钩子与名单共用的薄封装）。
+pub(crate) fn requires_approval(tool_name: &str, skill_names: &std::collections::HashSet<String>) -> bool {
+    tool_policy(tool_name, skill_names).decision == ApprovalDecision::Require
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_with_notice_marks_only_when_truncated() {
+        // 短文本原样返回，无标记。
+        assert_eq!(truncate_with_notice("短输出", 10), "短输出");
+        // 超长文本截断并标注总量（多字节字符按 char 安全截断）。
+        let long = "中".repeat(100);
+        let truncated = truncate_with_notice(&long, 50);
+        assert!(truncated.starts_with(&"中".repeat(50)));
+        assert!(truncated.contains("已截断"));
+        assert!(truncated.contains("原文共 100 字"));
+        // 截断处不得把组合/代理对切开：末字符必须合法。
+        assert!(truncated.chars().count() > 50);
+        // 恰好等于上限时不截断。
+        assert_eq!(truncate_with_notice(&"a".repeat(50), 50), "a".repeat(50));
+    }
+
+    #[test]
+    fn merge_extract_urls_dedupes_and_keeps_order() {
+        assert_eq!(merge_extract_urls(None, None), Vec::<String>::new());
+        assert_eq!(
+            merge_extract_urls(Some(" https://a.com "), None),
+            vec!["https://a.com".to_string()]
+        );
+        // url 与 urls 合并去重、保序、去空白。
+        let merged = merge_extract_urls(
+            Some("https://a.com"),
+            Some(vec![
+                "https://a.com".to_string(),
+                " https://b.com ".to_string(),
+                "".to_string(),
+                "https://c.com".to_string(),
+            ]),
+        );
+        assert_eq!(
+            merged,
+            vec!["https://a.com".to_string(), "https://b.com".to_string(), "https://c.com".to_string()]
+        );
+    }
+
+    #[test]
+    fn update_plan_is_builtin_and_approval_free() {
+        assert!(builtin_tool_names().contains("update_plan"));
+        assert!(!requires_approval("update_plan", &std::collections::HashSet::new()));
+        // 技能同名仍被拒绝注册（安全：内置名必须保留内置语义）。
+        assert!(requires_approval("terminal", &std::collections::HashSet::from(["terminal".to_string()])));
+    }
+
+    #[test]
+    fn approval_policy_table_grades_tools() {
+        use ApprovalDecision::*;
+        let no_skills = std::collections::HashSet::new();
+        // AG-009：联网只读查询免审批；本机写入/执行审批。
+        assert_eq!(tool_policy("web_search", &no_skills).decision, Auto);
+        assert_eq!(tool_policy("web_extract", &no_skills).decision, Auto);
+        assert_eq!(tool_policy("memory_save", &no_skills).decision, Auto);
+        assert_eq!(tool_policy("update_plan", &no_skills).decision, Auto);
+        assert_eq!(tool_policy("terminal", &no_skills).decision, Require);
+        assert_eq!(tool_policy("terminal", &no_skills).risk, "高");
+        assert_eq!(tool_policy("file_write", &no_skills).risk, "高");
+        assert_eq!(tool_policy("file_read", &no_skills).risk, "中");
+        // 未知工具（MCP 等外部服务器能力）保守弹卡并说明原因。
+        let mcp = tool_policy("some_mcp_tool", &no_skills);
+        assert_eq!(mcp.decision, Require);
+        assert!(mcp.why.contains("外部工具"));
+        // 技能名 Auto；内置名不被技能名单放行。
+        let skills = std::collections::HashSet::from(["notes".to_string()]);
+        assert_eq!(tool_policy("notes", &skills).decision, Auto);
+        assert_eq!(tool_policy("terminal", &skills).decision, Require);
+    }
+
+    // ---- AG-004：子代理结构化结果 ----
+
+    #[test]
+    fn delegate_result_parses_strict_and_fenced_json() {
+        let plain = r#"{"done":true,"summary":"结论","findings":["甲","乙"]}"#;
+        let parsed = parse_delegate_result(plain).expect("plain json");
+        assert!(parsed.done);
+        assert_eq!(parsed.summary, "结论");
+        assert_eq!(parsed.findings.len(), 2);
+
+        let fenced = "```json\n{\"done\":false,\"summary\":\"做了一半\",\"incomplete\":\"搜索 401\"}\n```";
+        let parsed = parse_delegate_result(fenced).expect("fenced json");
+        assert!(!parsed.done);
+        assert_eq!(parsed.incomplete.as_deref(), Some("搜索 401"));
+        // 非 JSON / 缺字段之外的脏文本：回退 None。
+        assert!(parse_delegate_result("我今天调研了很多内容").is_none());
+        assert!(parse_delegate_result("{\"summary\":\"没有 done 字段\"}").is_none());
+    }
+
+    #[test]
+    fn delegate_result_formats_done_and_incomplete() {
+        let done = format_delegate_result(
+            r#"{"done":true,"summary":"全部找到","findings":["来源A"]}"#,
+        );
+        assert!(done.contains("自评完成"));
+        assert!(done.contains("结论：全部找到"));
+        assert!(!done.contains("未完成部分"));
+
+        let incomplete = format_delegate_result(
+            r#"{"done":false,"summary":"部分完成","incomplete":"网页打不开"}"#,
+        );
+        assert!(incomplete.contains("自评未完成"));
+        assert!(incomplete.contains("未完成部分：网页打不开"));
+        assert!(incomplete.contains("缩小范围重试"));
+
+        let raw = format_delegate_result("自由文本回复");
+        assert!(raw.contains("非结构化"));
+        assert!(raw.contains("自由文本回复"));
+    }
+
+    #[test]
+    fn update_plan_validates_and_updates_board() {
+        let board = Arc::new(PlanBoard::default());
+        let tool = UpdatePlanTool {
+            board: board.clone(),
+            conversation_id: "conv-1".to_string(),
+            app: None,
+        };
+        // 合法更新写入看板。
+        let args: UpdatePlanArgs = serde_json::from_str(
+            r#"{"steps":[{"title":"查资料","status":"pending"},{"title":"写总结","status":"in_progress"}],"summary":"进行中"}"#,
+        )
+        .expect("valid plan args");
+        assert!(tool.apply(args).contains("计划已更新"));
+        // 超过步数上限：软性错误文案，不写看板。
+        let too_many = UpdatePlanArgs {
+            steps: (0..13).map(|index| PlanStepArg {
+                title: format!("步骤{index}"),
+                status: PlanStepStatus::Pending,
+            }).collect(),
+            summary: None,
+        };
+        assert!(tool.apply(too_many).contains("步骤太多"));
+        // 非法 status 被 serde 拒绝（AG-006 结构化校验：未知枚举 fail-closed）。
+        assert!(serde_json::from_str::<UpdatePlanArgs>(
+            r#"{"steps":[{"title":"x","status":"doing"}]}"#
+        )
+        .is_err());
+        // 空 steps 清除看板。
+        let clear = UpdatePlanArgs { steps: Vec::new(), summary: None };
+        assert!(tool.apply(clear).contains("已清除"));
+    }
 
     #[test]
     fn builtin_names_take_priority_over_skill_names_in_approval() {
@@ -1797,5 +2430,43 @@ mod tests {
             "/tmp/workspace/sub/../ok.txt"
         };
         assert!(resolve_confined_path(inner_traversal, Some(root)).is_ok());
+    }
+
+    /// D-009 回归：默认目录内的目录链接（junction / symlink）指向外部时必须拦截。
+    /// 词法归一化看不出链接，只有 canonicalize 真实路径才能发现越界。
+    #[test]
+    fn resolve_confined_path_blocks_directory_link_escape() {
+        let base = std::env::temp_dir().join(format!("you-ai-link-test-{}", std::process::id()));
+        let root = base.join("root");
+        let outside = base.join("outside");
+        let _ = std::fs::create_dir_all(&root);
+        let _ = std::fs::create_dir_all(&outside);
+        let link = root.join("escape");
+        let _ = std::fs::remove_dir_all(&link);
+
+        #[cfg(windows)]
+        let created = std::os::windows::fs::symlink_dir(&outside, &link).is_ok()
+            || std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(&outside)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+        #[cfg(not(windows))]
+        let created = std::os::unix::fs::symlink(&outside, &link).is_ok();
+
+        if created {
+            let target = link.join("secret.txt");
+            let result = resolve_confined_path(&target.to_string_lossy(), Some(&root.to_string_lossy()));
+            assert!(result.is_err(), "经目录链接越界必须被拦截");
+            // 根目录内的普通路径仍然放行。
+            let normal = root.join("ok.txt");
+            assert!(resolve_confined_path(&normal.to_string_lossy(), Some(&root.to_string_lossy())).is_ok());
+        }
+        // 无权限创建链接的环境（普通用户 + 未开开发者模式）跳过断言，不让测试变成环境依赖。
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

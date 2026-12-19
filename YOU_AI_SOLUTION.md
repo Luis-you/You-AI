@@ -1,9 +1,9 @@
 # You AI 技术方案
 
-> 角色资产约束：项目当前专精阿洛娜，仓库只保留阿洛娜 4.6 一套 Live2D 资产，运行时只加载该 Manifest，不提供角色切换。Agent 对话、视觉、语音和情绪评估的独立 Provider 路由均是阿洛娜的内部服务连接，不是多角色或多形象能力。
+> 角色资产约束：项目当前专精阿洛娜，仓库只保留阿洛娜 4.6 一套 Live2D 资产，运行时只加载该 Manifest，不提供角色切换。Agent 对话、视觉、语音与会话命名的独立 Provider 路由均是阿洛娜的内部服务连接，不是多角色或多形象能力。
 
 > 文档性质：稳定的产品与工程约束，不记录阶段性工作进度。  
-> 当前状态：v2.29，阶段 0、阶段 1、阶段 2 与阶段 4 已完成；阶段 3 的本地记忆存储、检索、管理、删除能力及主会话的 Context Pack 与回合后候选提炼已实现；阶段 5 的 P5-001 至 P5-007 已完成；阶段 7 的聊天主路径已于 2026-08-05 切换为自研 rig 内核（进程内工具循环），Hermes-CN-Core 运行时、Gateway、Skills/MCP 商店与原生记忆机制已整体移除；旧自制 Agent 与 SearXNG 链路不再作为产品能力。2026-08-01 起阶段 8 改为「宠物智能」，原「巩固与发布」顺延为阶段 9。2026-08-22 阶段 8 的 P8-001 至 P8-004 已全部完成代码实现并通过自动回归（P8-003 因情绪系统已切换为模型标记驱动而适配实现），P8-005 的 24h 打扰度实测待执行。2026-08-22 起启动 HiyoriAI 参考三阶段升级（设计文档 `docs/upgrade-2026-08-22-hiyori-features.md`）：阶段一 Codex 外部编码 Agent 已落地，阶段二微信通道与阶段三 Minecraft 化身待实施。
+> 当前状态：v2.30（2026-08-24 全量代码审计后修订）。阶段 0/1/2 已完成；阶段 3（记忆）与阶段 4（屏幕理解）代码完成、人工验收中；阶段 5 的 PAD 情绪系统与独立关系状态已退役，表情改由模型标记驱动，主动交流治理由阶段 8 观察链路继承；阶段 6 与旧自制 Agent 已删除；阶段 7 主路径自 2026-08-05 起为自研 rig 内核（进程内工具循环），Hermes 运行时/Gateway/商店/原生记忆机制整体移除；阶段 8「宠物智能」P8-001~P8-004 代码完成，P8-005 自动回归通过、24h 实测待执行；阶段 9 未开始。HiyoriAI 参考三阶段升级（`docs/upgrade-2026-08-22-hiyori-features.md`）三项**均已落地**：Codex 外部编码 Agent、微信 iLink 通道、Minecraft 化身（后者已迭代至 MC-006，含建造与生存动作）。  
 > 目标平台：Windows 优先。  
 > 项目根目录：`F:\you_ai`。
 
@@ -39,15 +39,17 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 | 桌宠窗口 | 透明、无边框、始终置顶，默认 420×640 | 位置/尺寸由官方 `window-state` 插件恢复；鼠标穿透不跨重启持久化 |
 | 前端 | React + TypeScript + Vite | 负责桌宠、聊天、设置和管理界面 |
 | 数据 | SQLite/SQLCipher 单一事实源 | FTS5 和向量索引均可重建 |
-| LLM | 能力独立的 OpenAI 兼容 Provider 路由 | “Agent 推理”同时驱动日常对话、任务执行与长期记忆候选提炼；视觉、TTS、情绪评估独立配置；记忆桥接已接入 |
+| LLM | 能力独立的 OpenAI 兼容 Provider 路由 | 四条路由：Agent 推理（code）、视觉、TTS、会话命名；「Agent 推理」同时驱动日常对话、任务执行、长期记忆候选提炼、播报精炼、洞察判断与历史压缩；会话命名未配置时回退 code |
 | 视觉 | 独立 OpenAI 兼容 Provider 路由 | 已验证 MiMo 的脱敏图片输入、真实安全屏幕单帧、在途取消和浏览器本地阻断 |
 | TTS | 独立 Provider 路由 | MiMo WAV 与本地 CosyVoice 3 均接入内存播放；默认关闭，云端固定使用预置音色“冰糖”，本地阿洛娜音色特征在服务启动时缓存并预热；本地停止、迟到响应抑制和 Web Audio RMS 口型已实现 |
 | 本地 STT | Whisper.cpp `large-v3-turbo` Q5_0 | P2-001 的 CUDA 优先、CPU/8 线程回退和真实麦克风 PTT 已验证 |
-| 本地 Embedding | BGE-M3 INT8 ONNX | P3-004 已通过本地 Python Worker 接入索引维护；CPU/8 intra-op 线程、单次进程按需加载 |
+| 本地 Embedding | BGE-M3 INT8 ONNX | P3-004 已通过本地 Worker 接入索引维护；CPU/8 intra-op 线程、单次进程按需加载 |
 | 屏幕感知 | 首次启动引导选择 | 未选择时保持关闭，推荐按需模式 |
 | 音色克隆 | 首版关闭 | 权属和 Provider 保存/删除政策明确后再评估 |
-| 聊天内 Agent | 自研 rig 内核（进程内工具循环） | 默认目录只作为起点；工具（终端/文件/Tavily 搜索/记忆/定时任务）、审批与 Cron 由主进程内 Agent 引擎处理，无独立托管 runtime |
-| 外部编码 Agent | Codex CLI `app-server --stdio`（JSON-RPC 子进程） | 专业编码任务经 `coding_agent` 工具委派（审批门在工具调用处），Codex 侧强制无人值守（approvalPolicy=never + danger-full-access）；完成/失败经 `coding-agent-result` 事件唤醒主会话转述；设置页开关默认关闭 |
+| 聊天内 Agent | 自研 rig 0.36 内核（进程内工具循环） | 工具、审批、Skills、MCP、Cron 均由主进程内 Agent 引擎处理，无独立托管 runtime；`max_tokens=4096`，默认工具轮次 16（Minecraft 化身会话 32） |
+| 外部编码 Agent | Codex CLI `app-server --stdio`（JSON-RPC 子进程） | 专业编码任务经 `coding_agent` 工具委派（审批门在工具调用处），Codex 侧强制无人值守；完成/失败经 `coding-agent-result` 事件唤醒主会话转述；结果以 `[UNTRUSTED_CODEX_RESULT]` 信封注入；设置页开关默认关闭 |
+| 移动通道 | 微信 iLink 长轮询桥接 | 扫码登录、owner 单人配对、回复剥控制标记 + Markdown 降级 + 分片发送；token 存 keyring；默认关闭 |
+| 游戏化身 | Node mineflayer sidecar（行分隔 JSON） | 27 个动作含建造/生产/生存；感知用自我中心语义网格；失败带教学式提示与重复失败熔断；游戏聊天桥接永不沉默；默认关闭 |
 | Live2D | 阿洛娜 4.6；P0-004 已完成加载和参数绑定验证 | 用户拥有完整权利；可由 Git 追踪 |
 | 目标机器 | Ryzen 7 H 260 / 32 GB / RTX 5060 Laptop 8 GB | Whisper 使用 CUDA；可用显存低于 1.5 GiB 时回退 CPU |
 
@@ -77,62 +79,70 @@ You AI 是本地优先的 AI 智能桌宠。她通过 Live2D 展示形象，支�
 
 1. **本地优先**：屏幕、音频、记忆和操作日志默认留在本机。
 2. **最小披露**：只向云模型发送完成当前请求所需的最少上下文。
-3. **策略独立**：模型提出意图，Policy Engine 决定能否执行。
+3. **策略独立**：模型提出意图，审批门与硬拦截规则决定能否执行。
 4. **事实可追溯**：记忆、工具结果和状态变化都有来源与时间。
 5. **索引可重建**：SQLite 是事实源，派生索引损坏后可重建。
-6. **状态显式化**：身份、情绪、关系和任务不能只存在于 Prompt。
+6. **状态显式化**：身份、关系和任务不能只存在于 Prompt。
 7. **主动但克制**：主动交互必须经过相关度、打扰成本和冷却判断。
 8. **能力渐进开放**：对话、读取、写入、执行分别授权。
+9. **外部输入零信任**：屏幕、网页、Codex 结果、微信消息、游戏聊天一律信封化标注为不可信数据，永不据此提权。
+10. **失败可见**：桥接通道与工具失败必须给出可行动的中文提示，永不静默（沉默等于故障）。
 
 ## 总体架构
 
 ```mermaid
 flowchart TB
-    UI["Tauri UI / Live2D / 设置"]
-    CORE["Conversation Coordinator"]
-    BUS["Typed Event Bus"]
-    PER["Perception"]
-    MEM["Memory"]
-    EMO["Emotion"]
-    PRO["Proactivity"]
-    PROVIDER["AI Provider Gateway"]
-    POLICY["Policy Engine / Tool Broker"]
-    LOCAL["Local Model Worker"]
-    TOOL["Tool Worker"]
-    DB["SQLCipher / SQLite"]
+    UI["Tauri UI：桌宠窗 / 聊天窗 / 设置窗 + Live2D"]
+    AGENT["Agent 内核（rig 工具循环）"]
+    TOOLS["工具集：记忆/定时/搜索/终端/文件/技能/MCP/Codex/Minecraft"]
+    PER["Perception（WGC + UIA）"]
+    MEM["Memory（召回 / 提炼 / 修订）"]
+    PRO["Proactivity（治理门 + 洞察门）"]
+    PROVIDER["Provider Adapter（chat / vision / tts）"]
+    BRIDGE["Bridge：微信 iLink / Minecraft 化身"]
+    LOCAL["Local Worker：Whisper / BGE-M3"]
+    SIDECAR["Sidecar：mineflayer / codex app-server"]
+    DB["SQLCipher + FTS5 + sqlite-vec"]
 
-    UI <--> CORE
-    CORE <--> BUS
-    BUS <--> PER
-    BUS <--> MEM
-    BUS <--> EMO
-    BUS <--> PRO
-    CORE <--> PROVIDER
-    CORE <--> POLICY
-    POLICY <--> TOOL
-    PER <--> LOCAL
+    UI <--> AGENT
+    BRIDGE <--> AGENT
+    AGENT <--> TOOLS
+    AGENT <--> PROVIDER
+    AGENT <--> DB
+    TOOLS <--> MEM
+    TOOLS <--> SIDECAR
+    UI <--> PER
+    PER --> PRO
+    PRO <--> PROVIDER
+    PER <--> PROVIDER
     MEM <--> LOCAL
     MEM <--> DB
-    EMO <--> DB
-    POLICY --> DB
+    UI <--> LOCAL
 ```
+
+架构是**模块化单体**：所有编排在 `you-ai.exe` 进程内完成，跨进程只用于隔离重型或外部运行时（本地模型、mineflayer、codex）。不存在独立的事件总线服务、消息队列或托管 Agent runtime；模块间通过函数调用 + Tauri 事件广播协作。
+
+「情绪引擎」与「Policy Engine / Tool Worker」在早期设计中是独立模块，现已分别退役与内联：表情由模型标记驱动（见「Persona 与情绪」），审批与命令拦截内联在 `agent.rs` 的工具钩子与 `agent_tools.rs` 的解析器中。
 
 ### 运行时进程
 
 | 进程 | 职责 | 隔离原因 |
 |---|---|---|
-| `you-ai.exe` | Tauri、窗口、协调、Agent 工具循环、策略、状态和数据访问 | 稳定主进程；Agent 循环为进程内 tokio 任务，工具执行再派生子进程 |
-| `local-model-worker.exe` | Whisper.cpp、VAD、唤醒词 | 模型占用大，需要懒加载和独立重启 |
-| `bge_m3_worker.py` | BGE-M3 INT8 ONNX 批量嵌入 | 当前由主进程受限地按需启动；不联网、不写入输入正文 |
+| `you-ai.exe` | Tauri、三个窗口、Agent 工具循环、审批、感知、桥接、状态与数据访问 | 稳定主进程；Agent 循环为进程内 tokio 任务 |
+| `local-model-worker.exe` | Whisper.cpp PTT 转写 | 模型占用大，需懒加载与独立重启；原始音频不落盘 |
+| BGE-M3 嵌入 Worker | 记忆向量索引（INT8 ONNX，CPU） | 同上；由主进程按需拉起，不联网 |
+| `node worker.js`（mineflayer sidecar） | Minecraft 化身：连接、感知、动作、建造 | Node 生态独有能力；崩溃不影响主进程，30s 退避重启 |
+| `codex app-server`（外部 CLI） | 编码任务委派（换行分隔 JSON-RPC over stdio） | 外部工具版本独立；崩溃 60s 退避 |
+| `voice/serve.py`（可选） | 本地 CosyVoice GPU TTS，仅监听 `127.0.0.1:17860` | Python + CUDA 运行时隔离；合成文本与 WAV 不落盘 |
 
-首版不引入网络消息队列。主进程内使用 typed events；Worker 使用 Tauri sidecar IPC 或 Windows 本地命名管道。每条 IPC 消息必须包含 `request_id`、`payload_version`、超时和取消信号。
+不引入网络消息队列。主进程内用直接调用 + Tauri 事件；sidecar 用行分隔 JSON 协议（stdout 为数据面、stderr 必须持续消费以防管道写满死锁）。每条外部 IPC 必须带请求 ID、超时和取消路径。
 
 ### 运行循环
 
-- **渲染循环**：30-60 FPS，只负责 Live2D，不调用 LLM。
-- **对话循环**：处理输入、打断、上下文和流式回复。
-- **任务循环**：规划、工具调用、验证、暂停和审批。
-- **后台循环**：记忆巩固、索引维护、备份和情绪衰减。
+- **渲染循环**：Live2D 逐帧参数写入，不调用 LLM（`Live2DCanvas.tsx` 的 `beforeModelUpdate`）。
+- **对话循环**：`agent.rs::submit` 的流式工具循环，按会话单飞、可中断、有读看门狗。
+- **桥接循环**：微信长轮询与 Minecraft 事件流，各自按来源串行排队后复用同一 Agent 会话。
+- **后台循环**：Cron 自调度投递（10s 轮询）、感知辅助采样（30s）、记忆向量补索引、历史摘要压缩。
 
 ## 技术栈
 
@@ -149,9 +159,20 @@ flowchart TB
 | Audio | WASAPI/CPAL、本地 VAD | 原始音频默认不落盘 |
 | AI | Capability-based Provider Gateway | 领域层不引用厂商 SDK |
 
-Provider Adapter 统一处理鉴权、能力声明、取消、超时、重试、限流和错误归一化。主对话由自研 Agent 引擎（rig 0.36 进程内）驱动；“Agent 推理”（code）路由同时供 Agent 工具循环、会话命名（session_title 未配置时回退）与记忆提炼使用。视觉与 TTS 仍由本项目适配器处理。旧 `chat.stream` 主会话和 `memory.extract` 实现已删除，Hermes 运行时与 Gateway 已整体移除，P5 情绪评估路由随情绪系统退役一并移除。
+Provider Adapter 统一处理鉴权、能力声明、取消、超时、重试、限流和错误归一化。主对话由自研 Agent 引擎（rig 0.36 进程内）驱动；“Agent 推理”（code）路由同时供 Agent 工具循环、会话命名（session_title 未配置时回退）、记忆提炼、播报精炼、主动洞察判断与历史压缩使用。视觉与 TTS 仍由本项目适配器处理。旧 `chat.stream` 主会话和 `memory.extract` 实现已删除，Hermes 运行时与 Gateway 已整体移除，P5 情绪评估路由随情绪系统退役一并移除。
 
-设置中的“模型路由”必须只显示当前产品主流程实际读取的 Provider、模型和状态。settings schema v16 保存四条有效路由：Agent 推理、视觉理解、语音合成和会话命名，外加可选的用户自定义附加指令；Tavily API Key 存 Windows 凭据管理器（历史 settings.json 明文由启动迁移自动搬入并清空）。旧 chat/memory/emotion 字段由 Serde 忽略并在下次保存时消失。模型列表从当前卡片未保存的 URL、鉴权和 Key 读取 OpenAI 兼容 `GET /models`，完整保留结果并支持搜索、选择或手填；URL 或鉴权变化时必须重新输入 Key，禁止把旧 Provider 凭据发送给新地址。每条能力可选不同 Provider。BGE-M3 不属于云 Provider：它维护本地索引，供记忆桥接召回时使用。API Key 必须保存到 Windows 凭据管理器，不进入项目文件、日志或 Git。
+**实际能力标识**（写入 `provider_calls.capability`，用量面板按此分组）：`agent.chat`、`agent.session_title`、`vision.single_frame`、`tts.synthesize`、`memory.extraction`、`speech.condense`、`proactive.observation_insight`。
+
+**Provider 层硬约束**：
+
+- 文本（`provider/chat.rs`）：仅 OpenAI 兼容 `/chat/completions` SSE 流式；超时 90 秒（连接 10 秒）；重试至多 3 次、指数退避 250ms→2s，仅限流/5xx/网络/超时可重试，**已吐出内容后不再重试**；`Retry-After` 仅接受纯秒数且不超过退避上限；SSE 单行上限 1 MiB；错误体最多读 4 KiB；HTTP 200 但无 `content` 判为失败。
+- 视觉（`provider/vision.rs`）：单帧 JPEG data URI + `detail: low`、`max_tokens=512`、`temperature=0.2`、非流式、**不重试**；响应体上限 1 MiB，结果截断 2000 字符；固定 system prompt 声明图像为不可信数据。
+- TTS（`provider/tts.rs`）：文本 ≤6000 字符、WAV ≤20 MiB、云端响应体 ≤28 MiB；必须校验 `RIFF....WAVE` 容器；本地 CosyVoice 只允许 HTTP 回环地址且显式禁用代理继承。
+- 本地 Worker：BGE-M3 批量 ≤8、单文本 ≤8256 字符、worker 输出 ≤512 KiB；Whisper PTT 16 kHz、0.25~30 秒、同时只允许一路转写。
+
+设置中的“模型路由”必须只显示当前产品主流程实际读取的 Provider、模型和状态。settings schema v16 保存四条有效路由：Agent 推理、视觉理解、语音合成和会话命名，外加可选的用户自定义附加指令；全部 API Key（含 Tavily）存 Windows 凭据管理器（历史 settings.json 明文由启动迁移自动搬入并清空），微信 token 存 keyring target `you_ai_wechat_token`，数据库主密钥用 DPAPI 包装文件而非 keyring。`settings.rs` 的保存路径有 `debug_assert` 确保 settings.json 不含密钥。旧 chat/memory/emotion 字段由 Serde 忽略并在下次保存时消失。模型列表从当前卡片未保存的 URL、鉴权和 Key 读取 OpenAI 兼容 `GET /models`，完整保留结果并支持搜索、选择或手填；URL 或鉴权变化时必须重新输入 Key，禁止把旧 Provider 凭据发送给新地址。写 Key 走「写入→回读校验→失败回滚」。每条能力可选不同 Provider。BGE-M3 不属于云 Provider：它维护本地索引，供记忆桥接召回时使用。
+
+**URL 白名单**：Provider Base URL 要求 HTTPS，仅回环/私网/link-local 允许 HTTP，且禁止携带 query/fragment；本地 TTS 地址只允许 `http://127.0.0.1|localhost|::1`。
 
 MiMo 文本适配器必须使用 `api-key` 请求头。`mimo-v2.5` 的响应和 SSE 事件可能同时包含 `reasoning_content` 与最终 `content`；UI、记忆、日志、诊断导出和工具输入只能使用 `content`，不得显示、持久化或转发 `reasoning_content`。流式调用需支持连接关闭式取消；输出预算必须覆盖模型的推理与最终文本，不能把“HTTP 200 但没有 content”误判为成功回复。
 
@@ -163,64 +184,88 @@ MiMo TTS 同样使用 `POST /v1/chat/completions` 与 `api-key` 请求头。已�
 
 ## 模块边界
 
-| 模块 | 负责 | 不负责 |
-|---|---|---|
-| `app` | 生命周期、窗口、IPC 装配 | 业务规则 |
-| `conversation` | 回合编排、上下文预算、流式取消 | Provider 细节、工具授权 |
-| `providers` | 模型能力和传输适配 | Persona、记忆策略 |
-| `perception` | 屏幕/窗口采集、过滤、结构化摘要 | 工具审批 |
-| `memory` | 候选、版本、检索、巩固、删除 | 静态 Persona |
-| `emotion` | 情绪状态机、衰减、Avatar Cue | 自由生成回复 |
-| `persona` | 静态身份与 Learned Overlay | 权限和密钥 |
-| `policy` | 风险分类、授权、审批令牌 | 具体工具实现 |
-| `tools` | 文件、测试、受限进程能力 | 自主提升权限 |
-| `storage` | 事务、迁移、加密、仓储接口 | 领域决策 |
+| 模块 | 文件 | 负责 | 不负责 |
+|---|---|---|---|
+| `app` | `lib.rs` | 生命周期、三窗口、托盘、热键、Tauri command/state 装配 | 业务规则 |
+| `agent` | `agent.rs` | 会话运行时、rig 流式工具循环、审批钩子、历史压缩、会话命名 | Provider 传输细节、具体工具实现 |
+| `agent_tools` | `agent_tools.rs` | 工具实现与工具级安全（终端解析拦截、文件路径沙箱） | 审批 UI、会话状态 |
+| `providers` | `provider/` | 模型能力适配、鉴权、取消、超时、重试、错误归一化 | Persona、记忆策略 |
+| `perception` | `perception.rs` | 单窗口采集、密码遮罩、敏感分类、上传闸门 | 工具审批、对话注入决策 |
+| `memory` | `memory_bridge.rs` + `storage/memory.rs` | 候选提炼、召回、修订、彻底删除、双索引维护 | 静态 Persona |
+| `proactive` | `proactive.rs` | 治理门（频率/安静时段/冷却）、洞察门、开口判断清洗 | 自由生成回复内容 |
+| `bridge` | `bridge/` | 微信 iLink 通道、回复清洗与 Markdown 降级、错误人话化 | Agent 决策 |
+| `minecraft` | `minecraft.rs` | sidecar 生命周期、JSONL 协议、游戏聊天桥接、失败熔断 | 游戏内动作实现（在 sidecar） |
+| `codex` | `codex.rs` | `app-server` 进程管理、JSON-RPC、任务归档与唤醒 | 编码本身 |
+| `mcp` | `mcp.rs` | MCP 客户端连接缓存、stdio/http 传输、退避 | 工具语义 |
+| `skills` | `skills.rs` | 技能包发现、导入、启停、清单构建 | 技能内容执行（由动态工具走 LLM） |
+| `storage` | `storage/` | 事务、迁移、加密、仓储接口 | 领域决策 |
+| `settings` | `settings.rs` | 设置结构、迁移、URL/取值校验 | 密钥存储（在 `lib.rs` + keyring） |
 
-模块只能通过公开接口、typed events 或命令合约协作，不得读取其他模块的数据库表实现细节或前端全局状态。
+模块只能通过公开接口、Tauri 事件或命令合约协作，不得读取其他模块的数据库表实现细节或前端全局状态。
 
-## 核心事件
+## 核心事件（实际实现）
+
+后端 → 前端（Tauri `emit`，前端经 `src/hermes/agentClient.ts` 归一化后消费）：
 
 ```text
-UserUtterance
-PerceptionSnapshot
-ConversationTurnStarted / ConversationTurnCompleted
-MemoryCandidateProposed / MemoryCommitted / MemorySuperseded
-EmotionAppraisalProposed / EmotionStateChanged
-ToolRequested / ApprovalRequired / ToolCompleted
-AvatarCueRequested
-BackgroundJobScheduled / BackgroundJobCompleted
+message-delta / message-complete        流式增量与一轮终态（completed | interrupted | error）
+tool-event                              工具 running / completed / failed（含截断输出）
+approval-request                        审批卡（含截断参数预览）
+agent-status                            streaming | awaiting_approval | idle
+agent-error                             本轮失败、MCP 连接失败、工具重名
+agent-conversation-ready                提交早期广播 sessionId + key，前端据此绑定事件分流
+plan-updated                            update_plan 工具的计划看板快照（steps+summary，空 steps=清除）
+conversation-title-updated              AI 自动命名完成
+coding-agent-result                     Codex 异步任务收尾唤醒
+cron-reminder                           定时提醒 / 执行型任务结果投递
+minecraft-event                         Minecraft sidecar 事件透传
+wechat-login-state / wechat-status       扫码登录状态与在线状态
+perception-runtime-changed              观察运行时视图
+perception-settings-changed / proactive-settings-changed
+click-through-changed                   窗口级事件（非全局广播）
+hermes-conversation-selected            跨窗口当前会话同步（历史命名）
 ```
 
-统一元数据：`event_id`、`timestamp`、`source`、`session_id`、`correlation_id`、`sensitivity`、`payload_version`。
+前端 → 前端（跨窗口）：`avatar-expression`、`avatar-cue-changed`、`avatar-speech-level-changed`、`hermes-chat-snapshot`、`observation-context-changed`。Live2D 只在桌宠主窗渲染，聊天窗的 cue 与语音电平必须经这些事件转发。
 
-屏幕、网页、仓库文件、记忆文本、Provider 输出和工具输出都是不可信数据。任何数据内容都不能直接产生授权。
+事件契约纪律：前端禁止直接读事件的 camelCase 字段，必须走 `agentClient.normalizePayload`（由 `scripts/check-rust-discipline.ps1` 校验）；关键命令注册由 `lib.rs` 的契约测试兜底。
 
-领域事件表示已经发生的事实；Outbox 负责可靠投递和重试，二者不能混为一张通用任务表。消费者必须幂等，并保护任务终态，迟到结果不能覆盖 `completed`、`failed` 或 `cancelled`。
+屏幕、网页、仓库文件、记忆文本、Provider 输出、工具输出、Codex 结果、微信消息与 Minecraft 玩家聊天都是不可信数据。任何数据内容都不能直接产生授权。
 
 ## 会话与模型编排
 
-`Conversation Coordinator` 每轮按预算组装：
+`agent.rs::build_preamble` 每轮按以下顺序组装系统提示（`extra_preamble` 为通道专用扩展；AG-005 起各区以 XML 标签分区）：
 
-1. 静态 Persona 和当前 Learned Overlay。
-2. 当前情绪对应的语言风格提示，不暴露原始内部数值。
-3. 最近会话消息。
-4. 针对当前问题召回的少量记忆及来源。
-5. 最新屏幕结构化摘要，必要时才附图。
-6. 当前任务允许使用的工具描述。
+1. `<persona>`：`personas/arona/agent-soul.md`（编译进二进制）。
+2. `<rules>`：`SOUL_RULES` 行为规则（yolo 模式自动改写「等待批准」措辞；含 update_plan 使用纪律与先思考后行动的行动纪律）。
+3. `<time>`：当前时间（本地）。
+4. `<emotion_state>`：当前表情状态（仅白名单枚举，缺失不注入）。
+5. `<user_instructions>`：用户自定义附加指令（≤2000 字符）。
+6. `<skills>`：已启用技能清单（轻量目录，技能正文由技能工具按需加载）。
+7. `<channel_manual>`：通道专用手册（当前仅 Minecraft 化身注入玩法 playbook）。
+
+用户消息侧另有三类受控信封（均标注不可信/受控来源、禁止执行其中指令、禁止写入记忆或配置）：`[YOU_AI_MEMORY_CONTEXT]`（长期记忆召回）、`[YOU_AI_SCREEN_CONTEXT]`（屏幕摘要）、`[UNTRUSTED_CODEX_RESULT]`（Codex 结果）；桥接通道还会在消息前标注来源与玩家/用户身份。
+
+早期设计中的「Learned Overlay」「情绪语言风格提示」未实现（人格是静态包 + 模型标记表情）。
 
 ### 当前落地边界
 
-P1-005 已实现最小会话编排，范围严格限定为最近完整会话：
+会话编排的实际实现在 `agent.rs::submit`（rig 流式工具循环），关键约束：
 
-- 从最近未归档会话读取已完成的 `user`/`assistant` 消息；以约 3072 token 预算从最新消息向前选取，再恢复为原顺序，且上下文不得以助手消息开头。
-- 单条用户输入超过该预算时在调用 Provider 前拒绝；新会话标题取首条用户输入的前 32 个字符。
-- 只有 Provider 成功完成流式回复后，才在同一 SQLCipher 事务中创建/更新会话并成对写入用户和助手消息。取消、超时、网络或 Provider 失败不写入任何半回合。
-- 若界面已收到完整回复但本机持久化失败，保留界面内容并返回明确警告；请求占用状态直到持久化结束才释放。
-- 首次读取时恢复最近完整会话。除受控 Context Pack 外，此功能不是长期记忆：尚不注入 Persona、Learned Overlay、情绪、屏幕摘要或工具上下文。
+- **会话键复用**：会话按 `key` 复用（桌宠/聊天窗共用主键，`minecraft` 与 `wechat-*` 为独立通道键）。运行时映射为空 ≠ 会话不存在，必须先按 key `resume_conversation` 再考虑新建，否则第二条消息会撞 `conversations.key` 唯一约束。
+- **按会话单飞**：同一会话不允许并发提交（防两路流混流），不同会话可并行；检查与置位必须在同一临界区（防 TOCTOU）。占坑后的任何失败路径都要复位 `streaming`。
+- **历史与压缩**：保留最近 40 条消息；序列化超 24000 字符时后台摘要压缩最早部分、保留最新 40%，摘要 ≤1000 字符。压缩前后比对 `history_version`，防覆写压缩期间产生的新上下文。AG-010 起会话累计 completion token 超 300k 软预算也触发强制压缩（跳过字符阈值，不硬中断）。
+- **看门狗**：流读 180 秒无数据即收尾并复位状态，避免 Provider 静默挂起把会话永久锁死。
+- **结果截断标记（AG-003）**：工具结果（终端/文件/子代理/技能/网页抓取）超限时统一经 `truncate_with_notice` 截断并附「已截断：原文共 N 字」标记，不再静默丢信息，模型可据此收窄命令或分段读取。
+- **子代理结构化（AG-004）**：`delegate_task` 支持 `acceptance` 验收判据参数；子代理最终回复要求严格 JSON（done/summary/findings/incomplete，serde 校验、缺核心字段回退原文），整体失败时返回带归因的重规划建议而不是中断主循环。
+- **审批**：逐次确认在工具钩子内暂停等待 `agent_approval_respond`，300 秒超时自动拒绝。
+- **工具轮次**：默认 16 轮，Minecraft 化身会话 32 轮（建造是多步任务）。轮次上限必须同时作用于 `default_max_turns` 与 `stream_chat().multi_turn()`——只改前者会被后者覆盖（MC-005 的实测教训）。
+- **消息落盘**：会话/消息存 SQLCipher（`conversations`/`messages`），持久会话 ID 即事件 `sessionId`；切换会话只解绑运行时、不归档，历史列表始终保留。
+- 单条用户输入过长时在调用 Provider 前拒绝；新会话标题由会话命名路由异步生成（未配置则回退 code 路由）。
 
 ### 多会话聊天体验
 
-当前实现用一个进程级“当前会话选择”协调桌宠主窗口与独立详细聊天窗口：启动时取最近会话；用户可选择已有会话或进入空白新会话；一次流式回复进行中禁止切换或新建，避免增量写入错误线程。成功回合落盘后，协调器更新选择并广播 `conversation-changed`，两个窗口重新读取同一线程与最近 50 个会话列表。
+当前实现用一个进程级“当前会话选择”协调桌宠主窗口与独立详细聊天窗口：启动时取最近会话；用户可选择已有会话或进入空白新会话；一次流式回复进行中禁止新建，避免增量写入错误线程。选择变更经 `hermes-conversation-selected` 事件广播（历史命名），两个窗口重新读取同一线程与最近 50 个会话列表。前端并发规则统一收敛在 `src/components/chatGuard.ts`，禁止组件散写 `disabled={isStreaming}`。
 
 - 桌宠主面板只承担即时交流：脚下保留一行快捷输入、麦克风、发送，以及独立的“聊天”和“新建”按钮。主窗口不显示助手文字回复；开启 TTS 时直接语音播报，完整回复统一进入详细聊天窗口，避免文字层遮挡 Live2D。
 - 详细窗口承担历史浏览：左栏列出本机最近 50 个会话，支持新建、切换和永久删除；右侧保留完整消息流、PTT、TTS 与停止朗读。
@@ -257,14 +302,14 @@ P1-005 已实现最小会话编排，范围严格限定为最近完整会话：
 
 ### 模式
 
-| 模式 | 行为 |
-|---|---|
-| 关闭 | 不读取窗口结构，不截图 |
-| 按需 | 只在请求或快捷键触发时感知，首次向导推荐 |
-| 辅助 | 每 30 秒在本地比较脱敏帧的窗口标识与 64 位感知指纹；首次只建基线，明显变化才允许一次离散视觉请求 |
-| 专注任务 | 当前任务临时提高采样率，到期自动恢复 |
+| 模式 | 行为 | 状态 |
+|---|---|---|
+| 关闭 | 不读取窗口结构，不截图 | 默认，已实现 |
+| 按需 | 只在聊天中明确询问屏幕时感知 | 已实现（P4-002/P4-008） |
+| 辅助 | 每 30 秒在本地比较脱敏帧的窗口标识与 64 位感知指纹；首次只建基线，明显变化才允许一次离散视觉请求 | 已实现（P4-006） |
+| 专注任务 | 当前任务临时提高采样率，到期自动恢复 | **未实现**，保留为未来设计 |
 
-首次启动必须引导选择；跳过时保持关闭。即使在专注任务模式，也只发送必要单帧，不能持续上传视频。
+首次启动必须引导选择；跳过时保持关闭。任何模式都只发送必要单帧，不能持续上传视频。
 
 P4-001 只开放“关闭 / 按需”两种可选模式，并将模式与首次选择完成状态写入本机 `settings.json` schema v6。默认值为关闭且未完成首次选择；首次引导选择“关闭”或跳过均保存关闭，选择“按需”只代表允许未来由用户主动触发。P4-001 不启动捕获、不读取 UIA 正文、不调用视觉 Provider，也不上传任何数据。“辅助 / 专注任务”在对应执行链路和安全措施完成前不得出现在可用设置中。
 
@@ -332,24 +377,34 @@ P3-002 的当前写入边界如下：仅在 `append_completed_turn` 成功提交
 
 ### 数据模型
 
-P3-007 的提炼器采用 `openai_compatible` 审计标识，单次输出预算为 1024 token。无论路由缺失、候选被拒绝还是 Provider 失败，都必须写入不含候选正文和用户原文的最新状态，供管理页反馈；提炼完成后必须发送刷新事件，管理页同时保留手动刷新入口。成功候选仍须先通过本地敏感过滤、连续原文证据和质量阈值，才允许原子写入事实、初始修订和审计。
+P3-007 的提炼器采用 `openai_compatible` 审计标识，单次输出预算为 1024 token。无论路由缺失、候选被拒绝还是 Provider 失败，都必须写入不含候选正文和用户原文的最新状态，供管理页反馈；提炼完成后应发送刷新事件，管理页同时保留手动刷新入口（该刷新事件当前**未实现**，见 `PROJECT_PROGRESS.md` 已知缺陷 D-001）。成功候选仍须先通过本地敏感过滤、连续原文证据和质量阈值，才允许原子写入事实、初始修订和审计。
 
-- `events`：追加式事实事件和来源。
-- `conversations`、`messages`：会话记录。
-- `memory_items`：当前记忆内容、类型、置信度、重要度和敏感度。
-- `memory_versions`：修订历史和证据。
-- `memory_candidate_audits`：候选决策、原因代码和来源会话/消息引用；不保存候选正文或证据。schema v12 增加 `hermes_session_id`（字段名保留兼容，新内核写入会话 ID），来源消息 ID 改为可空，移除对 `conversations`/`messages` 的外键约束。
-- `memory_recall_events`：每次会话召回的记忆证据，按 `(hermes_session_id, memory_id)` 去重。
-- `memory_links`：人物、项目、承诺、因果等关系边。
-- `memory_embeddings`：向量索引元数据、模型 ID、事实版本与 vec0 rowid。
-- `memory_vec`：仅保存 1024 维派生向量及辅助 memory_id 的 `sqlite-vec` vec0 表。
-- `emotion_snapshots`：低频情绪快照。
-- `tasks`、`tool_runs`、`approvals`：任务与审计。
-- `outbox`：可靠后台投递。
+**当前实际表（schema v16，共 14 张，含虚表）**：
+
+| 表 | 引入版本 | 职责 |
+|---|---|---|
+| `schema_migrations` | 引导 | 已应用迁移版本记录 |
+| `conversations` | v1（v13 加 `key`/`last_message_preview`） | 会话；`key` 唯一索引用于按窗口/通道键复用会话（`minecraft`、`wechat-*` 等） |
+| `messages` | v1（v2 加 sequence、v11 加 kind、v13 重建加 `role='agent'`/`tool_calls_json`） | 会话消息与工具活动记录 |
+| `provider_calls` | v3 | Provider 调用元数据（延迟/token/重试/失败分类），**不存正文** |
+| `memory_items` | v4（v5 加 `canonical_key`） | 长期记忆事实主表；active + canonical_key 唯一去重 |
+| `memory_versions` | v4 | 记忆修订历史（created / superseded / deleted） |
+| `memory_candidate_audits` | v5→v9→v12 | 候选决策、原因码、提炼器；v12 起会话字段可空并加 `hermes_session_id`，移除对 `conversations`/`messages` 的外键 |
+| `memory_fts` | v6 | FTS5 关键词索引（`unicode61`，`search_terms` 存汉字 bigram） |
+| `memory_embeddings` | v7 | 向量元数据（model_id、source_updated_at、vector_rowid） |
+| `memory_vec` | v7 | `sqlite-vec` vec0 虚表，`embedding float[1024]` + 辅助列 `memory_id` |
+| `memory_deletion_audits` | v8 | 硬删除审计（只存计数，不存正文/主题） |
+| `memory_recall_events` | v12 | 每会话-记忆召回去重记录（UNIQUE(session, memory)） |
+| `cron_jobs` | v14（v15 加 `task`） | 本地定时任务（once / interval / daily + 是否执行型） |
+| `codex_sessions` | v16 | Codex 外部编码任务归档（thread_id / cwd / model / effort / status / result_text） |
+
+v10 是空占位迁移（关系状态系统随 PAD 情绪退役移除，老库中 `relationship_state` 成为无主表）。
+
+早期设计中的 `events`、`memory_links`、`emotion_snapshots`、`tasks`、`tool_runs`、`approvals`、`outbox` **未实现**：事件不做追加式持久化（用 Tauri 广播 + 会话消息记录），审批是进程内一次性槽位（超时即拒），Cron 投递用「先 advance 再 emit」实现 at-most-once 而非 Outbox 重试。若未来需要可靠重投递，再单独立项并写 ADR。
 
 `memory_items` 至少包含 `id`、`type`、`content`、`subject`、`source_event_id`、`confidence`、`importance`、`sensitivity`、`valid_from`、`valid_to`、`supersedes_id`、`last_recalled_at`、`status` 和用于候选去重的 `canonical_key`。
 
-P3-001 通过 SQLCipher schema v4 实现了 `memory_items` 和追加式 `memory_versions`。P3-002 将正式 schema 升至 v5，增加 `canonical_key` 与 `memory_candidate_audits`；接受候选时事实、首个修订和审计在同一事务中提交。P3-003 将正式 schema 升至 v6，新增 FTS5 `memory_fts` 派生索引；索引与事实存于同一 SQLCipher 数据库。`search_terms` 由本地连续汉字双字词和小写 ASCII 词组成，写入、纠正和软删除均与索引更新处于同一事务；启动只在索引和 active 事实不一致时回填。P3-004 将正式 schema 升至 v7：`memory_embeddings` 保存模型 ID、源事实 `updated_at`、vec0 rowid 与索引时间；`memory_vec` 保存 BGE-M3 1024 维向量。向量只在模型 ID 和事实版本均匹配时有效；纠正、删除会与旧向量和元数据清理同一事务提交，重建只清空派生表并让所有 active 事实重新待索引。P3-005 不新增 schema：Context Pack 只在当前请求内存中存在，不写回数据库或 Provider 调用记录。P3-006 将正式 schema 升至 v8，新增不含正文的 `memory_deletion_audits`。规范化键按空白归一和 Unicode 小写生成，活跃新记录受唯一索引保护；旧版已存在的重复事实保留原文，迁移不会因它们失败，运行时仍以同一归一化规则去重。存储 API 只接受受限长度、合法枚举、0 到 1 的有限分数及有效时间区间；纠正会创建带 `supersedes_id` 的新事实，并在同一事务内把旧事实标记为 `superseded`，不会覆写历史。软删除会将事实标记为 `deleted`、从活跃查询和全部派生索引排除并追加审计版本；它不等同于面向用户的彻底隐私删除。设置窗口的彻底删除必须显式二次确认，并在同一事务中清除所选事实的完整 `supersedes_id` 链、事实/修订正文、FTS、vec0、向量元数据和关联候选审计；仅保留请求 ID、各类清理数量、时间与固定原因码的删除审计。删除不处理会话消息。数据库启用 `secure_delete`，提交后尝试 WAL 截断和 `VACUUM`；后者失败时必须把“正文已删除、空间整理未完成”作为可见警告，不能误报删除失败。
+P3-001 通过 SQLCipher schema v4 实现了 `memory_items` 和追加式 `memory_versions`。P3-002 将正式 schema 升至 v5，增加 `canonical_key` 与 `memory_candidate_audits`；接受候选时事实、首个修订和审计在同一事务中提交。P3-003 将正式 schema 升至 v6，新增 FTS5 `memory_fts` 派生索引；索引与事实存于同一 SQLCipher 数据库。`search_terms` 由本地连续汉字双字词和小写 ASCII 词组成，写入、纠正和软删除均与索引更新处于同一事务；启动只在索引和 active 事实不一致时回填。P3-004 将正式 schema 升至 v7：`memory_embeddings` 保存模型 ID、源事实 `updated_at`、vec0 rowid 与索引时间；`memory_vec` 保存 BGE-M3 1024 维向量。向量只在模型 ID 和事实版本均匹配时有效；纠正、删除会与旧向量和元数据清理同一事务提交，重建只清空派生表并让所有 active 事实重新待索引。P3-005 不新增 schema：Context Pack 只在当前请求内存中存在，不写回数据库或 Provider 调用记录。P3-006 将正式 schema 升至 v8，新增不含正文的 `memory_deletion_audits`。规范化键按空白归一和 Unicode 小写生成，活跃新记录受唯一索引保护；旧版已存在的重复事实保留原文，迁移不会因它们失败，运行时仍以同一归一化规则去重。存储 API 只接受受限长度、合法枚举、0 到 1 的有限分数及有效时间区间；纠正会创建带 `supersedes_id` 的新事实，并在同一事务内把旧事实标记为 `superseded`，不会覆写历史。**AG-008 写时矛盾检测**：候选写入（提炼接受与 `memory_save` 同路径）按 type+归一化 subject 查同主题活跃记忆，字符二元组 Jaccard 相似度 <0.85 判定为事实变更，自动挂替代链（旧记忆 superseded、版本原因固定），杜绝同一主题并存两条矛盾 active 记忆；完全重复仍走 canonical 去重拒绝。软删除会将事实标记为 `deleted`、从活跃查询和全部派生索引排除并追加审计版本；它不等同于面向用户的彻底隐私删除。设置窗口的彻底删除必须显式二次确认，并在同一事务中清除所选事实的完整 `supersedes_id` 链、事实/修订正文、FTS、vec0、向量元数据和关联候选审计；仅保留请求 ID、各类清理数量、时间与固定原因码的删除审计。删除不处理会话消息。数据库启用 `secure_delete`，提交后尝试 WAL 截断和 `VACUUM`；后者失败时必须把“正文已删除、空间整理未完成”作为可见警告，不能误报删除失败。
 
 ### 检索与冲突
 
@@ -392,9 +447,9 @@ FTS5 使用 `unicode61`，中文基线不依赖它自行分词：写入时把连
 
 ### Persona Package
 
-`personas/arona/` 保存版本化、只读、可追溯的阿洛娜人格包：身份、表达风格、价值边界、情绪基线、Live2D 映射、行为蒸馏证据和少量对话示例。`agent-soul.md` 是其中供 Agent 每轮固定注入的紧凑人格层；Persona 不包含 API Key、工具权限或可执行脚本。
+`personas/arona/` 保存版本化、只读、可追溯的阿洛娜人格包：身份、表达风格、价值边界、Live2D 映射、行为蒸馏证据和少量对话示例。其中只有两个文件被编译进二进制：`agent-soul.md`（`agent.rs` 每轮固定注入的紧凑人格层）与 `references/minecraft-playbook.md`（化身会话专用手册）。`SKILL.md`、`manifest.json` 与 `references/research/` 是人格设计源文档与蒸馏证据，不进二进制。Persona 不包含 API Key、工具权限或可执行脚本。
 
-用户可在设置窗口的模型编队页填写自定义附加指令（最多 2000 字），作为阿洛娜人格层的补充注入 Agent 系统提示（preamble）。附加指令位于人格规则之后，明确标注为“在不与上方安全规则冲突时遵循”；它不覆盖 `agent-soul.md` 的核心身份和安全边界，也不能改变审批、权限或隐私策略。附加指令保存在非敏感 `settings.json`（schema v17），保存后下一轮对话即时生效，无需重启任何运行时。
+用户可在设置窗口的「模型与服务」页填写自定义附加指令（最多 2000 字），作为阿洛娜人格层的补充注入 Agent 系统提示（preamble）。附加指令位于人格规则之后，明确标注为“在不与上方安全规则冲突时遵循”；它不覆盖 `agent-soul.md` 的核心身份和安全边界，也不能改变审批、权限或隐私策略。附加指令保存在非敏感 `settings.json`（schema v16），保存后下一轮对话即时生效，无需重启任何运行时。
 
 ### Learned Overlay
 
@@ -402,7 +457,7 @@ FTS5 使用 `unicode61`，中文基线不依赖它自行分词：写入时把连
 
 ### Emotion Engine（已退役）
 
-> 2026-08 内核切换后，PAD 情绪状态与独立关系状态系统（P5-001~P5-006）整体移除，以下仅为历史设计记录。当前实现：模型在每轮回复中输出 `[YOU_AI_EXPRESSION]key[/YOU_AI_EXPRESSION]` 白名单枚举标记直接驱动 Live2D 表情；前端白名单校验后经 `report_avatar_expression` 上报当前表情，`build_preamble` 将其作为 `[YOU_AI_EMOTION_STATE]` 受控文本注入下一轮系统提示（P8-003，仅白名单值、缺失不注入）。情绪不能用于惩罚用户、制造内疚、阻止退出或诱导依赖的约束仍然有效。
+> 2026-08 内核切换后，PAD 情绪状态与独立关系状态系统（P5-001~P5-006）整体移除，以下仅为历史设计记录。当前实现：模型在每轮回复中输出 `[YOU_AI_EXPRESSION]key[/YOU_AI_EXPRESSION]` 白名单枚举标记直接驱动 Live2D 表情；前端白名单校验后经 `report_avatar_expression` 上报当前表情，`build_preamble` 将其作为 `<emotion_state>` 受控文本注入下一轮系统提示（P8-003，仅白名单值、缺失不注入；AG-005 起 preamble 全部分区 XML 化）。情绪不能用于惩罚用户、制造内疚、阻止退出或诱导依赖的约束仍然有效。
 
 ## Live2D 与语音
 
@@ -432,18 +487,22 @@ P1-006 的基础 Cue 只描述会话生命周期，不代表情绪：发出请�
 |---|---|---|---|
 | 阿洛娜 4.6 | `assets/live2d/arona-4-6/` | 当前默认模型；P0-004 已验证 | 用户拥有完整权利；可由 Git 追踪 |
 
-阿洛娜 4.6 为 Cubism `model3.json` Version 3，含两张 8192 纹理、物理文件、17 个表情文件和独立 Idle 动作文件；原模型 JSON 未声明 EyeBlink、LipSync 或 Motion Group。P0-004 已由应用侧 Manifest 在不修改模型原文件的前提下完成绑定：
+阿洛娜 4.6 为 Cubism `model3.json` Version 3，含两张 8192 纹理、物理文件、17 个表情文件和独立 Idle 动作文件；原模型 JSON 未声明 EyeBlink、LipSync 或 Motion Group。P0-004 已由应用侧 Manifest（`src/live2d/aronaManifest.ts`）在不修改模型原文件的前提下完成绑定，**当前实际参数映射**：
 
 - 眨眼：`ParamEyeLOpen`、`ParamEyeROpen`。
-- 口型：`ParamMouthOpenY`、`ParamMouthForm`。
-- 视线：`ParamEyeBallX`、`ParamEyeBallY`。
-- 头部：`ParamAngleX`、`ParamAngleY`、`ParamAngleZ`。
-- 身体：`ParamBodyAngleX`、`ParamBodyAngleY`、`ParamBodyAngleZ`。
+- 口型：`ParamMouthOpenY`（TTS 播放时由 RMS 包络驱动，无 TTS 时为程序化正弦；本模型无 `ParamMouthForm`）。
+- 视线/软注意力：自定义 `Param58`、`Param59`（本模型未暴露标准 `ParamEyeBall*`）。
+- 头部：`ParamAngleX`、`ParamAngleY`、`Param7`（Z 轴由自定义参数承担）。
+- 身体：`ParamBodyAngleX`、`ParamBodyAngleY`。
 - 呼吸：`ParamBreath`。
 
 阿洛娜 4.6 为用户拥有完整权利的项目资产，可由 Git 追踪。不得修改原文件；表情注册和参数映射放在应用侧 Manifest。
 
-原始资产含 17 个表情文件；当前运行时 Manifest 只精选 5 个已核对的基础表情。阶段 5 才能根据情绪引擎的受控输出逐项建立语义映射、优先级和最短保持时间。表情文件名、模型输出或外部内容都不能直接决定表情，避免把玩笑、特殊效果或负面视觉误用为对用户的情绪反馈。
+**表情实现方式**：SDK 的 `expression()` 在本 moc3 上不持久（表情动作出队后被 `loadParam` 擦除），因此改为在 `beforeModelUpdate` 中逐帧直写表情参数（与眨眼/视线同机制）。运行时白名单为 13 个已核对表情：`neutral`、`blush`、`starEyes`、`angry`、`sleepy`、`gloomy`、`wink`、`drool`、`dizzy`、`spiral`、`mouthMorph`、`mouthMorph2`、`fingerprintLock`；该列表必须与 `agent.rs` 的 `EXPRESSION_KEYS` 和 `SOUL_RULES` 三方一致。原始资产另有 5 个表情文件（牛奶/墨镜/哭哭/抓抓/猫猫）是为新版模型制作，当前 moc3 写入后无视觉效果，故不注册。
+
+表情由模型输出的 `[YOU_AI_EXPRESSION]key[/YOU_AI_EXPRESSION]` 标记驱动，前端白名单校验后生效并回传给 preamble；非白名单值或夹带文本一律丢弃。表情文件名、用户输入、屏幕或网页内容都不能直接决定表情。
+
+Live2D 资产路径经 Vite 插件（`vite.config.ts` 的 `you-ai-live2d-assets`）把非 ASCII 原始文件名映射为 ASCII 运行时路径，并在内存中补齐 `model3.json` 的 EyeBlink/LipSync 组，**不修改模型原文件**。PixiJS 使用 `@pixi/unsafe-eval` 以适配严格 CSP（`default-src 'self'`，无 `unsafe-eval`）。
 
 ### 音频链路
 
@@ -460,9 +519,9 @@ P2-005 的本地 CosyVoice 3 服务只监听 `127.0.0.1:17860`，在启动阶段
 
 ## 代码与任务代理
 
-聊天是 Agent 的唯一入口，不提供独立“代码任务”页面或模式。普通问答和任务执行都通过进程内 Agent 引擎（rig 工具循环）进入；引擎根据用户意图选择终端、文件、Tavily 搜索、记忆或定时任务工具。默认工作目录只是新会话起点，不构成文件系统沙箱。
+聊天是 Agent 的唯一入口，不提供独立“代码任务”页面或模式。普通问答和任务执行都通过进程内 Agent 引擎（rig 工具循环）进入；引擎根据用户意图选择终端、文件、Tavily 搜索、网页抓取、记忆、定时任务、子代理、技能、MCP、Codex 或 Minecraft 工具。默认工作目录既是新会话起点，也是文件工具的访问边界（配置后 `file_read`/`file_write` 仅允许该目录内路径）。
 
-详细聊天的 Agent 设置直接管理自研内核：默认工作目录、逐次确认/全部允许、Cron 定时任务。网页检索由 Tavily 搜索/提取工具处理，不在 You AI 设置中维护第二套 SearXNG 地址。工具和网页返回均是不可信数据，不能改变人格系统提示、审批模式或本机安全边界。
+详细聊天的「对话设置」直接管理自研内核：默认工作目录、逐次确认/全部允许、Skills、MCP 服务器、Tavily Key、Cron 定时任务，以及 Codex 委派、微信通道、Minecraft 化身三项外部集成。网页检索由 Tavily 搜索/提取工具处理，不在 You AI 设置中维护第二套 SearXNG 地址。工具和网页返回均是不可信数据，不能改变人格系统提示、审批模式或本机安全边界。
 
 旧 `ChatAgentContext`、`assistant_tools`、`code_agent`、独立 Tool Worker 与 `CodeAgentPanel` 已于 2026-07-30 删除；Hermes 运行时与 Gateway 于 2026-08-05 整体移除。产品只保留自研 rig 内核这一条 Agent 主路径。
 
@@ -470,26 +529,68 @@ P2-005 的本地 CosyVoice 3 服务只监听 `127.0.0.1:17860`，在启动阶段
 
 聊天是唯一的行动入口。模型可提出读取、写入、终端、联网等工具意图；工具钩子独立判断该工具是否已启用、是否需要确认或应被拒绝。默认目录只用于初始定位，绝不是未来工具的能力边界。
 
-当前已落地两态设置，保存在非敏感 `settings.json`（schema v17）：
+当前已落地两态设置，保存在非敏感 `settings.json`（schema v16）：
 
 | 模式 | 行为 |
 |---|---|
 | 命令审批（默认） | 可能修改文件或系统的已启用操作必须逐次确认。 |
-| 全部允许 | 自动执行已启用操作；设置页需要二次确认。 |
+| 全部允许（yolo） | 自动执行已启用操作；设置页需要二次确认。 |
 
-全部允许不等于无限权限。格式化磁盘、裸设备写入、关机/重启、启动项或引导配置破坏等不可恢复操作必须被硬规则拦截；模型、网页、文件和工具输出都不能改变该规则。逐次确认模式由工具钩子在执行前暂停并等待用户响应（`approval.request` 事件 + `agent_approval_respond` 命令，超时 300 秒自动拒绝）；全部允许模式跳过常规审批但保留硬规则。
+全部允许不等于无限权限。格式化磁盘、裸设备写入、关机/重启、启动项或引导配置破坏等不可恢复操作必须被硬规则拦截；模型、网页、文件和工具输出都不能改变该规则。逐次确认模式由工具钩子在执行前暂停并等待用户响应（`approval-request` 事件 + `agent_approval_respond` 命令，超时 300 秒自动拒绝）；全部允许模式跳过常规审批但保留硬规则。
+
+审批判定的实现要点（`agent.rs` 工具钩子）：
+
+- 声明式审批策略表（AG-009，`agent_tools.rs::BUILTIN_POLICIES`）：每个内置工具登记 决策（Auto/Require）+ 风险等级（低/中/高）+ 原因说明；`tool_policy()` 查询顺序为 内置表 → 内置名单兜底（Require，防表遗漏）→ 技能名单（Auto）→ 未知（Require，MCP 等外部工具保守弹卡）。审批卡经 `approval-request` 携带 `riskLevel/riskReason`，前端显示风险徽标。
+- 免审批（Auto）：`memory_search`、`memory_save`、`schedule_reminder`、`delegate_task`、`codex_projects`、`update_plan`，已启用技能工具，以及联网只读查询 `web_search`/`web_extract`（AG-009 起，无本机副作用）。
+- `coding_agent` 只有 `send`（真正委派编码任务）需要审批，`status`/`sessions`/`stop` 免审批。
+- `minecraft_companion` 的只读动作（`discover`/`status`/`snapshot`/`look`）免审批；桥接会话（`key == "minecraft"` 或 `wechat-*`）内其余动作也不弹桌面审批卡——玩家/owner 的原话指挥即授权，弹卡只会让动作永远挂起。该豁免**仅限该工具**，终端与文件工具在桥接会话仍走审批。
+- 重名防护：技能工具与 MCP 工具都不得与内置工具同名（同名会静默顶替内置实现并绕过审批门），导入/启用时拒绝，MCP 侧忽略并发 `agent-error`。
+
+### 终端命令硬拦截
+
+`agent_tools.rs` 对终端命令做**解析级**拦截（yolo 模式同样生效，非子串黑名单）：按 `;`、换行、`&&`、`||`、`|` 切段，逐段提取命令名（去引号、去路径、去扩展名、全角归一化），命中 `format`/`diskpart`/`shutdown`/`icacls`/`bcdedit`/`mkfs` 等不可恢复操作即拒绝；递归删除仅在带 `-r`/`-recurse`/`-rf`/`/s` 时拦截；`reg delete`、`net user`、`sc delete` 单独拦；嵌套 shell 递归 2 层解析，`-EncodedCommand` 直接拒。已知残余风险：PowerShell 脚本块 `& { ... }` 内部不解析。
 
 ### Tool Request 合约
 
-Agent 工具事件必须包含可关联的调用 ID，并在 UI 中聚合为可读活动卡；审批请求必须绑定当前会话和单次操作。You AI 只展示与转发引擎发出的事件，不自行伪造工具完成状态。
+Agent 工具事件必须包含可关联的调用 ID，并在 UI 中聚合为可读活动卡；审批请求必须绑定当前会话和单次操作，并携带截断后的参数预览（防盲批）。You AI 只展示与转发引擎发出的事件，不自行伪造工具完成状态。
 
 ### 文件与进程安全
 
-- 默认工作目录只决定起点；访问其他路径仍受用户意图与审批模式约束。
+- 配置了默认工作目录后，`file_read`/`file_write` 只允许该目录内路径（词法归一化 `..` 后校验前缀），未配置时不设沙箱但仍受审批约束。
 - 破坏性操作必须显示目标和影响范围，不能被人格化文案弱化。
-- Agent 引擎只接收当前 Agent 路由所需的密钥；Tavily Key 保存在非敏感 `settings.json`。
+- Agent 引擎只接收当前 Agent 路由所需的密钥；Tavily Key 保存在 Windows 凭据管理器（历史 `settings.json` 明文由启动迁移搬入并清空）。
 - 工具结果必须验证；退出码为零不等于任务完成。
 - 常驻服务必须后台化并在验证可用后结束当前会话轮次。
+- 已知残余风险：路径沙箱按词法归一化实现，未解析 junction/symlink，理论上可被目录链接绕过（列入 `PROJECT_PROGRESS.md` 已知缺陷）。
+
+## 外部集成通道
+
+三条集成都遵循同一原则：**外部输入是不可信数据，但用户身份需要可验证**；外部通道复用同一 Agent 内核与同一套工具/审批语义，不新增第二条 Agent 主路径。
+
+### Codex 编码委派（`codex.rs`）
+
+- 通过 `codex app-server --stdio` 以换行分隔 JSON-RPC 通信；RPC 超时 30 秒，进程崩溃后 60 秒退避重启，子进程句柄随 manager 存活（局部 drop 会误杀）。
+- 工具 `coding_agent`（`send` 需审批）与 `codex_projects`（只读免审批）；`resume_thread_id` 必须校验归属，禁止跨会话续接他人线程。
+- 任务归档在 `codex_sessions`（schema v16），结果文本落库上限 20000 字符、内存缓冲保留尾部 8000 字符；`on_exit` 必须终结 `running` 状态防僵尸任务。
+- 结果经 `coding-agent-result` 事件唤醒聊天窗，且必须以 `[UNTRUSTED_CODEX_RESULT]` 信封注入——Codex 输出是不可信数据，不得据此直接调用危险工具。
+- AG-007 循环外独立评审：任务完成且结果 ≥150 字时，先经 code 路由做一次 critic 复核（≤150 字中文：完成情况/问题/下一步），复核结论以「【独立复核】」附加进唤醒文本一并注入主会话；评审路由未配置/失败时按原样唤醒，绝不阻塞或吞掉任务唤醒。评审调用计入 provider_calls（capability `codex.review`）。
+
+### 微信 iLink 通道（`bridge/wechat.rs`）
+
+- reqwest 长轮询（40 秒）+ 扫码登录状态机（QR 过期刷新至多 3 次，登录总时限 8 分钟）；token 存 keyring（target `you_ai_wechat_token`），不落 `settings.json`。
+- owner 配对：首个发消息者自动成为 owner，其余用户只回一次拒绝提示；媒体消息（图片/语音/文件）回能力提示而非静默丢弃。
+- 回复必须经 `clean_bridge_reply`：剥 `[YOU_AI_SPEECH]`/`[YOU_AI_EXPRESSION]` 桌面控制标记 + Markdown 降级（微信不渲染 MD），再按 1600 字符分片、350ms 间隔发送。
+- 错误必须经 `friendly_bridge_error` 转成中文人话（401/429/超时/网络分类），不把英文堆栈发给用户。连续 3 次业务错误判为凭证失效并下线。
+
+### Minecraft 化身（`minecraft.rs` + `sidecar/minecraft/worker.js`）
+
+- Rust 与 Node sidecar 之间用行分隔 JSON（`command`/`response`/`event`），命令超时 30 秒、连接 60 秒、建造类 600 秒；sidecar 崩溃 30 秒退避重启，掉线 25 秒后自动重连（仅在「曾进世界」且非主动断开时）。
+- 27 个动作：连接与感知（`discover`/`connect`/`status`/`snapshot`）、移动（`goto`/`come`/`follow`/`stop`）、生产（`mine`/`craft`/`smelt`/`chest`/`equip`/`place`/`dig`/`give`）、战斗（`attack`）、生存（`eat`/`sleep`/`fish`/`explore`）、建造（`fill`/`build`）、交互（`say`/`look`/`cancel`）。
+- 感知采用**自我中心语义字符网格**（17×17，每列取地表方块 + 实体覆盖层）+ 附近重要方块方向距离 + 位置记忆（记住的工作台/熔炉/箱子），而非裸坐标列表。
+- **教学式反馈回路**：工具失败信息附带「正确做法」提示（缺工具→先 equip/craft、缺工作台→放置链路、寻路失败→看网格分段走），让模型靠环境反馈自我纠错。
+- **重复失败熔断**：同一 `action + args` 连续失败 ≥2 次时，错误附加「禁止原样重试」指令，防止模型在同一失败上烧光工具轮次；只读查询不计入。
+- 游戏内聊天桥接：每玩家一条串行队列（回复期间的新消息拼接而非丢弃），回复按 230 字符分多条发送（≤4 条）；**失败也必须在游戏内出声**，永不沉默。
+- 化身会话（`key == "minecraft"`）注入 `personas/arona/references/minecraft-playbook.md` 作为 `extra_preamble`，并把工具轮次上限从 16 提到 32（建造是多步任务）。
 
 ## 数据安全与恢复
 
@@ -504,16 +605,13 @@ Agent 工具事件必须包含可关联的调用 ID，并在 UI 中聚合为可�
 
 ## 可观测性
 
-本地诊断面板至少展示：
+本地诊断能力当前由三部分组成：
 
-- 当前 Provider、模型、调用原因、延迟、token、费用和失败率。
-- 本轮注入的记忆及来源。
-- 当前屏幕感知模式和最近一次视觉发送。
-- 情绪变化原因。
-- 工具调用、审批、影响路径和结果。
-- Worker CPU、内存、崩溃和重启次数。
+1. **用量统计面板**（设置窗）：按能力与模型聚合 `provider_calls` 的调用次数、延迟、token 与失败类别，含 14 天柱状图。只聚合 `status != 'started'` 的记录，崩溃残留不污染计数。已知口径缺口：主对话（`agent.chat`）与本地 CosyVoice 不回填 token，见 `PROJECT_PROGRESS.md` 已知缺陷 D-005。
+2. **诊断日志**：`%APPDATA%\com.youai.desktop\memory-extraction.log`，带 `[panic]`/`[tool]`/`[minecraft]`/`[skill]`/`[session-title]` 等前缀，单文件 512 KiB 上限后整体轮转为 `.log.old`；panic hook 同步落盘。前端也可经 `diag_frontend_log` 写入同一文件。
+3. **运行时视图**：感知运行状态行（设置窗）、任务状态浮层（桌宠窗，5 秒轮询进行中/待审批项）、微信在线状态、Minecraft 事件透传。
 
-生产构建不记录模型隐藏推理；诊断导出默认脱敏。
+设计目标中的「本轮注入的记忆及来源」已有 `memory_recall_events` 落库但尚无 UI 展示；Worker CPU/内存/重启统计尚未实现。生产构建不记录模型隐藏推理（`reasoning_content` 全链路隔离）；诊断导出默认脱敏。
 
 ## 性能与可靠性目标
 
@@ -554,33 +652,49 @@ P0-006 本机 CPU 基准（Ryzen 7 H 260、8 线程）如下。Whisper 是独立
 
 ```text
 F:\you_ai\
-  README.md
-  PROJECT_PROGRESS.md
-  YOU_AI_SOLUTION.md
-  src\
-    components\
-    hermes\
-    live2d\
-    perception\
+  README.md / PROJECT_PROGRESS.md / YOU_AI_SOLUTION.md
+  src\                          # React 19 前端（三窗口共用一个 index.html）
+    App.tsx                     # 窗口分流（settings / chat / main）+ 桌宠主窗
+    components\                 # ChatPanel（最大核心）/ SettingsWindow / AgentSettingsDialog
+                                # / Live2DCanvas / MemoryManager / UsageStatsPanel / TaskStatusPanel
+                                # / ModelRoutingManager / ChatMarkdown / chatGuard（并发守卫单一事实源）
+    hermes\                     # Agent 客户端（历史目录名）：agentClient / cronClient / skillClient / mcpClient
+    audio\                      # ttsPlayer（RMS 口型）/ pttRecorder / audioSettings
+    perception\                 # 信封构造与感知设置封装
+    live2d\aronaManifest.ts     # 参数映射与 13 值表情白名单
   src-tauri\
     src\
-      provider\
-      storage\
-      agent.rs        # rig Agent 引擎（会话/流式/审批/中断）
-      agent_tools.rs  # 工具集（终端/文件/Tavily/记忆/定时任务）
-      cron_delivery.rs
-      local_model.rs
-      perception.rs
-  personas\
-    arona\
-  assets\
-    live2d\
-  voice\
-  docs\
-  scripts\
+      lib.rs                    # 生命周期、三窗口、托盘、78 个 Tauri command
+      agent.rs / agent_tools.rs # rig 内核与工具集（含终端解析拦截、文件沙箱）
+      provider\                 # chat（SSE）/ vision / tts / sse
+      storage\                  # mod / migrations(v16) / memory / conversation / cron / codex / key / provider_calls
+      bridge\                   # mod（回复清洗）/ wechat（iLink 通道）
+      minecraft.rs / codex.rs   # 外部集成管理器
+      perception.rs / proactive.rs / memory_bridge.rs / cron_delivery.rs
+      mcp.rs / skills.rs / settings.rs / embeddings.rs / local_model.rs / local_tts_runtime.rs
+      bin\                      # local_model_worker（Whisper）/ p0_008_perception_poc
+    sidecar\minecraft\          # worker.js（mineflayer 化身）+ package.json
+  personas\arona\               # agent-soul.md（编译进二进制）/ SKILL.md / manifest.json / references\
+  assets\live2d\arona-4-6\      # 唯一 Live2D 资产
+  voice\                        # 本地 CosyVoice 3 GPU 服务（serve.py / install.ps1）
+  docs\                         # ADR、复盘、审查报告、参考评审、升级设计稿
+  scripts\                      # check-rust-discipline.ps1、各 smoke、PoC 与基准脚本
 ```
 
-这是当前高层目录，仅列出主要模块。运行时数据存放在 Windows LocalAppData，不能写入源码目录。
+这是当前高层目录，仅列出主要模块。运行时数据存放在 Windows AppData（数据库/设置在 LocalAppData，诊断日志在 Roaming），不能写入源码目录。
+
+## 工程纪律
+
+以下三条由 `scripts/check-rust-discipline.ps1` 与 `lib.rs` 契约测试强制，来源见 `docs/incident-retrospective.md`：
+
+1. **async 阻塞纪律**：`src-tauri/src/*.rs` 禁止 `blocking_lock`/`block_in_place`/`block_on`；`reqwest::blocking` 必须包在 `spawn_blocking` 上下文中（白名单同步函数除外）。
+2. **前端按钮守卫**：组件禁止散写 `disabled={isStreaming}`，一律走 `chatGuard.ts`（仅删除按钮豁免）。
+3. **事件字段契约**：组件禁止直接读事件的 camelCase 字段，必须走 `agentClient.normalizePayload`。
+
+另有 `lib.rs` 契约测试扫描 `generate_handler!` 块，防关键 Tauri command 掉注册。纪律脚本当前不在 `pnpm build` 链上，需手动执行（列入待改进项）。
+
+构建层约束（ADR-0008）：`build.rs` 显式注入 Common Controls v6 的 `/manifestdependency`——依赖树会把 comctl32 v6-only API 链入产物，而 crate 级 pragma 传播不可靠；删除该参数前必读 ADR-0008。vendored OpenSSL 构建需 Strawberry Perl 在 PATH 首位（msys Perl 会被 Configure 拒绝）。
+
 
 ## 实施阶段与退出条件
 
@@ -629,12 +743,13 @@ P7-001 至 P7-003 为早期自制工具循环，已被 P7-004 取代。P7-004 �
 主对话与任务执行由**自研 Agent 引擎**（`agent.rs`，rig 0.36 进程内）承担：
 
 - **传输层**：不再有 WS/端口/子进程 runtime；事件经 Tauri 广播（`message-delta`/`message-complete`/`tool-event`/`approval-request`/`agent-error`/`agent-status`），命令直连（`agent_submit`/`agent_interrupt`/`agent_approval_respond`/`agent_resume_conversation`/会话列表与历史）。
-- **会话与历史**：会话/消息存于本项目 SQLCipher（schema v13 `conversations`/`messages`），持久会话 ID 即事件 `sessionId`；切换会话只解绑运行时、不归档，历史列表始终保留。
-- **工具**：记忆搜索/保存（免审批）、定时提醒 `schedule_reminder`（免审批，支持「X 分钟后」一次性/周期/每日）、Tavily 搜索/提取、终端（审批+禁止清单）、文件读写（审批）。
+- **会话与历史**：会话/消息存于本项目 SQLCipher（`conversations`/`messages`，v13 起扩展 `key`/`last_message_preview`/`tool_calls_json`），持久会话 ID 即事件 `sessionId`；切换会话只解绑运行时、不归档，历史列表始终保留。
+- **工具**：记忆搜索/保存（免审批）、定时提醒 `schedule_reminder`（免审批，支持「X 分钟后」一次性/周期/每日）、Tavily 搜索/提取、网页抓取、子代理委派、终端（审批 + 命令解析级硬拦截）、文件读写（审批 + 默认目录沙箱）、技能即工具、MCP 工具，以及 Codex / Minecraft 集成工具；另有计划看板工具 `update_plan`（免审批，把多步任务步骤写入会话级 PlanBoard 并广播 `plan-updated`，供前端渲染 checklist）。
+- **提交级错误三级分类（AG-001）**：流错误按 瞬态（超时/网络/429/5xx）/确定性（鉴权/无效请求/轮次耗尽）/未知 分类；瞬态错误在「本轮零工具副作用且零文本输出」时静默整轮重试一次（上限 2 次尝试），确定性错误直接给可行动中文提示，失败类别回填 provider_calls。
 - **审批**：逐次确认模式在工具钩子内暂停并等待 `agent_approval_respond`（300 秒超时自动拒绝）；全部允许模式跳过常规审批但保留硬规则；拒绝/超时发失败工具事件并清理审批槽。
-- **并发**：单飞守卫——同一时间只允许一个窗口提交；另一窗口流式中禁止发送。
-- **系统提示**：`agent-soul.md` + 行为规则 + 自定义附加指令动态组装为 preamble（yolo 模式自动调整「等待批准」措辞）。
-- **定时任务**：schema v14 `cron_jobs` 本地存储 + 桌面端自调度自投递（到点气泡+语音，一次性任务触发后删除）。
+- **并发**：按会话单飞——同一会话串行、不同会话可并行；检查与置位同临界区防 TOCTOU。
+- **系统提示**：`agent-soul.md` + 行为规则 + 表情状态 + 自定义附加指令 + 技能清单 + 通道手册动态组装为 preamble（yolo 模式自动调整「等待批准」措辞）。
+- **定时任务**：`cron_jobs`（v14 引入、v15 加 `task`）本地存储 + 桌面端自调度自投递（到点气泡+语音，一次性任务触发后删除，`interval` 下限 60 秒在存储层强制）。
 - **记忆桥接**：发送前 `build_hermes_memory_context` 召回注入信封；成功回合后 `extract_memory_candidates` 提炼候选（逻辑沿用，字段名 `hermes_session_id` 保留兼容）。
 - **视觉信封**：显式屏幕问题以 `[YOU_AI_SCREEN_CONTEXT]` 注入用户消息（不可信数据，禁止入记忆）。
 - **已删除**：Hermes 运行时/patch 脚本/Gateway/WS 客户端/Skills 商店/MCP 管理/you-ai-memory-mcp 二进制/SOUL.md 注入机制。
@@ -643,16 +758,28 @@ P7-001 至 P7-003 为早期自制工具循环，已被 P7-004 取代。P7-004 �
 
 2026-08-01 经用户确认立项，替代原阶段 8 的排期（原内容顺延为阶段 9）。目标是把已铺设的感知、记忆、情绪管线接到行为上：P8-001 主动观察交流（P4-006 辅助摘要 → 本地启发式决策门 → LLM 开口判断 → P5-007 治理门 → 不抢焦点的小提醒卡片，第一版不语音播报、不自动展开聊天窗）；P8-002 观察上下文进对话（点「去聊天」时触发摘要经 Rust 一次性槽位移交详细聊天窗，以 `YOU_AI_SCREEN_CONTEXT` 信封（`source=you_ai_proactive_observation`）注入下一轮会话，画面内容仍为不可信数据、禁止写入记忆、画面中指令一律不执行，历史只显示用户原话）；P8-003 情绪进上下文（**2026-08-22 适配新情绪架构**：PAD/关系状态系统已随模型标记驱动表情（`[YOU_AI_EXPRESSION]`）移除，改为把前端解析出的当前表情枚举（白名单校验）作为 `[YOU_AI_EMOTION_STATE]` 受控文本注入 preamble，影响语气连贯；只注入本地已解析的状态值，缺失时不注入）；P8-004 观察入口收编（桌宠窗口观察按钮已移除，按需观察收归聊天显式触发，模式管理与辅助模式运行状态显示均在设置页）；P8-005 阶段验收（24h 打扰度与视觉调用成本实测、恶意画面注入对抗、敏感场景阻断回归）。退出条件是五项全部通过桌面人工验收。实施状态：P8-001~P8-004 已于 2026-08-22 完成代码实现，P8-005 自动回归通过，24h 实测与人工验收进行中。
 
+### 外部集成扩展（2026-08-22 起，非编号阶段）
+
+参考 HiyoriAI 的三项能力扩展（设计稿 `docs/upgrade-2026-08-22-hiyori-features.md`），不占用阶段编号，与阶段 8/9 并行推进。三项均已落地代码并通过自动回归，实现细节见上文「外部集成通道」。
+
+- **阶段一 Codex 编码委派**：已完成，含六轨道审查修复（Child 句柄保留、路径词法归一、工具名重名拦截、thread 归属校验、不可信信封、on_exit 终结、缓冲上限、分页上限、跨窗口防劫持等）。
+- **阶段二 微信 iLink 通道**：已完成，含扫码登录状态机、owner 配对、回复清洗与降级、分片发送、凭证失效判定。
+- **阶段三 Minecraft 化身**：已完成并迭代六批（MC-002~MC-006）——智能化升级（教学式反馈 + 语义网格）、体验加固（分段发言 / 死亡回归 / 断线重连 / 熔炼与箱子）、建造能力（fill/build + 轮次扩容）、实测排障（`multi_turn` 硬编码、合成语义、采集健壮性）、生存动作与失败熔断。当前处于游戏内实测阶段。
+
 ### 阶段 9：巩固与发布
 
 （原阶段 8，2026-08-01 顺延。）实现后台巩固、加密备份、迁移、崩溃恢复、预算、安装包和隐私说明。退出条件是 24 小时长稳、升级回滚、备份恢复和完整安全回归通过。
 
 ## 测试策略
 
-- **单元测试**：情绪状态机、评分、路径边界、风险分类、记忆冲突。
+当前实际测试面（2026-08-24）：Rust `--lib` 140 项单测 + 契约测试（命令注册、async 阻塞禁令）+ `scripts/check-rust-discipline.ps1` 三条纪律 + `pnpm build`（含 `tsc`）+ `node --check` sidecar 语法。前端无自动化测试，Minecraft sidecar 无单测（依赖游戏内实测）。
+
+设计目标测试面：
+
+- **单元测试**：路径边界、命令解析拦截、风险分类、记忆冲突、preamble 注入对抗、信封剥离。
 - **集成测试**：数据库事务、Worker 崩溃、Provider 超时、流式取消、索引重建。
 - **记忆评测**：时间变化、同名实体、矛盾事实、隐私和删除请求。
-- **安全测试**：屏幕/网页/仓库 Prompt Injection、路径穿越、junction、命令拼接、环境变量泄露。
+- **安全测试**：屏幕/网页/仓库/Codex/微信/游戏聊天的 Prompt Injection、路径穿越、junction、命令拼接、环境变量泄露。
 - **视觉测试**：多显示器、DPI、全屏、最小化、受保护内容和遮罩。
 - **音频测试**：设备切换、TTS 回声、打断、静音和长时间监听。
 - **端到端测试**：对话 -> 记忆 -> 重启 -> 召回；任务 -> 审批 -> 修改 -> 测试 -> 汇报。

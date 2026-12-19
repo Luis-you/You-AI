@@ -38,3 +38,13 @@
 - 预置音色发布授权与音色克隆数据政策未知（B-002），阻塞语音发布，不阻塞开发。
 - 协议验证 ≠ 功能接入：正式聊天 UI、音频播放、真实屏幕视觉链路分别属于阶段 1、2、4。
 - P1-002 已将 Base URL 与能力路由安全持久化；P1-003 已以本机 mock 流验证正式 `chat.stream` Adapter。正式聊天 UI、音频播放和真实屏幕视觉链路仍分别属于阶段 1、2、4。
+
+## 后续修正（2026-08-24 审计）
+
+ADR 的核心决策（能力路由、`api-key` 头、`reasoning_content` 隔离、凭据管理器存 Key）全部仍然有效。以下命名已随实现演进，以代码为准：
+
+1. **能力标识**：本 ADR 列举的 `chat.stream`/`code.assist`/`vision.analyze`/`tts.stream` 是设计期命名。实际写入 `provider_calls.capability` 的值为：`agent.chat`、`agent.session_title`、`vision.single_frame`、`tts.synthesize`、`memory.extraction`、`speech.condense`、`proactive.observation_insight`（`chat.stream` 仅存在于测试）。
+2. **路由数量**：当前是四条路由——Agent 推理（code）、视觉、TTS、会话命名。`stt`/`embed` 不走云 Provider（本地 Whisper 与 BGE-M3 Worker）；情绪评估路由随 PAD 系统退役移除。
+3. **设置页命名**：「模型编队」已改名「模型与服务」。
+4. **Provider 实现范围**：主对话不再由本项目的 `chat.rs` 承担，而是 rig 0.36 内核直连 OpenAI 兼容端点；`chat.rs` 现服务记忆提炼、播报精炼、洞察判断与历史压缩等非流式/半流式场景。
+5. **TTS 增加本地引擎**：除 MiMo 云端外新增本地 CosyVoice（`provider = local_cosyvoice`，仅允许 HTTP 回环，显式禁用代理继承）。

@@ -33,3 +33,12 @@
 - 当前固定 60 FPS，低功耗 30 FPS 模式尚未实现。
 - 口型接口等待阶段 2 TTS 音频管线提供实际能量输入。
 - 更换或新增模型时需为其建立同等的应用侧 Manifest；模型缺少动作/表情时按方案回退 neutral。
+
+## 后续修正（2026-08-24 审计）
+
+ADR 决策本身仍然有效，但两处实现细节已与当时描述不同，以代码为准：
+
+1. **参数映射**（`src/live2d/aronaManifest.ts`）：本 moc3 未暴露 `ParamMouthForm`、`ParamEyeBallX/Y`、`ParamAngleZ`、`ParamBodyAngleZ`。实际映射为——口型仅 `ParamMouthOpenY`；视线/软注意力用自定义 `Param58`/`Param59`；头部 Z 轴用 `Param7`；身体仅 `ParamBodyAngleX/Y`。
+2. **ASCII 资产副本**：不再「构建时生成副本」，改由 Vite 插件 `you-ai-live2d-assets`（`vite.config.ts`）在内存中映射 ASCII 路径并重写 `model3.json` 的 `FileReferences`/`Groups`（补 EyeBlink 与 LipSync 组），dev 走中间件、build 走 `emitFile`；模型原文件仍然不改。
+3. **表情实现**：SDK 的 `expression()` 在本 moc3 上不持久（表情动作出队后被 `loadParam` 擦除），改为在 `beforeModelUpdate` 中逐帧直写表情参数。运行时白名单为 13 个已核对表情；另有 5 个为新版模型制作的表情文件写入后无视觉效果，不注册。
+4. PixiJS 使用 `@pixi/unsafe-eval` 以适配严格 CSP（无 `unsafe-eval`）。

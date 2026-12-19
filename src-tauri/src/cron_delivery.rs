@@ -97,7 +97,7 @@ async fn poll_cron_deliveries(app: &AppHandle) {
 
 /// 构建用于定时任务执行的 Agent 引擎（只读工具，无审批交互）。
 async fn build_cron_engine(app: &AppHandle) -> Result<crate::agent::AgentEngine, String> {
-    let provider_state = app.state::<crate::ProviderState>();
+    let provider_state = app.state::<std::sync::Arc<crate::ProviderState>>();
     let storage_state = app.state::<crate::StorageState>();
     let agent_state = app.state::<std::sync::Arc<crate::agent::AgentState>>();
     let mcp_runtime = app.state::<std::sync::Arc<crate::mcp::McpRuntime>>();

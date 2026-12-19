@@ -157,7 +157,10 @@ struct ActiveTtsSynthesis {
 }
 
 impl TtsSynthesisState {
-    fn begin(&self, request_id: &str) -> Result<StreamCancellation, String> {
+    /// 占用单飞槽位并返回 RAII 守卫。守卫 drop 时自动释放槽位：
+    /// 手写 `finish()` 的早退路径极易遗漏（D-001 的根因是四条 `?` 早退没有释放，
+    /// 导致此后所有 TTS 恒报「正在准备语音」，只能重启进程恢复）。
+    fn begin(&self, request_id: &str) -> Result<(TtsSynthesisGuard<'_>, StreamCancellation), String> {
         let mut active = self.0.lock().expect("TTS synthesis lock");
         if active.is_some() {
             return Err("阿洛娜正在准备语音，请先停止当前播报。".to_string());
@@ -168,7 +171,14 @@ impl TtsSynthesisState {
             request_id: request_id.to_string(),
             cancellation: cancellation.clone(),
         });
-        Ok(cancellation)
+        drop(active);
+        Ok((
+            TtsSynthesisGuard {
+                state: self,
+                request_id: request_id.to_string(),
+            },
+            cancellation,
+        ))
     }
 
     fn cancel(&self, request_id: &str) -> bool {
@@ -191,6 +201,23 @@ impl TtsSynthesisState {
         {
             *active = None;
         }
+    }
+
+    #[cfg(test)]
+    fn is_busy(&self) -> bool {
+        self.0.lock().expect("TTS synthesis lock").is_some()
+    }
+}
+
+/// TTS 单飞槽位守卫：无论正常返回、`?` 早退还是 panic 展开，都会释放槽位。
+struct TtsSynthesisGuard<'a> {
+    state: &'a TtsSynthesisState,
+    request_id: String,
+}
+
+impl Drop for TtsSynthesisGuard<'_> {
+    fn drop(&mut self) {
+        self.state.finish(&self.request_id);
     }
 }
 
@@ -1051,6 +1078,7 @@ struct ExtractMemoryCandidatesInput {
 
 #[tauri::command]
 fn extract_memory_candidates(
+    app: tauri::AppHandle,
     provider_state: State<'_, std::sync::Arc<ProviderState>>,
     storage_state: State<'_, StorageState>,
     input: ExtractMemoryCandidatesInput,
@@ -1070,6 +1098,7 @@ fn extract_memory_candidates(
     };
     let storage = memory_storage(&storage_state)?.clone();
     tauri::async_runtime::spawn(memory_bridge::process_completed_turn(
+        Some(app),
         storage,
         config,
         input.hermes_session_id,
@@ -1140,6 +1169,8 @@ pub(crate) fn agent_config(
         codex: if settings.codex.enabled { codex } else { None },
         // 设置里关闭 Minecraft 时不注册 minecraft_companion 工具。
         minecraft: if settings.minecraft.enabled { minecraft } else { None },
+        extra_preamble: None,
+        max_turns: None,
         storage,
     })
 }
@@ -1631,7 +1662,9 @@ fn cron_create_job(
         prompt: &input.prompt,
         schedule_kind: &input.schedule_kind,
         schedule_value: &input.schedule_value,
-        task: false,
+        // D-007：执行型任务此前被硬编码为 false，设置页无法创建。
+        // 现在由调用方显式指定（前端默认提醒型，可勾选「到点执行」）。
+        task: input.task,
     })
 }
 
@@ -1934,7 +1967,12 @@ fn save_model_route(
         return Err(error);
     }
 
-    let _ = app;
+    // 广播路由变更（D-013）：其他窗口（对话设置弹窗等）据此刷新模型显示，
+    // 避免保存后别处仍显示旧模型。
+    let _ = app.emit(
+        "provider-settings-changed",
+        serde_json::json!({ "routeId": input.route_id }),
+    );
     Ok(get_provider_settings(state))
 }
 
@@ -3140,13 +3178,14 @@ async fn synthesize_tts(
         Err(error) => return Err(format!("Provider 调用记录服务不可用：{error}")),
     };
     let recorder: Arc<dyn CallRecorder> = storage;
-    let cancellation = tts_state.begin(request_id)?;
+    // RAII 守卫：以下任意 `?` 早退都会在 drop 时释放单飞槽位（D-001）。
+    let (_slot, cancellation) = tts_state.begin(request_id)?;
     let result = match engine {
         settings::TtsEngine::Mimo => {
             let model = tts_route
                 .model
                 .clone()
-                .ok_or_else(|| "尚未选择 TTS 模型，请在设置的模型编队中保存。".to_string())?;
+                .ok_or_else(|| "尚未选择 TTS 模型，请在阿洛娜的房间 → 模型与服务中保存。".to_string())?;
             let api_key = route_api_key(ModelRouteId::Tts, &tts_route)?.0;
             let adapter = MimoTtsAdapter::new(
                 &tts_route.base_url,
@@ -3160,10 +3199,7 @@ async fn synthesize_tts(
                 .await
         }
         settings::TtsEngine::LocalCosyVoice => {
-            if let Err(error) = ensure_local_tts_ready(&local_tts_runtime, &local_tts_url).await {
-                tts_state.finish(request_id);
-                return Err(error);
-            }
+            ensure_local_tts_ready(&local_tts_runtime, &local_tts_url).await?;
             let adapter = LocalCosyVoiceAdapter::new(&local_tts_url, recorder)
                 .map_err(|error| error.message)?;
             adapter
@@ -3171,7 +3207,6 @@ async fn synthesize_tts(
                 .await
         }
     };
-    tts_state.finish(request_id);
 
     result
         .map(|result| TtsSynthesisOutput {
@@ -3197,7 +3232,7 @@ async fn ensure_local_tts_ready(
             return Ok(());
         }
     }
-    Err("本地 CosyVoice 启动超时；请检查 GPU、模型和 F:\\you_ai\\voice\\serve.py。".to_string())
+    Err("本地 CosyVoice 启动超时；请检查 GPU、模型，以及项目 voice 目录下的 serve.py 是否可运行。".to_string())
 }
 
 #[tauri::command]
@@ -3459,13 +3494,43 @@ pub fn run() {    memory_bridge::diag_log("app startup: diag channel alive");
                     .expect("provider settings lock")
                     .codex
                     .clone();
+                // AG-007：Codex 结果独立评审复用 Agent 推理路由；路由未配置则评审静默跳过。
+                let codex_review = {
+                    let provider_state = app.state::<std::sync::Arc<ProviderState>>();
+                    let settings = provider_state.settings.lock().expect("provider settings lock");
+                    let route = settings.model_routes.code.clone();
+                    if route.base_url.trim().is_empty() {
+                        None
+                    } else {
+                        route.model.clone().and_then(|model| {
+                            route_api_key(ModelRouteId::Code, &route)
+                                .ok()
+                                .map(|(key, _)| codex::ReviewConfig {
+                                    base_url: route.base_url.clone(),
+                                    auth_mode: route.auth_mode,
+                                    api_key: key,
+                                    model,
+                                })
+                        })
+                    }
+                };
                 app.manage(std::sync::Arc::new(codex::CodexManager::new(
                     app.handle().clone(),
                     storage,
                     codex_settings.executable,
                     codex_settings.model,
                     codex_settings.effort,
+                    codex_review,
                 )));
+            }
+            // panic 观测：默认钩子只打 stderr（dev 控制台易被链接噪音淹没），
+            // 这里同步落盘诊断日志，崩溃后可从 memory-extraction.log 定位。
+            {
+                let default_hook = std::panic::take_hook();
+                std::panic::set_hook(Box::new(move |info| {
+                    crate::memory_bridge::diag_log(&format!("[panic] {info}"));
+                    default_hook(info);
+                }));
             }
             // 微信通道：启用且有凭据时启动即上线。
             {
@@ -3635,7 +3700,7 @@ mod tests {
     #[test]
     fn tts_state_allows_only_one_active_request_and_cancels_by_id() {
         let state = TtsSynthesisState::default();
-        let cancellation = state.begin("first").expect("begin first request");
+        let (guard, cancellation) = state.begin("first").expect("begin first request");
 
         assert!(state.begin("second").is_err());
         assert!(!state.cancel("second"));
@@ -3643,8 +3708,42 @@ mod tests {
         assert!(state.cancel("first"));
         assert!(cancellation.is_cancelled());
 
-        state.finish("first");
+        drop(guard);
         assert!(state.begin("second").is_ok());
+    }
+
+    /// D-001 回归：早退路径（未选模型 / Key 缺失 / Adapter 构造失败）曾漏掉
+    /// `finish()`，导致槽位永久占用、此后所有 TTS 恒报「正在准备语音」。
+    /// 现在 `begin` 返回 RAII 守卫，`?` 早退在 drop 时自动释放。
+    #[test]
+    fn tts_slot_is_released_when_caller_returns_early() {
+        let state = TtsSynthesisState::default();
+
+        fn early_return(state: &TtsSynthesisState) -> Result<(), String> {
+            let (_slot, _cancellation) = state.begin("req-1")?;
+            // 模拟「尚未选择 TTS 模型」这类早退。
+            Err("尚未选择 TTS 模型".to_string())?;
+            unreachable!()
+        }
+
+        assert!(early_return(&state).is_err());
+        assert!(!state.is_busy(), "早退后槽位必须已释放");
+        // 释放后必须能再次合成，而不是被永久锁死。
+        let (guard, _) = state.begin("req-2").expect("slot reusable after early return");
+        drop(guard);
+        assert!(!state.is_busy());
+    }
+
+    /// panic 展开同样要释放槽位（守卫 drop 在展开路径也会执行）。
+    #[test]
+    fn tts_slot_is_released_on_panic_unwind() {
+        let state = TtsSynthesisState::default();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (_slot, _cancellation) = state.begin("req-panic").expect("begin");
+            panic!("adapter exploded");
+        }));
+        assert!(result.is_err());
+        assert!(!state.is_busy(), "panic 展开后槽位必须已释放");
     }
 
     #[test]
@@ -4150,13 +4249,13 @@ mod contract_tests {
 
     #[test]
     fn async_modules_forbid_blocking_calls() {
-        for (path, name) in [
-            ("src/agent.rs", "agent.rs"),
-            ("src/agent_tools.rs", "agent_tools.rs"),
-            ("src/mcp.rs", "mcp.rs"),
-            ("src/cron_delivery.rs", "cron_delivery.rs"),
-        ] {
-            let source = std::fs::read_to_string(path).expect(name);
+        // 用 CARGO_MANIFEST_DIR 而非相对路径：从 workspace 根跑 cargo test 时
+        // 进程 CWD 不是 src-tauri，相对路径会 panic 而非断言失败（D-014）。
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in ["agent.rs", "agent_tools.rs", "mcp.rs", "cron_delivery.rs"] {
+            let path = root.join("src").join(name);
+            let source = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("读取 {} 失败：{error}", path.display()));
             assert!(!source.contains("blocking_lock"), "{name} 含 blocking_lock");
             assert!(!source.contains("block_in_place"), "{name} 含 block_in_place");
         }

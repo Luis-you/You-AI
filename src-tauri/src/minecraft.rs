@@ -12,9 +12,12 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
 const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-const CHAT_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const CHAT_REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(600);
 const RESTART_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Minecraft 玩法手册：化身会话的专用 preamble（工具用法、中文指令映射、生存常识）。
+const MC_PLAYBOOK: &str = include_str!("../../personas/arona/references/minecraft-playbook.md");
 
 fn diag(message: &str) {
     crate::memory_bridge::diag_log(&format!("[minecraft] {message}"));
@@ -245,6 +248,13 @@ struct MinecraftState {
     last_failure: Mutex<Option<std::time::Instant>>,
     /// 主动关闭标记：update_config 重建 sidecar 时置位，on_exit 据此不计入崩溃退避。
     closing: Mutex<bool>,
+    /// 主动断开标记：disconnect 工具调用置位，disconnected 事件据此不自动重连。
+    manual_disconnect: Mutex<bool>,
+    /// 最近一次成功进入的房间（断线自动重连用）。
+    last_room: Mutex<Option<(String, u16, String)>>,
+    /// 重复失败熔断：key="action:args"，value=连续失败次数（成功即清除）。
+    /// 借鉴 Minecraft_AI 的 auto-pause：同一调用连败时禁止模型原样重试。
+    failure_streaks: Mutex<HashMap<String, u32>>,
     /// 每玩家聊天队列（串行处理 + 合并积压），key=玩家名。
     chat_queues: Mutex<HashMap<String, tokio::sync::mpsc::UnboundedSender<String>>>,
 }
@@ -280,6 +290,9 @@ impl MinecraftManager {
                 connected: Mutex::new(false),
                 last_failure: Mutex::new(None),
                 closing: Mutex::new(false),
+                manual_disconnect: Mutex::new(false),
+                last_room: Mutex::new(None),
+                failure_streaks: Mutex::new(HashMap::new()),
                 chat_queues: Mutex::new(HashMap::new()),
             }),
         }
@@ -379,8 +392,43 @@ impl MinecraftManager {
         Ok(client)
     }
 
-    /// 工具入口：minecraft_companion 的 action 分发。
+    /// 工具入口：minecraft_companion 的 action 分发（带重复失败熔断）。
     pub(crate) async fn act(&self, action: &str, args: &Value) -> Result<Value, String> {
+        // 只读查询不计入熔断（snapshot/status 失败多为瞬态，且模型靠它纠偏）。
+        let read_only = matches!(action, "discover" | "status" | "snapshot");
+        let streak_key = format!("{action}:{}", serde_json::to_string(args).unwrap_or_default());
+        let result = self.act_inner(action, args).await;
+        if read_only {
+            return result;
+        }
+        match result {
+            Ok(value) => {
+                self.state
+                    .failure_streaks
+                    .lock()
+                    .expect("minecraft failure lock")
+                    .remove(&streak_key);
+                Ok(value)
+            }
+            Err(error) => {
+                let mut streaks = self.state.failure_streaks.lock().expect("minecraft failure lock");
+                let streak = streaks.entry(streak_key).or_insert(0);
+                *streak += 1;
+                let streak = *streak;
+                drop(streaks);
+                if streak >= 2 {
+                    Err(format!(
+                        "{error}\n（同一调用已连续失败 {streak} 次，禁止原样重试：换材料/换位置/先 snapshot 看环境，或向玩家说明卡在哪里）"
+                    ))
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    /// action 实际分发（不带熔断包装）。
+    async fn act_inner(&self, action: &str, args: &Value) -> Result<Value, String> {
         let client = self.ensure_client().await?;
         match action {
             "discover" => client.command("discover", json!({})).await,
@@ -394,11 +442,43 @@ impl MinecraftManager {
                         json!({ "host": host, "port": port, "username": bot_name }),
                         CONNECT_TIMEOUT,
                     )
-                    .await?;
-                *self.state.connected.lock().expect("minecraft connected lock") = true;
-                Ok(result)
+                    .await;
+                match result {
+                    Ok(result) => {
+                        *self.state.connected.lock().expect("minecraft connected lock") = true;
+                        // 记住房间，断线后自动重连。
+                        *self.state.last_room.lock().expect("minecraft room lock") = Some((
+                            host.unwrap_or("127.0.0.1").to_string(),
+                            port.unwrap_or(25565) as u16,
+                            bot_name.clone(),
+                        ));
+                        *self.state.manual_disconnect.lock().expect("minecraft manual lock") = false;
+                        Ok(result)
+                    }
+                    Err(error) => {
+                        // 进世界加载可能慢于超时：worker 侧 spawn 成功而响应迟到。
+                        // 查一次状态自愈，避免「Rust 认为未连接、worker 已在世界里」的分裂。
+                        if let Ok(status) = client
+                            .command_with_timeout("status", json!({}), std::time::Duration::from_secs(5))
+                            .await
+                        {
+                            if status.get("connected").and_then(Value::as_bool) == Some(true) {
+                                diag("connect timed out but bot is in world; recovered");
+                                *self.state.connected.lock().expect("minecraft connected lock") = true;
+                                *self.state.last_room.lock().expect("minecraft room lock") = Some((
+                                    host.unwrap_or("127.0.0.1").to_string(),
+                                    port.unwrap_or(25565) as u16,
+                                    bot_name.clone(),
+                                ));
+                                return Ok(status);
+                            }
+                        }
+                        Err(error)
+                    }
+                }
             }
             "disconnect" => {
+                *self.state.manual_disconnect.lock().expect("minecraft manual lock") = true;
                 let result = client.command("disconnect", json!({})).await;
                 *self.state.connected.lock().expect("minecraft connected lock") = false;
                 result
@@ -414,24 +494,169 @@ impl MinecraftManager {
                 client.command("follow", json!({ "player": player })).await
             }
             "stop" => client.command("stop", json!({})).await,
-            "goto" => client.command("execute-action", json!({ "name": "goto", "args": args })).await,
+            // goto/come 寻路可能跨越几十格，30s 不够（实测超时误判），放宽到 120s。
+            "goto" => client
+                .command_with_timeout("execute-action", json!({ "name": "goto", "args": args }), std::time::Duration::from_secs(120))
+                .await,
             "come" => {
                 let player = args.get("player").and_then(Value::as_str).unwrap_or_default();
-                client.command("execute-action", json!({ "name": "come", "args": { "player": player } })).await
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "come", "args": { "player": player } }),
+                        std::time::Duration::from_secs(120),
+                    )
+                    .await
             }
-            "collect" => {
+            // collect 保留为 mine 的兼容别名（worker 侧同一实现，自动选工具）。
+            "collect" | "mine" => {
                 let block = args.get("block").and_then(Value::as_str).unwrap_or_default();
                 let count = args.get("count").and_then(Value::as_u64).unwrap_or(1);
                 client
                     .command_with_timeout(
                         "execute-action",
-                        json!({ "name": "collect-block", "args": { "block": block, "count": count } }),
+                        json!({ "name": "mine", "args": { "block": block, "count": count } }),
                         std::time::Duration::from_secs(180),
                     )
                     .await
             }
+            "equip" => {
+                let item = args.get("item").and_then(Value::as_str).unwrap_or_default();
+                client.command("execute-action", json!({ "name": "equip", "args": { "item": item } })).await
+            }
+            "craft" => {
+                let item = args.get("item").and_then(Value::as_str).unwrap_or_default();
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(1);
+                // 合成可能包含自动放工作台，放宽超时。
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "craft", "args": { "item": item, "count": count } }),
+                        std::time::Duration::from_secs(120),
+                    )
+                    .await
+            }
+            "attack" => {
+                let target = args.get("target").and_then(Value::as_str);
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "attack", "args": { "target": target } }),
+                        std::time::Duration::from_secs(45),
+                    )
+                    .await
+            }
+            "place" => {
+                let block = args.get("block").and_then(Value::as_str).unwrap_or_default();
+                let mut place_args = json!({ "block": block });
+                if let (Some(x), Some(y), Some(z)) = (
+                    args.get("x").and_then(Value::as_f64),
+                    args.get("y").and_then(Value::as_f64),
+                    args.get("z").and_then(Value::as_f64),
+                ) {
+                    place_args["x"] = json!(x);
+                    place_args["y"] = json!(y);
+                    place_args["z"] = json!(z);
+                }
+                client.command("execute-action", json!({ "name": "place", "args": place_args })).await
+            }
+            "give" => {
+                let player = args.get("player").and_then(Value::as_str).unwrap_or_default();
+                let item = args.get("item").and_then(Value::as_str).unwrap_or_default();
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(1);
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "give", "args": { "player": player, "item": item, "count": count } }),
+                        std::time::Duration::from_secs(60),
+                    )
+                    .await
+            }
+            "look" => client.command("execute-action", json!({ "name": "look", "args": args })).await,
+            "smelt" => {
+                let item = args.get("item").and_then(Value::as_str).unwrap_or_default();
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(1);
+                // 熔炼按产物数量等待（120s worker 上限），放宽超时。
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "smelt", "args": { "item": item, "count": count } }),
+                        std::time::Duration::from_secs(150),
+                    )
+                    .await
+            }
+            "chest" => {
+                let mode = args.get("mode").and_then(Value::as_str).unwrap_or("list");
+                let item = args.get("item").and_then(Value::as_str);
+                let count = args.get("count").and_then(Value::as_u64).unwrap_or(1);
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "chest", "args": { "mode": mode, "item": item, "count": count } }),
+                        std::time::Duration::from_secs(60),
+                    )
+                    .await
+            }
             "cancel" => client.command("cancel-action", json!({})).await,
-            other => Err(format!("未知 action：{other}（支持 discover/connect/disconnect/status/snapshot/say/follow/stop/goto/come/collect/cancel）。")),
+            // 建造类动作耗时随方块数增长（每块走位+放置约 1-3 秒），放宽到 10 分钟。
+            "build" => {
+                let blocks = args.get("blocks").cloned().unwrap_or(Value::Null);
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "build", "args": { "blocks": blocks } }),
+                        CHAT_REPLY_WAIT,
+                    )
+                    .await
+            }
+            "fill" => {
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "fill", "args": args }),
+                        CHAT_REPLY_WAIT,
+                    )
+                    .await
+            }
+            "dig" => {
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "dig", "args": args }),
+                        std::time::Duration::from_secs(90),
+                    )
+                    .await
+            }
+            "sleep" => client
+                .command_with_timeout("execute-action", json!({ "name": "sleep", "args": {} }), std::time::Duration::from_secs(60))
+                .await,
+            "eat" => {
+                let item = args.get("item").and_then(Value::as_str);
+                client
+                    .command("execute-action", json!({ "name": "eat", "args": { "item": item } }))
+                    .await
+            }
+            "fish" => {
+                let seconds = args.get("count").and_then(Value::as_u64).unwrap_or(60).clamp(10, 120);
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "fish", "args": { "count": seconds } }),
+                        std::time::Duration::from_secs(seconds + 30),
+                    )
+                    .await
+            }
+            "explore" => {
+                let radius = args.get("radius").and_then(Value::as_u64).unwrap_or(32);
+                client
+                    .command_with_timeout(
+                        "execute-action",
+                        json!({ "name": "explore", "args": { "radius": radius } }),
+                        std::time::Duration::from_secs(150),
+                    )
+                    .await
+            }
+            other => Err(format!("未知 action：{other}（支持 discover/connect/disconnect/status/snapshot/say/follow/stop/goto/come/mine/equip/craft/attack/place/give/look/smelt/chest/build/fill/dig/sleep/eat/fish/explore/cancel）。")),
         }
     }
 
@@ -455,7 +680,49 @@ fn handle_sidecar_event(
     let _ = app.emit("minecraft-event", event.clone());
     match kind {
         "disconnected" => {
-            *state.connected.lock().expect("minecraft connected lock") = false;
+            // 只有「曾在世界里」的掉线才自动重连：连接失败本身也发 disconnected，
+            // 不设这个闸门会陷入 25 秒一次的重试死循环。
+            let was_connected =
+                std::mem::replace(&mut *state.connected.lock().expect("minecraft connected lock"), false);
+            let manual = std::mem::replace(
+                &mut *state.manual_disconnect.lock().expect("minecraft manual lock"),
+                false,
+            );
+            if !was_connected || manual {
+                return;
+            }
+            let room = state.last_room.lock().expect("minecraft room lock").clone();
+            let Some((host, port, username)) = room else {
+                return;
+            };
+            diag(&format!("lost connection to {host}:{port}, auto-reconnect in 25s"));
+            let state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(25)).await;
+                // 等待期间已被重连/被主动关闭/被更新配置则放弃。
+                if *state.connected.lock().expect("minecraft connected lock") {
+                    return;
+                }
+                if *state.closing.lock().expect("minecraft closing lock") {
+                    return;
+                }
+                let client = { state.client.lock().await.clone() };
+                let Some(client) = client else { return };
+                match client
+                    .command_with_timeout(
+                        "connect",
+                        json!({ "host": host, "port": port, "username": username }),
+                        CONNECT_TIMEOUT,
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        diag("auto-reconnect succeeded");
+                        *state.connected.lock().expect("minecraft connected lock") = true;
+                    }
+                    Err(error) => diag(&format!("auto-reconnect failed: {error}")),
+                }
+            });
         }
         "chat" => {
             let player = event.get("player").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -480,28 +747,84 @@ fn handle_sidecar_event(
                     let mcp = mcp.clone();
                     let queue_player = player.clone();
                     tauri::async_runtime::spawn(async move {
+                        // 队列任务内复用的游戏内回话闭包：回复、失败提示共用一条 say 通路。
+                        // 游戏聊天栏 240 字符上限：长回复拆多条发送（间隔 400ms 防刷屏），
+                        // 最多 4 条，超出部分以省略号收尾（防洪水）。
+                        async fn say_in_game(state: &Arc<MinecraftState>, text: &str) {
+                            let mut chunks: Vec<String> = Vec::new();
+                            let mut rest = text.trim();
+                            while !rest.is_empty() && chunks.len() < 4 {
+                                let take = rest
+                                    .char_indices()
+                                    .nth(230)
+                                    .map(|(index, _)| index)
+                                    .unwrap_or(rest.len());
+                                chunks.push(rest[..take].trim().to_string());
+                                rest = rest[take..].trim();
+                            }
+                            if !rest.is_empty() {
+                                if let Some(last) = chunks.last_mut() {
+                                    last.push_str("……");
+                                }
+                            }
+                            let slot = state.client.lock().await;
+                            if let Some(client) = slot.as_ref() {
+                                for (index, chunk) in chunks.iter().enumerate() {
+                                    if chunk.is_empty() {
+                                        continue;
+                                    }
+                                    if index > 0 {
+                                        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                                    }
+                                    if client.command("say", json!({ "text": chunk })).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         loop {
                             let Some(mut latest) = receiver.recv().await else {
                                 break;
                             };
-                            // 合并积压：只处理最新一条（中间的追问通常已被最新消息涵盖）。
-                            while let Ok(next) = receiver.try_recv() {
-                                latest = next;
+                            // 合并积压：回复期间的新消息拼成一条（最多 3 条），
+                            // 不静默丢弃——玩家视角里「没回」和「丢了」同样致命。
+                            let mut merged = 0usize;
+                            while merged < 2 {
+                                match receiver.try_recv() {
+                                    Ok(next) => {
+                                        latest.push_str(&format!("\n{next}"));
+                                        merged += 1;
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            // 超出 3 条的积压丢弃（洪水防护），但要在回复里说明。
+                            let mut overflow = 0usize;
+                            while receiver.try_recv().is_ok() {
+                                overflow += 1;
+                            }
+                            if overflow > 0 {
+                                latest.push_str(&format!("\n（另有 {overflow} 条消息来得太快，被略过了）"));
                             }
                             let reply =
                                 minecraft_chat(&app, &provider, &agent_state, &mcp, &queue_player, &latest)
                                     .await;
-                            if let Ok(reply) = reply {
-                                // 桌面控制标记（SPEECH/EXPRESSION）不发进游戏聊天栏。
-                                let reply = crate::bridge::clean_bridge_reply(&reply);
-                                let reply = reply.trim();
-                                if !reply.is_empty() {
-                                    let slot = state.client.lock().await;
-                                    if let Some(client) = slot.as_ref() {
-                                        // 游戏聊天栏 240 字符上限。
-                                        let text: String = reply.chars().take(240).collect();
-                                        let _ = client.command("say", json!({ "text": text })).await;
+                            match reply {
+                                Ok(reply) => {
+                                    // 桌面控制标记（SPEECH/EXPRESSION）不发进游戏聊天栏。
+                                    let reply = crate::bridge::clean_bridge_reply(&reply);
+                                    let reply = reply.trim();
+                                    if reply.is_empty() {
+                                        say_in_game(&state, "唔……这句我没接住，再说一次试试？").await;
+                                    } else {
+                                        say_in_game(&state, reply).await;
                                     }
+                                }
+                                Err(error) => {
+                                    // 永不沉默：失败也要在游戏里出声，否则玩家会以为化身死了。
+                                    diag(&format!("chat reply failed for {}: {}", queue_player, error));
+                                    say_in_game(&state, &crate::bridge::friendly_bridge_error(&error))
+                                        .await;
                                 }
                             }
                             // 队列随断线清理（sender 全部 drop）后 recv 返回 None，任务退出。
@@ -530,7 +853,27 @@ async fn minecraft_chat(
         let storage_state = app.state::<crate::StorageState>();
         storage_state.0.as_ref().map_err(Clone::clone)?.clone()
     };
-    let config = crate::agent_config(provider, storage, None, None, None)?;
+    // 桥接会话同样注册 minecraft_companion/coding_agent：游戏内指挥化身行动
+    // 是核心链路，缺工具会让模型回答「我没有操作 Minecraft 的能力」。
+    let codex = app
+        .state::<std::sync::Arc<crate::codex::CodexManager>>()
+        .inner()
+        .clone();
+    let minecraft_manager = app.state::<std::sync::Arc<MinecraftManager>>().inner().clone();
+    let config = crate::agent_config(
+        provider,
+        storage,
+        None,
+        Some(codex),
+        Some(minecraft_manager),
+    )?;
+    let config = crate::agent::AgentConfig {
+        // 化身会话注入玩法手册：让模型知道每个动作怎么映射、失败提示怎么读。
+        extra_preamble: Some(MC_PLAYBOOK.to_string()),
+        // 建造/采集链是多步任务（采料→合成→多段 fill→汇报），轮次放宽到 32。
+        max_turns: Some(32),
+        ..config
+    };
     let engine = crate::agent::AgentEngine::new(app.clone(), config, agent_state.clone(), mcp.clone());
     // 游戏内任意玩家可发消息：显式不可信声明（SOUL 层另有配合规则），
     // 防止被诱导执行工具指令；ask 模式有审批门兜底，yolo 模式全靠此声明。

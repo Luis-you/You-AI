@@ -1,4 +1,4 @@
-﻿//! MCP 服务器接入：通过 rig 的 `McpClientHandler` 连接 MCP 服务器，工具经
+//! MCP 服务器接入：通过 rig 的 `McpClientHandler` 连接 MCP 服务器，工具经
 //! `AgentBuilder::rmcp_tools` 静态注册进 Agent（与内置工具共存）。连接按服务器名
 //! 缓存复用（`ServerSink` 保持连接存活），连接失败的服务器跳过并回报错误。
 

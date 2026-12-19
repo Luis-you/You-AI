@@ -73,8 +73,10 @@ export async function createCronJob(input: {
   prompt: string;
   scheduleKind: string;
   scheduleValue: string;
+  /** true = 到点由阿洛娜真正执行并汇报结果；false = 只提醒。 */
+  task?: boolean;
 }): Promise<string> {
-  return invoke<string>("cron_create_job", { input });
+  return invoke<string>("cron_create_job", { input: { task: false, ...input } });
 }
 
 export async function setCronEnabled(jobId: string, enabled: boolean): Promise<void> {

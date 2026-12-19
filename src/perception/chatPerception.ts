@@ -151,7 +151,7 @@ function screenSummaryFromRuntime(runtime: PerceptionRuntime): string {
 function describeObservationBlock(snapshot: ObservationSnapshot): string {
   const reasons = snapshot.safety.uploadBlockReasons;
   if (reasons.includes("visual_provider_not_connected")) {
-    return "视觉模型尚未配置，请先在“阿洛娜的房间 > 模型编队”中配置视觉理解路由。";
+    return "视觉模型尚未配置，请先在“阿洛娜的房间 > 模型与服务”中配置视觉理解路由。";
   }
   if (reasons.includes("sensitive_application")) {
     return "当前窗口可能包含凭据、支付或私密内容，已在本地阻止观察。";

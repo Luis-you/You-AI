@@ -2168,6 +2168,87 @@ h1 {
   cursor: pointer;
 }
 .chat-observation-context button:hover { background: rgb(79 120 173 / 10%); }
+
+/* AG-009：审批卡风险徽标（低/中/高）与原因行 */
+.assistant-tool-approval__risk {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid #d9c8a8;
+  background: rgb(255 248 230 / 90%);
+  color: #9a6b1f;
+}
+.assistant-tool-approval__risk[data-risk="高"] {
+  border-color: #e5b3b3;
+  background: rgb(255 236 236 / 90%);
+  color: #b33a3a;
+}
+.assistant-tool-approval__risk[data-risk="低"] {
+  border-color: #c3dcc3;
+  background: rgb(238 250 238 / 90%);
+  color: #4c7a4c;
+}
+.assistant-tool-approval__why { margin: 4px 0 0; font-size: 11px; color: #8a6d3b; }
+
+/* AG-002：update_plan 计划看板（checklist 卡片，位于详细聊天输入区上方） */
+.chat-plan-card {
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border: 1px solid #e3d9f3;
+  border-radius: 8px;
+  background: rgb(245 240 255 / 80%);
+  color: #6a5b9e;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.chat-plan-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.chat-plan-card__head em {
+  flex: 1;
+  min-width: 0;
+  margin-left: 4px;
+  font-style: normal;
+  font-weight: 400;
+  color: #8a7fb8;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-plan-card__head button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  border: 1px solid #d3c8ec;
+  border-radius: 6px;
+  background: transparent;
+  color: #6a5b9e;
+  cursor: pointer;
+}
+.chat-plan-card__head button:hover { background: rgb(106 91 158 / 10%); }
+.chat-plan-card__steps {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-plan-card__steps li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.chat-plan-card__steps li[data-status="done"] .chat-plan-card__title {
+  text-decoration: line-through;
+  opacity: 0.7;
+}
+.chat-plan-card__steps li[data-status="in_progress"] .chat-plan-card__title { font-weight: 600; }
+.chat-plan-card__mark { flex: 0 0 auto; width: 14px; text-align: center; }
 .perception-settings-actions { display: flex; max-width: 780px; align-items: center; gap: 14px; margin-top: 16px; }
 .perception-settings-actions .voice-settings-note { margin: 0; }
 .voice-settings-actions .voice-settings-note { margin: 0; }
@@ -3832,20 +3913,14 @@ h1 {
 .task-panel__row:hover:not(:disabled), .task-panel__row:focus-visible { border-color: rgb(77 127 184 / 45%); outline: none; }
 .task-panel__row:disabled { cursor: default; opacity: .75; }
 
-/* 连接中断横幅 */
-.chat-connection-issue { margin: 4px 12px 0; padding: 7px 10px; border: 1px solid #e4c591; border-radius: 8px; background: #fff9ee; color: #89653b; font-size: 11px; line-height: 1.5; }
-.chat-connection-issue--quick { margin: 0 0 6px; font-size: 10px; }
-
-/* 代码改动 diff 卡片 */
-.chat-diff-block { margin-top: 8px; border: 1px solid rgb(36 36 34 / 14%); border-radius: 8px; background: #fbfbf9; overflow: hidden; }
-.chat-diff-block > summary { padding: 6px 10px; font-size: 11px; font-weight: 700; color: #555550; cursor: pointer; user-select: none; }
-.chat-diff-block[open] > summary { border-bottom: 1px solid rgb(36 36 34 / 10%); }
-.chat-diff-viewer { border-top: 1px solid rgb(36 36 34 / 8%); }
-.chat-diff-viewer:first-of-type { border-top: 0; }
-.chat-diff-viewer > header { padding: 4px 10px; font-size: 10px; font-weight: 700; color: #6a6a62; background: rgb(36 36 34 / 4%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-diff-viewer .diff { font-size: 10px; }
-.chat-diff-viewer__raw { margin: 0; padding: 8px 10px; max-height: 260px; overflow: auto; font-size: 10px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; user-select: text; }
-.chat-diff-viewer .diff-gutter, .chat-diff-viewer .diff-code { user-select: text; }
+/* 系统提示条（agent-error 等流前错误） */
+.chat-system-notice { display: flex; align-items: center; gap: 6px; margin: 4px 12px 0; padding: 7px 10px; border: 1px solid #e4c591; border-radius: 8px; background: #fff9ee; color: #89653b; font-size: 11px; line-height: 1.5; }
+.chat-system-notice p { flex: 1; margin: 0; min-width: 0; }
+.chat-system-notice svg { flex-shrink: 0; }
+.chat-system-notice__close { display: flex; align-items: center; justify-content: center; padding: 2px; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
+.chat-system-notice__close:hover { background: rgb(137 101 59 / 12%); }
+.chat-system-notice--quick { margin: 0 0 6px; font-size: 10px; }
+.chat-system-notice--quick span { flex: 1; min-width: 0; }
 
 /* 技能商店 */
 .agent-hub-toolbar { display: flex; gap: 6px; margin-bottom: 8px; }

@@ -825,7 +825,24 @@ async fn bridge_chat(
         let storage_state = context.app.state::<crate::StorageState>();
         storage_state.0.as_ref().map_err(Clone::clone)?.clone()
     };
-    let config = crate::agent_config(&context.provider, storage, None, None, None)?;
+    // 微信会话同样注册完整工具集（化身/编码委派），否则模型只能纯聊天。
+    let codex = context
+        .app
+        .state::<std::sync::Arc<crate::codex::CodexManager>>()
+        .inner()
+        .clone();
+    let minecraft_manager = context
+        .app
+        .state::<std::sync::Arc<crate::minecraft::MinecraftManager>>()
+        .inner()
+        .clone();
+    let config = crate::agent_config(
+        &context.provider,
+        storage,
+        None,
+        Some(codex),
+        Some(minecraft_manager),
+    )?;
     let engine = crate::agent::AgentEngine::new(
         context.app.clone(),
         config,

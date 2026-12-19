@@ -1,12 +1,14 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
+  AlertTriangle,
   MessageCircle,
   Mic,
   Plus,
   CircleAlert,
   CircleCheck,
   Eye,
+  ListTodo,
   LoaderCircle,
   SendHorizontal,
   Settings2,
@@ -41,7 +43,6 @@ import {
 } from "../perception/chatPerception";
 import { stopPerceptionSession } from "../perception/perceptionSettings";
 import { AgentSettingsDialog } from "./AgentSettingsDialog";
-import { ChatDiffViewer } from "./ChatDiffViewer";
 import { ChatMarkdown } from "./ChatMarkdown";
 import type { AvatarCue } from "./Live2DCanvas";
 
@@ -51,6 +52,9 @@ type AssistantToolApproval = {
   toolName: string;
   action: string;
   detail: string;
+  /** AG-009：风险等级（低/中/高）与原因，来自后端审批策略表。 */
+  riskLevel?: string;
+  riskReason?: string;
 };
 type ConversationRecord = {
   id: string;
@@ -59,31 +63,26 @@ type ConversationRecord = {
   startedAt: number;
   messageCount: number;
 };
-type ChatDiff = {
-  id: string;
-  title: string;
-  diff: string;
-};
 type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "agent" | "approval" | "error" | "cron";
   content: string;
   approval?: AssistantToolApproval;
   activity?: ToolActivity;
-  diffs?: ChatDiff[];
   pendingLabel?: string;
 };
 type ToolActivityStatus = "running" | "completed" | "failed";
+type ToolActivityEntry = { name: string; count: number; failed: boolean; running: boolean };
 type ToolActivity = {
   status: ToolActivityStatus;
-  tools: Array<{ name: string; count: number; failed: boolean }>;
+  tools: ToolActivityEntry[];
   eventCount: number;
   startedAt: number;
   completedAt?: number;
 };
 type ActiveToolActivity = {
   requestId: string;
-  tools: Map<string, { name: string; count: number; failed: boolean }>;
+  tools: Map<string, ToolActivityEntry>;
   eventCount: number;
   startedAt: number;
 };
@@ -199,21 +198,6 @@ function formatElapsed(milliseconds: number) {
 }
 
 const MemoizedChatMarkdown = memo(ChatMarkdown);
-
-// diff 内容只在用户展开 <details> 时才解析渲染。
-// 创建整个项目的会话会产生几十段全文件 diff，全部隐藏渲染曾把 WebView2 内存打爆（Out of Memory）。
-function LazyDiffDetails({ diffs }: { diffs: ChatDiff[] }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <details
-      className="chat-diff-block"
-      onToggle={(event) => setOpen((event.target as HTMLDetailsElement).open)}
-    >
-      <summary>查看代码改动（{diffs.length} 处）</summary>
-      {open && diffs.map((entry) => <ChatDiffViewer key={entry.id} title={entry.title} diff={entry.diff} />)}
-    </details>
-  );
-}
 
 const SPEECH_DIRECT_LIMIT = 120;
 const SPEECH_MARKER_OPEN = "[YOU_AI_SPEECH]";
@@ -352,6 +336,8 @@ export function ChatPanel({
   const [draft, setDraft] = useState("");
   // P8-002：桌宠提醒卡片点「去聊天」后，待注入下一轮对话的观察摘要（不可信数据）。
   const [pendingObservationContext, setPendingObservationContext] = useState<string | null>(null);
+  // AG-002：update_plan 工具的计划看板（Rust 广播 plan-updated，按会话分流）。
+  const [planCard, setPlanCard] = useState<{ steps: { title: string; status: string }[]; summary: string | null } | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // 桌面端自行投递的定时提醒气泡：纯 UI 呈现，不写 Hermes 历史，
   // 历史刷新/会话切换后仍保留在本窗口。
@@ -376,7 +362,9 @@ export function ChatPanel({
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
   const [sharedConversationId, setSharedConversationId] = useState<string | null>(null);
   const [sharedConversationStreaming, setSharedConversationStreaming] = useState(false);
-  const [connectionIssue, setConnectionIssue] = useState<string | null>(null);
+  // 系统提示条：承载 Rust `agent-error` 的流前错误（MCP 连接失败、工具重名等）。
+  // 这类错误此前只用于把工具卡标红，文案本身被丢弃，用户看不到原因（D-010）。
+  const [systemNotice, setSystemNotice] = useState<string | null>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const activeRequestIdRef = useRef<string | null>(null);
@@ -522,7 +510,7 @@ export function ChatPanel({
       // 自研内核为进程内事件广播：无连接层事件（gateway.*）与断线重同步。
       if (event.type === "agent.status") {
         if (event.payload.phase === "idle") {
-          setConnectionIssue(null);
+          setSystemNotice(null);
         }
         return;
       }
@@ -533,6 +521,26 @@ export function ChatPanel({
         event.sessionId &&
         event.sessionId !== activeRequestSessionIdRef.current
       ) {
+        return;
+      }
+      // AG-002：计划看板事件（update_plan 工具）。空 steps = 模型清除计划。
+      if (event.type === "plan.updated") {
+        const rawSteps = Array.isArray(event.payload.steps) ? event.payload.steps : [];
+        const steps = rawSteps
+          .map((step) => ({
+            title: String((step as { title?: unknown })?.title ?? ""),
+            status: String((step as { status?: unknown })?.status ?? "pending"),
+          }))
+          .filter((step) => step.title.length > 0);
+        if (steps.length === 0) {
+          setPlanCard(null);
+          return;
+        }
+        const rawSummary = event.payload.summary;
+        setPlanCard({
+          steps,
+          summary: typeof rawSummary === "string" && rawSummary.trim() ? rawSummary : null,
+        });
         return;
       }
       if (event.type === "message.complete") {
@@ -550,7 +558,9 @@ export function ChatPanel({
           : status;
         const structuredActivity: ToolActivity = {
           status: effectiveStatus,
-          tools: Array.from(activity.tools.values()),
+          tools: Array.from(activity.tools.values()).map((tool) =>
+            effectiveStatus === "running" ? tool : { ...tool, running: false }
+          ),
           eventCount: activity.eventCount,
           startedAt: activity.startedAt,
           completedAt: effectiveStatus === "running" ? undefined : Date.now(),
@@ -684,11 +694,12 @@ export function ChatPanel({
         const name = toolActivityName(event.payload);
         const key = toolActivityKey(event.payload, name);
         const failed = isFailedToolEvent(event.type, event.payload);
+        const starts = startsToolInvocation(event.type);
         const activity = toolActivityRef.current;
         if (!activity || activity.requestId !== requestId) {
           toolActivityRef.current = {
             requestId,
-            tools: new Map([[key, { name, count: 1, failed }]]),
+            tools: new Map([[key, { name, count: 1, failed, running: starts }]]),
             eventCount: 1,
             startedAt: Date.now(),
           };
@@ -697,52 +708,28 @@ export function ChatPanel({
           if (previous) {
             activity.tools.set(key, {
               ...previous,
-              count: key === name && startsToolInvocation(event.type) ? previous.count + 1 : previous.count,
+              // 同一 toolCallId 的 start→complete 是一次调用，不重复计数；
+              // 无 toolCallId 时（key 退化为工具名）每个 start 记一次。
+              count: starts && key === name ? previous.count + 1 : previous.count,
               failed: previous.failed || failed,
+              running: starts,
             });
           } else {
-            activity.tools.set(key, { name, count: 1, failed });
+            activity.tools.set(key, { name, count: 1, failed, running: starts });
           }
           activity.eventCount += 1;
         }
-        const hasFailedTool = Array.from(toolActivityRef.current?.tools.values() ?? []).some((tool) => tool.failed);
+        const toolStates = Array.from(toolActivityRef.current?.tools.values() ?? []);
+        const hasFailedTool = toolStates.some((tool) => tool.failed);
         updateToolActivity(hasFailedTool ? "failed" : "running");
         onAvatarCueChange(hasFailedTool ? "frustrated" : "focused");
-        // tool.complete 的 inline_diff 是服务端基于写入前快照生成的统一 diff，直接渲染成代码改动卡片。
-        if (event.type === "tool.complete" && typeof event.payload.inline_diff === "string") {
-          let diffText = event.payload.inline_diff.replace(/\x1b\[[0-9;]*m/g, "").trim();
-          // 新建文件的 diff 会包含全文，行数无上限；截断到 1500 行，防止单次渲染/存储失控。
-          const MAX_DIFF_LINES = 1500;
-          const diffLineCount = diffText.split("\n").length;
-          if (diffLineCount > MAX_DIFF_LINES) {
-            diffText = diffText.split("\n").slice(0, MAX_DIFF_LINES).join("\n")
-              + `\n…（diff 共 ${diffLineCount} 行，仅展示前 ${MAX_DIFF_LINES} 行）`;
-          }
-          if (diffText) {
-            const args = (event.payload.args ?? {}) as Record<string, unknown>;
-            const filePath = String(args.path ?? args.file ?? args.file_path ?? "").trim();
-            const diffEntry: ChatDiff = {
-              id: `diff-${String(event.payload.tool_id ?? event.payload.tool_call_id ?? Date.now())}`,
-              title: filePath ? `${name} · ${filePath}` : name,
-              diff: diffText,
-            };
-            const targetId = "assistant-" + requestId;
-            setMessages((current) => {
-              const index = current.findIndex((message) => message.id === targetId);
-              if (index === -1) {
-                return [...current, { id: targetId, role: "assistant", content: "", diffs: [diffEntry] }];
-              }
-              return current.map((message) =>
-                message.id === targetId ? { ...message, diffs: [...(message.diffs ?? []), diffEntry] } : message,
-              );
-            });
-          }
-        }
         return;
       }
       if (event.type === "error") {
         // 流前错误（如 MCP 服务器连接失败）没有工具卡可标记：
         // 只在已有工具活动时视为工具失败，避免正常轮次被误标受挫。
+        const message = String(event.payload.message ?? "").trim();
+        if (message) setSystemNotice(message);
         if (toolActivityRef.current !== null) {
           updateToolActivity("failed");
           onAvatarCueChange("frustrated");
@@ -754,7 +741,14 @@ export function ChatPanel({
         if (!token) return;
         const action = String(event.payload.action ?? event.payload.title ?? "需要确认的操作");
         const detail = String(event.payload.detail ?? event.payload.description ?? "");
-        const approval = { token, toolName: String(event.payload.tool_name ?? "tool"), action, detail };
+        const approval = {
+          token,
+          toolName: String(event.payload.tool_name ?? "tool"),
+          action,
+          detail,
+          riskLevel: typeof event.payload.riskLevel === "string" ? event.payload.riskLevel : undefined,
+          riskReason: typeof event.payload.riskReason === "string" ? event.payload.riskReason : undefined,
+        };
         setMessages((current) => [...current, { id: `approval-${token}`, role: "approval", content: action, approval }]);
         setQuickApproval(approval);
         onAvatarCueChange("focused");
@@ -1006,6 +1000,8 @@ export function ChatPanel({
     }
     // P8-002 一次性观察摘要只在拿到它的会话里注入；切走/新建即丢弃，不泄漏到别的会话。
     setPendingObservationContext(null);
+    // AG-002：计划看板同样是会话内一次性状态，切走/新建即清空。
+    setPlanCard(null);
 
     selectionInFlightRef.current = true;
     stopSpeech();
@@ -1552,7 +1548,7 @@ export function ChatPanel({
               <p>{status === "running" ? "阿洛娜正在处理，请稍候。" : status === "completed" ? "任务步骤已执行完毕。" : "部分步骤没有完成，可查看详情。"}</p>
               <details>
                 <summary>查看操作详情（{eventCount} 条事件）</summary>
-                <ul>{tools.map((tool, index) => <li key={`${tool.name}-${index}`}><span>{tool.name}{tool.failed ? "（未完成）" : ""}</span><small>{tool.count} 次</small></li>)}</ul>
+                <ul>{tools.map((tool, index) => <li key={`${tool.name}-${index}`}><span>{tool.name}{tool.failed ? "（未完成）" : tool.running && status === "running" ? "（进行中）" : ""}</span><small>{tool.count} 次</small></li>)}</ul>
               </details>
             </article>
           );
@@ -1591,9 +1587,6 @@ export function ChatPanel({
           {message.role === "assistant" && message.content
             ? <MemoizedChatMarkdown content={message.content} />
             : message.content || message.pendingLabel || "正在组织语言…"}
-          {message.diffs && message.diffs.length > 0 && (
-            <LazyDiffDetails diffs={message.diffs} />
-          )}
         </article>
       );
     });
@@ -1601,9 +1594,18 @@ export function ChatPanel({
 
   const renderApprovalCard = (approval: AssistantToolApproval, key = approval.token) => (
     <article key={key} className="assistant-tool-approval" aria-label={`${approval.action}确认`}>
-      <header><Sparkles size={14} aria-hidden="true" /><strong>需要确认</strong></header>
+      <header>
+        <Sparkles size={14} aria-hidden="true" />
+        <strong>需要确认</strong>
+        {approval.riskLevel && (
+          <span className="assistant-tool-approval__risk" data-risk={approval.riskLevel} title={approval.riskReason}>
+            {approval.riskLevel}风险
+          </span>
+        )}
+      </header>
       <p>{approval.action}</p>
       <code title={approval.detail}>{approval.detail}</code>
+      {approval.riskReason && <p className="assistant-tool-approval__why">{approval.riskReason}</p>}
       <footer>
         <button type="button" onClick={() => void respondToToolApproval(approval, false)}>拒绝</button>
         <button className="assistant-tool-approval__allow" type="button" onClick={() => void respondToToolApproval(approval, true)}>允许一次</button>
@@ -1775,7 +1777,15 @@ export function ChatPanel({
               <span>Agent 设置</span>
             </button>
            </header>
-           {connectionIssue && <p className="chat-connection-issue" role="alert">{connectionIssue}</p>}
+           {systemNotice && (
+             <div className="chat-system-notice" role="alert">
+               <AlertTriangle size={15} aria-hidden="true" />
+               <p>{systemNotice}</p>
+               <button type="button" className="chat-system-notice__close" onClick={() => setSystemNotice(null)} aria-label="关闭提示">
+                 <X size={14} aria-hidden="true" />
+               </button>
+             </div>
+           )}
            <div ref={feedRef} className="chat-feed chat-feed--detail" aria-live="polite" aria-label="聊天记录" onScroll={handleFeedScroll}>
              {renderMessages()}
              {renderStallNotice()}
@@ -1788,6 +1798,28 @@ export function ChatPanel({
                   <button type="button" aria-label="移除观察摘要" onClick={() => setPendingObservationContext(null)}>
                     <X size={13} aria-hidden="true" />
                   </button>
+                </aside>
+              )}
+              {planCard && (
+                <aside className="chat-plan-card" role="status" aria-label="本轮计划">
+                  <div className="chat-plan-card__head">
+                    <ListTodo size={13} aria-hidden="true" />
+                    <span>本轮计划</span>
+                    {planCard.summary && <em>{planCard.summary}</em>}
+                    <button type="button" aria-label="关闭计划看板" onClick={() => setPlanCard(null)}>
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <ul className="chat-plan-card__steps">
+                    {planCard.steps.map((step, index) => (
+                      <li key={index} data-status={step.status}>
+                        <span className="chat-plan-card__mark" aria-hidden="true">
+                          {step.status === "done" ? "✓" : step.status === "in_progress" ? "◐" : "○"}
+                        </span>
+                        <span className="chat-plan-card__title">{step.title}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </aside>
               )}
               {renderComposer()}
@@ -1873,7 +1905,12 @@ export function ChatPanel({
         </button>
       </div>
       <section className="companion-panel companion-panel--quick" aria-label="阿洛娜快捷输入">
-        {connectionIssue && <p className="chat-connection-issue chat-connection-issue--quick" role="alert">{connectionIssue}</p>}
+        {systemNotice && (
+          <p className="chat-system-notice chat-system-notice--quick" role="alert">
+            <AlertTriangle size={13} aria-hidden="true" />
+            <span>{systemNotice}</span>
+          </p>
+        )}
         {renderComposer(true)}
       </section>
       {approvalError && <p className="assistant-tool-approval-error" role="alert">{approvalError}</p>}

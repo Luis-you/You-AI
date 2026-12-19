@@ -3,9 +3,9 @@
 > 角色策略：当前仅保留阿洛娜 4.6 一套 Live2D 资产和一个渲染入口。设置中的“能力连接”仅管理阿洛娜各项能力所需的服务路由，不新增角色、形象或 Live2D 模型选择。
 
 > 本文是项目实际状态的唯一事实源，面向持续 Vibe Coding 和 AI 交接。
-> 最后更新：2026-08-22。
-> 当前阶段：阶段 0、阶段 1 与阶段 2 已完成；阶段 3、阶段 4、阶段 5 与阶段 7 已完成代码实现，当前集中进行桌面端到端验收；阶段 6 已废弃。2026-08-05 阶段 7 主路径已切换为自研 rig 内核（Hermes 运行时整体移除），阶段 7 验收按新内核执行。2026-08-01 经用户确认：新阶段 8 为「宠物智能」（主动观察交流、情绪进上下文、观察入口收编），原阶段 8「巩固与发布」顺延为阶段 9。2026-08-22 阶段 8 的 P8-001 至 P8-004 已全部完成代码实现，P8-005 自动回归通过、24h 实测待执行。
-> 当前可运行状态：Tauri 2 透明置顶桌宠窗口可运行，阿洛娜 4.6 Live2D 已真实渲染；PTT、本地 Whisper、MiMo / 本地 CosyVoice 播报、打断和真实 RMS 口型已接入。主聊天与任务由进程内 rig Agent 引擎承担（Tauri 事件+命令，无 WS/子进程 runtime），“Agent 推理”（code）路由同时服务日常对话、任务执行与长期记忆候选提炼；视觉、TTS、会话命名（session_title）为独立路由（情绪评估路由已随 P5 情绪系统移除）。工具集：记忆搜索/保存、定时提醒、Tavily 搜索、终端（审批+命令解析级高危硬拦截）、文件读写（审批+默认目录路径约束）、Skills（技能即工具）、MCP 服务器。聊天中明确要求查看屏幕、窗口、界面或当前报错时，会先执行一次安全单帧视觉理解，再把受控摘要交给会话。发送前会根据用户输入召回最多 6 条活跃长期记忆（sensitivity=normal、confidence≥0.85、importance≥0.40）并注入 `[YOU_AI_MEMORY_CONTEXT]` 信封；成功完成后以用户原文与最终回答触发候选提炼，写入新记忆并记录召回证据。定时任务落库自调度（schema v14），先认领（advance）再投递（at-most-once），到点气泡+语音投递。长期记忆的本地存储、管理、纠正、导出、删除和索引已恢复跨会话闭环。
+> 最后更新：2026-09-30（AG 框架升级第一批 AG-001~AG-006 落地 + 构建 manifest 修复，新增 ADR-0008）。
+> 当前阶段：阶段 0/1/2 已完成；阶段 3（记忆）、阶段 4（屏幕理解）、阶段 7（聊天内 Agent）、阶段 8（宠物智能）均已完成代码实现并处于人工验收；阶段 5 已退役（架构替换）；阶段 6 已废弃删除；阶段 9 未开始。HiyoriAI 参考三阶段升级三项全部落地：Codex 编码委派、微信 iLink 通道、Minecraft 化身（已迭代至 MC-006）。
+> 当前可运行状态：三窗口（桌宠主窗 / 详细聊天窗 / 设置窗）可运行，阿洛娜 4.6 Live2D 真实渲染；PTT + 本地 Whisper、MiMo / 本地 CosyVoice 播报、打断与真实 RMS 口型已接入。主聊天与任务由进程内 rig 0.36 Agent 引擎承担（Tauri 事件 + 命令，无 WS/子进程 runtime）；「Agent 推理」（code）路由同时服务日常对话、任务执行、记忆提炼、播报精炼、洞察判断与历史压缩；视觉、TTS、会话命名为独立路由。工具集：记忆搜索/保存、定时提醒、Tavily 搜索/提取、网页抓取、子代理委派、终端（审批 + 命令解析级硬拦截）、文件读写（审批 + 默认目录沙箱）、Skills（技能即工具）、MCP 服务器工具、`coding_agent`/`codex_projects`（Codex 委派）、`minecraft_companion`（游戏化身，27 个动作）。聊天中明确要求查看屏幕时先做一次安全单帧视觉理解再交给会话。发送前召回最多 6 条活跃长期记忆（sensitivity=normal、confidence≥0.85、importance≥0.40）注入 `[YOU_AI_MEMORY_CONTEXT]` 信封；成功回合后触发候选提炼并记录召回证据。定时任务落库自调度（DB schema v16），先认领（advance）再投递（at-most-once）。微信 iLink 与 Minecraft 化身各自复用同一 Agent 内核（会话键 `wechat-*` / `minecraft`）。
 
 ## AI 开发前必读
 
@@ -27,19 +27,47 @@
 
 ## 当前快照
 
+> 2026-08-24 经全量代码审计核对（Rust 后端 34 个源文件、前端 25 个文件、sidecar、脚本、docs）。
+
 | 项目 | 当前事实 |
 |---|---|
-| Git | 已初始化，分支 `main`，文档基线已提交并推送 |
+| Git | 分支 `main`，最新提交 `048d437 feat(integration)`；MC-002~MC-006 的 Minecraft 升级与本轮文档更新**尚未提交** |
 | 远程 | `origin = http://192.168.31.234:3000/ovoc/You-AI.git` |
-| 应用代码 | Tauri 2 + React + TypeScript 透明置顶桌宠窗口 PoC |
-| 构建系统 | pnpm、Vite、Cargo、Tauri CLI |
-| 测试 | 2026-07-31 Rust 主测试 116 通过、1 个需本机模型的 BGE smoke test 忽略；`cargo check` 零警告，前端 TypeScript 与生产构建通过。旧 Agent、旧会话仓储和未接入的记忆编排测试已随实现删除；P4-007 单显示器密码控件 PoC 通过 |
-| 当前阶段 | 阶段 0、1、2 已完成；阶段 3、4、5、7 已完成代码实现并处于人工验收；P6 已废弃；阶段 8「宠物智能」P8-001 至 P8-004 代码完成（2026-08-22），P8-005 自动回归通过、24h 实测待执行；阶段 9 未开始 |
-| 数据库 | SQLCipher + DPAPI 随机 key、迁移框架（v14）、`provider_calls`、长期记忆、关系状态表及 `memory_recall_events` 证据表；`conversations`/`messages`（schema v13 扩展 key/last_message_preview/tool_calls_json，会话持久化与历史）与 `cron_jobs`（schema v14，定时任务本地自调度）为当前会话层；候选审计通过 `hermes_session_id`（字段名兼容）与会话关联。长期记忆支持列表、纠正、导出、彻底删除、FTS/BGE 派生索引维护、Context Pack 召回、自动候选提炼与召回证据记录；`secure_delete` 已启用 |
-| 默认 Live2D | 阿洛娜 4.6；P0-004 参数绑定和 P1-006 对话 Cue 已完成；原始资产有 17 个表情文件，运行时先精选 5 个，完整情绪映射留待阶段 5 |
-| AI Provider 与 Agent | settings schema v17 只保留 Agent 推理、视觉、TTS、情绪评估四条真实路由，外加可选的用户自定义附加指令与 Tavily Key；旧聊天/记忆字段只在读取旧 JSON 时被忽略，不再持久化。Key 按能力隔离在 Windows 凭据管理器。Agent 主路径为进程内 rig 0.36 引擎（`agent.rs`+`agent_tools.rs`），详细聊天可管理工作目录、审批与定时任务；无独立 runtime 子进程 |
-| 本地模型 | Whisper `large-v3-turbo` Q5_0：CUDA 优先、CPU 回退均已实测；BGE-M3 INT8 ONNX 固定 CPU |
-| 会话体验 | UX-001 已按用户最终选择完成：主面板只保留脚下快捷输入、麦克风、发送与独立“聊天 / 新建”；不显示回复气泡，文字回复和最近 50 条会话统一进入详细聊天窗口；两个窗口共享当前会话，支持新建、切换和永久删除 |
+| 应用代码 | Tauri 2 + React 19 + TypeScript；三窗口（桌宠 main / 聊天 chat / 设置 settings，后两个由 Rust 运行时创建） |
+| Rust 规模 | 34 个源文件，最大 `lib.rs` 3871 行、`agent_tools.rs` 1716 行、`provider/chat.rs` 1317 行、`storage/memory.rs` 1194 行、`codex.rs` 1139 行、`agent.rs` 1134 行 |
+| 前端规模 | 25 个文件，最大 `ChatPanel.tsx` 1882 行、`SettingsWindow.tsx` 923 行、`AgentSettingsDialog.tsx` 669 行；样式集中在 `App.css`（3924 行） |
+| 接口面 | 78 个 `#[tauri::command]`（全部已注册，有契约测试兜底）；后端 emit 事件 19 个 |
+| 构建系统 | pnpm、Vite 7、Cargo、Tauri CLI；三个 bin（`you-ai`、`local-model-worker`、`p0_008_perception_poc`） |
+| 测试基线 | 2026-09-30：`cargo test --lib` **160 passed / 0 failed / 1 ignored**（BGE 本机资产 smoke 按设计忽略）；`scripts/check-rust-discipline.ps1` 零问题；`pnpm build` 通过；`node --check` worker.js 通过 |
+| 数据库 | SQLCipher + DPAPI 包装随机 key，**schema v16**，14 张表（含 FTS5 与 vec0 虚表）；`foreign_keys=ON`、WAL、`secure_delete`、`trusted_schema=OFF` |
+| 设置 | `settings.json` **schema v16**（与 DB 版本同号但无关联）；四条模型路由 + 音频 + 感知 + 主动 + 权限 + 自定义指令 + Skills + MCP + Codex + 微信 + Minecraft |
+| 密钥 | 路由 Key / Tavily 在 Windows 凭据管理器；微信 token 在 keyring（`you_ai_wechat_token`）；DB 主密钥为 DPAPI 包装文件；settings.json 绝不含密钥（有 `debug_assert`） |
+| 默认 Live2D | 阿洛娜 4.6；13 个表情白名单（逐帧参数直写，SDK `expression()` 在本 moc3 上不持久）；原始资产另有 5 个表情对当前 moc3 无效果，不注册 |
+| Agent 内核 | rig **0.36.0**（精确锁定），`max_tokens=4096`，工具轮次默认 16 / Minecraft 化身会话 32；审批超时 300s；流读看门狗 180s；历史 40 条、超 24000 字符触发后台摘要压缩 |
+| 外部集成 | Codex `app-server`（RPC 30s / 崩溃退避 60s）、微信 iLink（长轮询 40s / 登录 8 分钟上限）、Minecraft sidecar（命令 30s / 连接 60s / 建造 600s / 掉线 25s 自动重连） |
+| 本地模型 | Whisper `large-v3-turbo` Q5_0：CUDA 优先（显存 ≥1.5 GiB）、CPU/8 线程回退；BGE-M3 INT8 ONNX 固定 CPU、1024 维 |
+| 运行时路径 | 数据库/设置在 `%LOCALAPPDATA%\com.youai.desktop\data`；诊断日志在 `%APPDATA%\com.youai.desktop\memory-extraction.log`（512 KiB 轮转）；记忆导出在 `文档\You AI Exports` |
+
+## 已知缺陷
+
+> 2026-08-24 全量审计发现，按影响排序。修复时在本表登记结论并移入变更记录。全部 14 项已于当日修复。
+
+| ID | 严重度 | 位置 | 问题 | 影响 |
+|---|---|---|---|---|
+| D-001 | ~~高~~ ✅ 2026-08-24 | `lib.rs:151-222, 3182` | ~~TTS 槽位泄漏~~ 已修复：`begin` 改为返回 RAII 守卫 `TtsSynthesisGuard`，任意 `?` 早退/panic 展开均自动 `finish()` 释放槽位；`cancel` 取消后由持守 future 出错返回时清槽 | 回归测试 `tts_slot_is_released_when_caller_returns_early` / `tts_slot_is_released_on_panic_unwind` 覆盖 |
+| D-002 | ~~中~~ ✅ 2026-08-24 | `memory_bridge.rs:198`、`agent_tools.rs:159` | ~~Rust 从不 emit `memory-updated`~~ 已修复：后台提炼写入与 `memory_save` 工具保存后均广播 `memory-updated`（携带 `created` 计数），前端长期记忆页自动刷新 | — |
+| D-003 | ~~中~~ ✅ 2026-08-24 | `memory_bridge.rs:19-23, 49-54`、`agent_tools.rs:127-133` | ~~写入/召回阈值不一致~~ 已修复：召回门槛提为 `pub(crate)` 常量，提炼写入前用 `meets_recall_threshold` 同标准筛除并留 `below_recall_threshold` 审计；提炼 prompt 显式声明两个门槛；`memory_save` 的 importance 下限对齐召回门槛 | 回归测试 `write_threshold_matches_recall_threshold` / `extraction_prompt_declares_thresholds` 覆盖 |
+| D-004 | ~~中~~ ✅ 2026-08-24 | `agentClient.ts:62-70` | ~~`tool-event` 一律映射为 `tool.complete`~~ 已修复：按 `status` 分流为 `tool.start`/`tool.complete`/`tool.failed`；`ChatPanel` 计数按 toolCallId 去重累加，工具卡逐工具显示「进行中/未完成」 | — |
+| D-005 | ~~中~~ ✅ 2026-08-24 | `agent.rs:750-757, 805-806` | ~~主对话 token 用量恒 None~~ 已修复：从 rig `FinalResponse.usage()` 回填 `prompt_tokens`/`completion_tokens`（聚合本轮多回合）；本地 TTS 无 token 概念保持 None | 用量面板不再漏掉主对话来源 |
+| D-006 | ~~中~~ ✅ 2026-08-24 | `tauri.conf.json:29` | ~~CSP `img-src` 不含 `data:`~~ 已修复：`img-src 'self' data: asset: http://asset.localhost`，仅放行 `data:` 图片来源（微信登录二维码所需），未放宽其他指令 | 生产构建下二维码可显示 |
+| D-007 | ~~中~~ ✅ 2026-08-24 | `lib.rs:1662-1670`、`cronClient.ts:73-82` | ~~`task` 硬编码 `false`~~ 已修复：`NewCronJobInput` 增加 `task` 字段由调用方显式指定；前端 `createCronJob` 默认 `task: false`（提醒型），设置页可勾选执行型 | — |
+| D-008 | ~~中~~ ✅ 2026-08-24 | `embeddings.rs:143-176`、`local_model.rs:195-219` | ~~依赖 `.tmp-p0-006` 开发目录~~ 已修复：模型资产（bge-m3/python-deps/whisper/whisper-cuda，约 2.3GB）迁入数据目录 `models/`；两个解析器统一为「程序目录 models → 数据目录 models」，删除祖先目录回退；bench 脚本默认路径同步改为数据目录；`.tmp-p0-006` 已删 | 端到端验证：BGE-M3 worker 从新路径返回 1024 维单位向量（被 ignore 的 e2e 测试手动跑通） |
+| D-009 | ~~低~~ ✅ 2026-08-24 | `agent_tools.rs:532-618` | ~~词法沙箱可经目录链接绕出~~ 已修复：在词法 `..` 归一化之上增加真实路径层——对存在的最深祖先 `canonicalize`（解析 junction/symlink/8.3 短名）再做前缀比较 | 回归测试用真实 symlink/junction 验证越界被拦截、目录内正常路径放行 |
+| D-010 | ~~低~~ ✅ 2026-08-24 | 前端多处 | ~~死代码与过时文案~~ 已修复：diff 卡片链路（`ChatDiffViewer.tsx`+`react-diff-view`）整体移除；`connectionIssue` 死状态改造为 `systemNotice` 提示条并接入 `agent-error` 流前错误文案；「模型编队」过时文案更正为「模型与服务」 | 维护误导问题已消除 |
+| D-011 | ~~低~~ ✅ 2026-08-24 | `Cargo.toml:41` + `Cargo.lock` | ~~伞 crate 拉入双 rig-core~~ 已修复：改为直依 `rig-core = "=0.36.0"`（其 lib 名即 `rig`，代码零改动）；Cargo.lock 由 8474 行减至 2451 行（-6020），伞 crate 的 5 个可选子 crate 及其 0.38 依赖树整体移除。注：审计所称「同编译单元两个 rig-core」实为 lockfile 记录噪音（可选依赖未激活不参与编译），但仍值得清理 | — |
+| D-012 | ~~低~~ ✅ 2026-08-24 | 仓库根 | ~~残留临时产物~~ 已清理：`.tmp-arona-render*.png`、`.tmp-live2d*.png`、`.tmp-core/`、`.tmp-p0-007/`、`.tmp-p0-008/`、`scripts/__pycache__/`（含误入 git 的 `.pyc`）已删；`p0_008_perception_poc` bin 与其运行脚本已移除。**保留** `.tmp-p0-006/`：D-008 修复前它是本机 BGE-M3 模型唯一来源 | 仓库整洁度恢复；`.gitignore` 已补 `__pycache__/`/`*.pyc` |
+| D-013 | ~~低~~ ✅ 2026-08-24 | `lib.rs:1972` | ~~`save_model_route` 不广播事件~~ 已修复：保存路由后 emit 事件，其他窗口视图自动刷新；用户可见错误文案中的机器专属绝对路径已清除（全仓 `F:\` 扫描为零） | — |
+| D-014 | ~~低~~ ✅ 2026-08-24 | `lib.rs` 契约测试 | ~~相对路径读源码~~ 已修复：改用 `env!("CARGO_MANIFEST_DIR")` 拼绝对路径，workspace 根跑 `cargo test` 不再 panic | — |
 
 ## 已完成
 
@@ -166,17 +194,43 @@
 
 ## 正在进行
 
-阶段 8「宠物智能」代码已全部完成（P8-001~P8-004，2026-08-22），P8-005 自动回归通过；当前集中做桌面人工验收：24h 打扰度与视觉调用成本实测、真实恶意画面注入对抗、主动观察卡片→「去聊天」注入链路、表情标记驱动。
+**Minecraft 化身实测（当前焦点）**：MC-002~MC-006 六批升级已完成代码与自动验证，等游戏内实测反馈。测试须在 **≤1.21.x** 的世界（mineflayer 最高支持 1.21.11，用户游戏版本 26.1.2 需切版本）。异常排查取 `%APPDATA%\com.youai.desktop\memory-extraction.log` 的 `[minecraft]`/`[tool]`/`[panic]` 行。
 
-2026-08-22 完成全项目多轮审查（5 视角审查 + 2 路交叉验证，报告见 `docs/review-2026-08-22.md`）并修复其 Top 8 与大部分 Medium 项：技能/内置工具重名审批绕过（H1）、同会话单飞 TOCTOU（H2）、记忆召回阻塞 tokio 执行器（H3）、终端子串黑名单可绕过（H4，改命令解析级拦截）、审批卡盲批（H5，携带截断参数）、流式无看门狗（H6，180s 读超时自动收尾）、摘要压缩覆写新上下文（H7，历史版本号比对）、前端切会话 isStreaming 卡死与观察摘要跨会话泄漏（H8/M2）。另修复 cron 先认领再投递（M3）、事件订阅失败自愈（M4）、诊断日志轮转（M5）、文件工具默认目录沙箱（M6）、AgentEngine 死代码收敛（M7）、轮询 in-flight 守卫（M9）、记忆信封注入面收敛（M10）、双屏幕信封嵌套（M12）、MCP 首连竞态（M13）、Tavily Key 迁入凭据管理器（M1）。
+**阶段 8「宠物智能」桌面验收**：P8-001~P8-004 代码完成、P8-005 自动回归通过；待做 24h 打扰度与视觉调用成本实测、真实恶意画面注入对抗、主动观察卡片→「去聊天」注入链路、表情标记驱动验证。
 
-阶段 7（rig 内核聊天内 Agent）与阶段 3/4 的桌面端到端验收仍在进行：真实任务、审批、失败、YOLO、取消路径与跨会话记忆召回/纠正/彻底删除。阶段 5（PAD 情绪/关系状态）已随「模型标记驱动表情」架构退役，其主动交流治理由 P8-001 观察链路继承。
+**阶段 7 / 阶段 3 / 阶段 4 端到端验收**：真实任务、审批、失败、YOLO、取消路径与跨会话记忆召回/纠正/彻底删除仍未完成人工验收。
+
+2026-08-22 完成全项目多轮审查（5 视角 + 2 路交叉验证，报告见 `docs/review-2026-08-22.md`）并修复其 Top 8 与大部分 Medium 项：技能/内置工具重名审批绕过（H1）、同会话单飞 TOCTOU（H2）、记忆召回阻塞 tokio 执行器（H3）、终端子串黑名单可绕过（H4，改命令解析级拦截）、审批卡盲批（H5，携带截断参数）、流式无看门狗（H6，180s 读超时自动收尾）、摘要压缩覆写新上下文（H7，历史版本号比对）、前端切会话 isStreaming 卡死与观察摘要跨会话泄漏（H8/M2）。另修复 cron 先认领再投递（M3）、事件订阅失败自愈（M4）、诊断日志轮转（M5）、文件工具默认目录沙箱（M6）、AgentEngine 死代码收敛（M7）、轮询 in-flight 守卫（M9）、记忆信封注入面收敛（M10）、双屏幕信封嵌套（M12）、MCP 首连竞态（M13）、Tavily Key 迁入凭据管理器（M1）。审查报告中的「删除会话 FK」为误报，不需修。
+
+2026-08-24 完成全量代码审计（Rust 后端 + 前端 + sidecar + 脚本 + docs 逐文件），产出「已知缺陷」表 D-001~D-014 并据此修订三份文档；缺陷本身尚未修复。
+
+2026-08-24 完成 CLEAN-001（D-010/D-012）：① 移除 diff 卡片链路——`ChatDiffViewer.tsx` 删除、`react-diff-view` 依赖与 diff 卡片样式清除；② `connectionIssue` 死状态（只会被置 null）改造为 `systemNotice` 系统提示条，接入 Rust `agent-error` 的流前错误文案（MCP 连接失败、工具重名等此前被静默丢弃），idle 时自动清除、可手动关闭；③ 「模型编队」更正为「模型与服务」；④ 删除 `p0_008_perception_poc` bin、`run-p0-008-perception-poc.ps1`、误入 git 的 `.pyc` 与全部 `.tmp-*` 渲染/基准产物（`.tmp-p0-006/` 因承载 BGE-M3 模型、D-008 未修复而保留）；⑤ `.gitignore` 补 `__pycache__/`/`*.pyc`；⑥ `package.json` 新增 `check`/`check:rust`/`verify` 一键校验脚本。验证：`tsc --noEmit` 通过、`check-rust-discipline` OK、`cargo test --lib` 145 通过、`node --check worker.js` 通过。
+
+2026-08-24 复核确认 FIX-001/FIX-002/FIX-003 代码已落地（前一工作会话实现，本会话验收）：① D-001 `TtsSynthesisState::begin` 返回 RAII 守卫 `TtsSynthesisGuard`，早退/panic 展开均自动释放单飞槽位，回归测试覆盖「早退后可再次合成」与「panic 展开释放」；② D-002 `memory_bridge.rs:198` 提炼写入后、`agent_tools.rs:159` `memory_save` 后均 emit `memory-updated`；③ D-004 `agentClient.ts` 按 `status` 分流 `tool.start/tool.complete/tool.failed`，`ChatPanel` 按 toolCallId 去重累加并逐工具显示进行中/未完成；④ D-006 `tauri.conf.json` CSP `img-src` 补 `data:`。验证：`tsc --noEmit` 通过、`check-rust-discipline` OK、`cargo test --lib` 145 通过（含 6 项 TTS 专项）、`node --check worker.js` 通过。
+
+2026-08-24 全量 review 一轮（五轴：正确性/可读性/架构/安全/性能），追认登记前序会话已落地的六项修复：D-003（写入/召回阈值统一 `meets_recall_threshold` + prompt 声明门槛 + 审计）、D-005（主对话 `FinalResponse.usage()` 回填 token 用量）、D-007（`cron_create_job` 放开 `task` 字段，前端默认提醒型）、D-009（路径沙箱增加 canonicalize 真实路径层，拦截 junction/symlink/短名绕过，含 symlink 回归测试）、D-013（`save_model_route` 保存后广播事件、错误文案绝对路径清零）、D-014（契约测试改用 `CARGO_MANIFEST_DIR`）。红旗扫描（unwrap/panic/硬编码路径/密钥/eval）无新增问题；`expect("... lock")` 为项目既有 mutex 中毒约定。**遗留**：D-008（`.tmp-p0-006` 开发期模型目录依赖，打包分发前必须解决）、D-011（Cargo.lock 双 rig-core 版本）。MC-007/P8-005/ACC-001 为真实环境人工验收项，无法自动化完成。
+
+2026-08-24 修复最后两项遗留缺陷并二轮 review：① D-008——模型资产迁入数据目录 `models/`（robocopy 后因 Windows 长路径静默丢失 numpy/onnxruntime 两个包，用 `pip install --target` 补齐，BGE-M3 e2e 测试跑通）；`embeddings.rs`/`local_model.rs` 解析器统一为「程序目录 models → 数据目录 models」两候选，删除 `.tmp-p0-006` 祖先回退；bench 脚本默认路径同步；`.tmp-p0-006` 删除。② D-011——直依 `rig-core "=0.36.0"` 替代伞 crate（其 lib 名即 `rig`，代码零改动），Cargo.lock 减 6020 行。验证：`cargo test --lib` 145 通过 + BGE-M3 e2e 1 通过、`tsc --noEmit` 通过、`check-rust-discipline` OK、`node --check worker.js` 通过、编译警告回到基线 4 条。至此 D-001~D-014 全部清零，仅剩三项人工验收（MC-007/P8-005/ACC-001）。
 
 ## 下一任务
 
 严格按优先级推进。一次默认只执行一个任务。
 
-> 说明：下表 P7-004~P7-007 描述的是已移除的 Hermes 托管路径，仅作历史记录保留；自研 rig 内核已于 2026-08-05 全面接管（含 Skills/MCP/长期记忆/会话命名），当前工作见「正在进行」。
+| ID | 优先级 | 任务 | 完成条件 |
+|---|---|---|---|
+| ~~FIX-001~~ | ~~P0~~ | ✅ 2026-08-24 完成：D-001 TTS 槽位改 RAII 守卫，含早退/panic 回归测试 | `cargo test --lib tts_` 6 项全过 |
+| MC-007 | P0 | Minecraft 游戏内实测收尾 | 跟随/采集/合成/熔炼/战斗/建造/生存动作在 ≤1.21.x 世界逐项验证；失败必在游戏内出声；异常有日志定位 |
+| ~~FIX-002~~ | ~~P1~~ | ✅ 2026-08-24 完成：D-002 提炼/保存后 emit `memory-updated`；D-004 `tool-event` 按 status 分流 + 计数去重累加 | 见缺陷表登记 |
+| ~~FIX-003~~ | ~~P1~~ | ✅ 2026-08-24 完成：D-006 CSP `img-src` 补 `data:` | 生产构建二维码可显示（待发布构建复核） |
+| P8-005 | P0 | 阶段 8 验收 | 24h 打扰度与成本实测、恶意画面注入对抗、敏感场景阻断回归 |
+| ACC-001 | P0 | 阶段 3/4/7 桌面验收 | 真实任务、审批、YOLO、取消、跨会话记忆召回/纠正/彻底删除 |
+| ~~CLEAN-001~~ | ~~P2~~ | ✅ 2026-08-24 完成：D-010 死代码与过时文案、D-012 临时产物均已清理 | 见缺陷表登记与变更记录 |
+
+推荐下一步：MC-007 游戏内实测收尾；ACC-001 桌面验收。二者均需真实环境人工操作。
+
+### 历史任务表（仅作记录）
+
+> 下表 P7-004~P7-007 描述的是已移除的 Hermes 托管路径；自研 rig 内核已于 2026-08-05 全面接管（含 Skills/MCP/长期记忆/会话命名）。
 
 | ID | 优先级 | 任务 | 交付物 | 完成条件 |
 |---|---|---|---|---|
@@ -185,8 +239,6 @@
 | P7-005 | P0 | 阿洛娜人格统一 | CSP 人格包、preamble 固定注入、表情标记联动 | rig 内核 preamble 注入 SOUL_PERSONA + SOUL_RULES；表情改模型标记驱动（P8-003）；待闲聊/任务/审批/失败路径桌面验收 |
 | P7-006 | P0 | 长期记忆桥接 | Session 前受控 Context Pack、完成回合候选提炼、证据与删除语义 | rig 内核已实现（发送前召回 + 回合后提炼 + memory_search/save 工具）；跨会话召回/纠正/彻底删除待桌面验收 |
 | P7-007 | P1 | MCP 记忆服务（历史） | `you-ai-memory-mcp` stdio MCP server | 已随 Hermes 移除；agent 主动记忆由内置 memory_search/memory_save 工具承担（免审批、带审计） |
-
-推荐下一步：完成阶段 8 的 P8-005 桌面验收（24h 打扰度/成本实测、注入对抗）与阶段 7 剩余桌面验收（审批、YOLO、取消、跨会话记忆），随后进入阶段 9「巩固与发布」。
 
 ### 阶段 8 任务清单（宠物智能，2026-08-01 用户确认立项）
 
@@ -289,8 +341,9 @@
 | 5 情绪与主动性 | 已退役（架构替换） | PAD 情绪系统与独立关系状态已随「模型标记驱动表情」移除（2026-08 内核切换）；表情由 `[YOU_AI_EXPRESSION]` 白名单枚举驱动，主动交流治理由 P8-001 观察链路继承 |
 | 6 受限工具基础 | 已废弃并删除 | P6-001 至 P6-005 已由 Hermes 取代；旧 Worker、命令、策略和独立面板已删除 |
 | 7 聊天内 Agent | 代码完成，人工验收中 | 自研 rig 内核（2026-08-05 取代 Hermes）：会话/流式/工具循环/审批/Skills/MCP/会话命名均已实现；待真实任务、审批、失败、YOLO、取消及跨会话记忆验收 |
-| 8 宠物智能 | 代码完成，验收中 | P8-001 至 P8-004 均已实现（2026-08-22：P8-002 观察上下文进对话、P8-003 情绪状态进 prompt（适配模型标记驱动的新情绪架构）、P8-004 观察入口收编）；P8-005 自动回归通过，24h 打扰度实测待执行 |
+| 8 宠物智能 | 代码完成，验收中 | P8-001 至 P8-004 均已实现（2026-08-22）；P8-005 自动回归通过，24h 打扰度实测待执行 |
 | 9 巩固与发布 | 未开始 | 原阶段 8，2026-08-01 顺延；依赖前述阶段完成 |
+| 外部集成（HiyoriAI 三阶段） | 代码完成，Minecraft 实测中 | Codex 编码委派、微信 iLink 通道均已落地并通过自动回归；Minecraft 化身已迭代至 MC-006（27 个动作，含建造/生存），游戏内实测进行中 |
 
 ## 已冻结约束
 
@@ -300,7 +353,7 @@
 - 主窗口透明、无边框、始终置顶，位置/尺寸由官方窗口状态插件恢复；鼠标穿透默认关闭且不跨重启持久化，`Ctrl+Shift+Y` 作为恢复热键。
 - React + TypeScript 前端。
 - SQLite/SQLCipher 单一事实源；固定 `rusqlite 0.40.1` 的 SQLCipher vendored OpenSSL 构建与 `sqlite-vec 0.1.9` 静态自动扩展。WAL、版本化迁移和 vec0 索引重建已验证；FTS5 `unicode61` 不提供中文分词，阶段 3 必须单独处理。
-- 本地模型使用隔离 Worker；工具执行统一由 Hermes Runtime 负责，不再保留自制 Tool Worker。
+- 本地模型使用隔离 Worker；工具执行由进程内 rig Agent 内核负责（2026-08-05 起），不保留自制 Tool Worker，也不再依赖 Hermes Runtime。
 - 本地模型基线：P2-001 的 PTT 以独立 `local-model-worker.exe` 处理：主进程向 stdin 发送受长度限制的 16 kHz PCM 二进制协议，Worker 直接调用 Whisper DLL，原始音频不落盘。CUDA 后端必须同时满足可用显存至少 1.5 GiB 和 `ggml-cuda.dll` 实际加载；否则返回 CPU/8 线程结果。Worker 协议错误或超时不退出 UI。P2-002 允许从设置中选择系统默认/指定麦克风及中文/自动识别；常驻策略与 BGE-M3 并发调度留待后续子项。
 - Provider 按能力路由，不在领域层写死 MiMo SDK 或单一“默认大模型”；聊天/代码、视觉、TTS、STT、嵌入必须分别声明 Provider、模型和验证状态。系统托盘和标题栏均打开同一独立设置窗口，当前 Base URL/默认模型与鼠标穿透可在此管理，API Key 仅存 Windows 凭据管理器。
 - 本项目不设置 MiMo 月度费用硬上限，费用由用户自有渠道管理；正式 Provider Adapter 仍须记录 token、延迟、失败类别，并在未来收到 429 时尊重 `Retry-After`。
@@ -338,8 +391,46 @@
 
 - `.reference/N.E.K.O-metadata-cache/` 是首次稀疏克隆失败留下的约 10.25 MB 缓存。它已被 Git 忽略且不影响开发；删除前需要用户确认。
 - 用户已手动清理 `assets/live2d/mari-idol-4k/`、`assets/live2d/mari-idol-8k/`、`assets/live2d/neko-mao-pro/` 与根目录 `阿洛娜4.6版本.zip`；已核对当前仅保留阿洛娜 4.6 资产且代码引用正常。
+- 仓库根残留临时产物（见已知缺陷 D-012）：`.tmp-arona-render*.png`(3)、`.tmp-live2d*.png`(2)、`.tmp-core/`、`.tmp-p0-006/`、`.tmp-p0-007/`、`.tmp-p0-008/`、`scripts/__pycache__/`。其中 `.tmp-p0-006/` **不能直接删**：`embeddings.rs` 的模型根回退路径仍依赖它（D-008），需先修回退逻辑。
+- `p0_008_perception_poc` bin 仍在 `Cargo.toml` 中，每次 `cargo build --bins` 都会编译；阶段 0 已完成，可考虑移除。
 
 ## 变更记录
+
+### 2026-09-30
+
+- **Agent 框架升级第一批（AG-001~AG-006）落地**：依据《Agentic Design Patterns》21 章调研结论（docs 未单独成文，结论已并入各项实现）实施第一批 6 项，全部通过自动回归。
+  - **AG-001 提交级错误三级分类恢复**（`agent.rs`）：流错误按 瞬态（超时/网络/429/5xx）/确定性（鉴权/无效请求/MaxTurns）/未知 分类；瞬态错误仅在「本轮零工具调用且零文本输出且未取消」时静默整轮重试一次（`MAX_SUBMIT_ATTEMPTS=2`，钩子新增 `tool_calls_seen`/`text_seen` 闸门）；确定性/未知错误给可行动中文提示（鉴权→检查设置、MaxTurns→拆任务或「继续」）；失败类别回填 provider_calls（复用用量面板既有映射），attempt_count 记录真实尝试次数。状态码匹配带数字边界（`500` 不命中 `:5000`）。
+  - **AG-002 计划看板**（`agent_tools.rs` + `agent.rs` + 前端）：新增免审批内置工具 `update_plan`（≤12 步、serde 严格枚举 pending/in_progress/done、空 steps 清除）；会话级 `PlanBoard` 挂 `AgentState`；事件 `plan-updated`（`agentClient` 映射 `plan.updated`，ChatPanel 详细窗输入区上方渲染 checklist 卡片，切会话清空）；SOUL_RULES 增补使用纪律（多步任务才用、完成清除）。
+  - **AG-003 截断标记**（`agent_tools.rs` + `agent.rs`）：新助手 `truncate_with_notice`，应用于终端 stdout/stderr、file_read、web_fetch、delegate_task、技能结果（4000）与技能正文（1200）；hook 的工具事件输出（2000）同步加标记；截断处附「原文共 N 字」，模型可收窄命令/分段读取。
+  - **AG-004 子代理升级**（`agent_tools.rs`）：`delegate_task` 新增 `acceptance` 验收判据参数；子代理最终回复要求严格 JSON（done/summary/findings/incomplete，必填字段缺失回退原文展示）；子代理整体失败返回带归因的重规划建议（不再以 Err 中断主循环）。
+  - **AG-005 SOUL 行动纪律 + preamble XML 分区**（`agent.rs` + 测试）：SOUL_RULES 增「先思考后行动」纪律（连败两次必须换方法）；`build_preamble` 全部分区 XML 化（`<persona>/<rules>/<time>/<emotion_state>/<user_instructions>/<skills>/<channel_manual>`），yolo 改写改为作用于 rules 文本后包装。
+  - **AG-006 机器消费输出 schema 校验收口**（`agent_tools.rs` + `proactive.rs`）：update_plan 参数、DelegateResult（done/summary 必填）、InsightDecision（typed serde 替代宽松 Value）全部结构化校验；记忆提炼候选本就 serde 逐行解析，保持不变。
+  - **构建修复（ADR-0008）**：cargo 缓存清理后全量重建的所有链接产物运行即 `0xc0000139`——依赖树把 comctl32 v6-only API（TaskDialogIndirect 等）链入产物但 manifest 缺 Common-Controls v6 SxS 依赖；`build.rs` 显式注入 `/manifestdependency` 修复。排障中曾误判为 PATH DLL 遮蔽（Git Bash 环境内测试进程勿前置 perl/MinGW 目录），证据与 rejected 方案见 `docs/adr/0008-common-controls-v6-manifest.md`。
+  - 变更文件：`src-tauri/src/agent.rs`、`agent_tools.rs`、`proactive.rs`、`build.rs`、`src/hermes/agentClient.ts`、`src/components/ChatPanel.tsx`、`src/App.css`、`YOU_AI_SOLUTION.md`、本文、`docs/adr/README.md`、`docs/adr/0008-*.md`（新）。
+  - 验证：`cargo test --lib` **156 passed / 0 failed / 1 ignored**（基线 140 + 新增 16）；`check-rust-discipline.ps1` 零问题；`pnpm build` 通过。
+  - 剩余风险：AG-002 的 checklist 卡片与 AG-005 的 XML 分区为模型行为类变更，需桌面实测（模型是否按纪律使用 update_plan、表情状态注入改标签后语气连贯性无回归）；重试路径的「零输出瞬态错误」场景需真实 Provider 故障注入验证。
+- **下一任务**：AG-007~AG-011（第二批：循环外评审者、会话巩固调度、审批策略声明化、token 预算与回退、并发优化）与既有 MC-007/P8-005/ACC-001 人工验收并行待排。
+
+### 2026-09-30（第二批）
+
+- **Agent 框架升级第二批（AG-007~AG-011）落地**：
+  - **AG-007 Codex 结果循环外独立评审**（`codex.rs`、`lib.rs`、`UsageStatsPanel.tsx`）：任务完成且结果 ≥150 字时，经 code 路由 critic 复核（结果尾部 3000 字输入、≤150 字中文结论、60s 超时、capability `codex.review` 计入 provider_calls），复核结论以「【独立复核】」附入唤醒文本注入主会话；路由未配置/评审失败按原样唤醒，绝不阻塞或吞掉任务唤醒。
+  - **AG-008 记忆矛盾自动检测挂替代链**（`storage/memory.rs`、`storage/mod.rs`）：候选写入（提炼接受与 `memory_save` 同路径）时按 type+归一化 subject 查同主题活跃记忆，字符二元组 Jaccard 相似度 <0.85 视为事实变更，自动挂替代链（旧记忆 superseded + 版本原因「同主题内容冲突，新版本自动替代」），杜绝同一主题两条矛盾 active 记忆并存；完全重复仍走原 canonical 去重拒绝。**会话巩固调度经评估降级**：逐回合提炼 + 写时矛盾检测已闭环，另立调度器属重复建设（YAGNI）。修复过程中发现并规避 SQLite 陷阱：UPDATE 写入 valid_to 必须用落库后的具体时刻，'now' 字面量会触发 CHECK 约束里 julianday 的非确定性拒绝。
+  - **AG-009 审批策略声明化分级**（`agent_tools.rs`、`agent.rs`、`ChatPanel.tsx`、`App.css`）：`BUILTIN_POLICIES` 声明式策略表（决策+风险等级+原因），`tool_policy()` 查询序 内置表 → 内置名单兜底（Require，防表遗漏）→ 技能名单（Auto）→ 未知（Require，MCP 等外部工具保守弹卡并注明原因）；`approval-request` 携带 `riskLevel/riskReason`，审批卡渲染风险徽标（高=红/中=黄/低=绿）与原因行，治盲批。`web_search`/`web_extract` 降为免审批（联网只读、无本机副作用）。**「外发前确认」开关经评估拒做**：桥接回复对象是已配对 owner 本人，不构成对外披露面，逐句弹卡只会伤害体验。
+  - **AG-010 会话级 token 软预算**（`agent.rs`）：`ConversationRuntime.completion_tokens_total` 累计每轮 completion token，超 300k 软预算即强制历史压缩（`maybe_compress_history(force)` 跳过字符阈值），不硬中断会话，落诊断日志。**Provider 回退链降级为 backlog**：需 settings schema 增加回退路由字段 + 设置 UI，本轮不扩大范围。
+  - **AG-011 web_extract 多 URL 批量**（`agent_tools.rs`）：新增 `urls` 数组参数（与 `url` 合并去重、保序、≤8 个），一次 Tavily 请求批量提取，多结果按来源分节（单节 2000 字截断带标记，总计 8000 字封顶）。**记忆召回 FTS/向量并发经评估拒做**：FTS 毫秒级、embedding 占绝对大头，并发收益可忽略，不值得把调用链改 async。
+  - 变更文件：`src-tauri/src/codex.rs`、`lib.rs`、`agent.rs`、`agent_tools.rs`、`storage/memory.rs`、`storage/mod.rs`、`src/components/ChatPanel.tsx`、`UsageStatsPanel.tsx`、`src/App.css`、`YOU_AI_SOLUTION.md`、本文。
+  - 验证：`cargo test --lib` **160 passed / 0 failed / 1 ignored**、`check-rust-discipline.ps1` 零问题、`pnpm build` 通过。
+  - 剩余风险/backlog：Provider 回退链（待设置 schema）；AG-008 的 0.85 相似度阈值与 AG-007 复核质量需真实使用观察；免审批范围扩大后若被滥用可收紧策略表（单点改动）。
+
+### 2026-08-24
+
+- **全量代码审计与文档同步**：逐文件审读 Rust 后端（34 个源文件）、前端（25 个文件）、Minecraft sidecar、`scripts/`、`personas/arona/`、`docs/`，核对三份主文档与代码实际的偏差并全部修订。
+  - 修订内容：`README.md` 重写「当前状态 / 核心能力 / 技术方向 / 本地开发 / 文档阅读顺序 / 开发约束」，新增运行时路径表与真实验证命令集；`YOU_AI_SOLUTION.md` 升 v2.30——架构图与运行时进程表按实际重画（新增 sidecar/桥接，删除未实现的事件总线与 Tool Worker）、模块边界表补文件名、核心事件表换成实际 emit 事件清单、数据模型表换成真实 14 张表并标注 7 张从未实现的设计表、Provider 层补硬约束常量、Live2D 参数映射修正为真实参数（本模型无 `ParamMouthForm`/`ParamEyeBall*`，视线用 `Param58/59`、Z 轴用 `Param7`）、新增「外部集成通道」「终端命令硬拦截」「工程纪律」章节、感知模式表标注「专注任务」未实现、可观测性章节改为实际三件套；`PROJECT_PROGRESS.md` 重写快照（含代码规模、接口面、真实基线）、新增「已知缺陷」表 D-001~D-014、重排「下一任务」。
+  - 校正的关键事实错误：DB schema 与 settings schema 均为 **v16**（旧文档写 v14/v17）；测试基线为 **140 passed / 1 ignored**（旧文档写 116/119）；四条路由第四条是**会话命名**而非情绪评估；表情白名单是 **13 个**而非「精选 5 个」；文件工具**已有**默认目录沙箱（旧文档写「不构成沙箱」）；Tavily Key 在**凭据管理器**而非 settings.json。
+  - 审计发现 14 项缺陷（见「已知缺陷」表），其中 D-001（TTS 单飞槽位泄漏，会让 TTS 永久失效直到重启）为最高优先修复项。本轮只更新文档，未修改任何实现代码。
+- 验证：`cargo test --manifest-path src-tauri/Cargo.toml --lib` 140 passed / 0 failed / 1 ignored；`scripts/check-rust-discipline.ps1` OK；`pnpm build` 通过；`node --check src-tauri/sidecar/minecraft/worker.js` 通过。
+- 变更文件：`README.md`、`YOU_AI_SOLUTION.md`、`PROJECT_PROGRESS.md`、`docs/adr/0002-live2d-cubism5-pixi.md`、`docs/adr/0003-mimo-capability-provider.md`、`docs/adr/README.md`。
 
 ### 2026-08-22
 
@@ -413,6 +504,13 @@
   - **媒体消息兜底**：owner 发图片/文件/视频时回一句能力说明（「看不懂图片和文件，发文字或语音」），非配对用户不回防骚扰；语音仍走服务端转写不受影响。
   - SOUL 同步：微信/Minecraft 通道回复直接输出纯文本、不加 SPEECH/EXPRESSION 标记（源头减少清洗负担）。
   - 验证：Rust 140 passed / 1 ignored（新增降级/链接/空行压缩/错误翻译等 6 项单测）；纪律检查零问题。
+- **MC 实测排障轮（panic 观测钩子立功）**：
+  - **修：周期性 panic 杀回复任务（「有时不回复」根因）**——`agent.rs:893`/`cron_delivery.rs:100` 两处漏改的裸 `app.state::<crate::ProviderState>()`（此前批量替换只匹配了无 `crate::` 前缀写法），每次会话命名/定时任务 tick 即 panic；panic 所在任务被杀导致在途回复静默丢失。已改 Arc 托管查找。
+  - **修：桥接会话缺工具**——游戏内/微信会话的 agent_config 传了 None，模型只能回答「我没有操作 Minecraft 的能力」；现注册完整工具集（minecraft_companion/coding_agent）。
+  - **修：游戏内指挥撞审批卡**——follow/collect 等世界内动作原需桌面审批，用户在玩游戏没人点批准动作永久挂起；现 minecraft/wechat 桥接会话内 minecraft_companion 自动放行（terminal/file 等危险工具仍审批）。
+  - **修：connect 超时竞态**——进世界加载慢于超时会「Rust 判失败、worker 已进世界」状态分裂；超时放宽至 60s + 失败后查 status 自愈。
+  - **修：sidecar 插件加载崩溃**——mineflayer-auto-eat v5 导出形态变化导致 `plugin needs to be a function`；safeLoadPlugin 兼容函数/{plugin}/{default} 三形态并跳过失败插件；服务端版本不支持的报错翻译为可行动中文提示（当前 mineflayer 最高支持 1.21.11，26.x 版本世界无法进入）。
+  - **观测**：lib setup 安装 panic 钩子落盘诊断日志（本次即靠它定位）；package.json 修正三个不存在的依赖版本号（mineflayer-collectblock@^1.7.0 不存在等）。
 
 ### 2026-08-01
 
@@ -1218,4 +1316,96 @@
 性能记录（2026-07-29）：短句“你好，你今天过得怎么样？”在 RTX 5060 Laptop GPU 上的未命中服务端合成为约 2.16 秒；相同短句的内存缓存命中服务端耗时为 0 ms、端到端 HTTP 约 0.47 秒。CosyVoice 3 原生 `stream=True` 实测首段约 10.08 秒、总计约 10.67 秒，明显慢于当前非流式链路，故未接入桌宠播放。后续若继续追求首声低于 1 秒，需单独评估低延迟 TTS Provider 或经验证的 TensorRT 运行时，不能默认启用该原生流式模式。
 
 待验收：设置页选择本地 CosyVoice、保存后确认服务状态；开启“播放回复”发送短消息，确认真实阿洛娜语音、口型、停止朗读与新消息打断。当前桌宠取消会立即停止等待和播放；CosyVoice 本身尚不能中止已经开始的 GPU 推理，因此下一条本地语音可能会等待该轮完成。
+```
+
+### MC-002 Minecraft 化身智能化升级（借鉴 minecraft-numen）
+
+```text
+任务 ID：MC-002
+状态：代码与自动验证完成；游戏内实测待用户执行
+日期：2026-08-23
+目标：解决「化身笨、消息有时不回、指令不听」：借鉴 Dwinovo/minecraft-numen 的反馈回路、空间表征与工具面设计，升级 mineflayer sidecar 与会话提示。
+已实现：
+- 永不沉默（minecraft.rs）：游戏聊天回复失败（submit 失败/超时/Provider 报错）时也在游戏内回一条 friendly_bridge_error 人话提示并落 diag 日志；空回复回「没接住」兜底；回复期间的积压消息改为拼接（最多 3 条，超出计数说明）而非静默丢弃；CHAT_REPLY_WAIT 300s→600s。
+- 动作面扩容（worker.js + minecraft.rs + agent_tools.rs）：新增 equip（装备物品）、mine（挖掘采集，按 harvestTools 自动装备最合适工具，collect 保留为别名）、craft（按配方合成，缺工作台且背包有 crafting_table 时自动放置）、attack（攻击，自动装备剑/斧）、place（放置方块，缺省放面前）、give（走近并丢物品给玩家）、look（朝向玩家/坐标，免审批）。mine/craft/give/attack 用放宽超时。
+- 感知升级（借鉴 numen 自我中心语义字符网格）：snapshot 返回 17×17 字符网格（@=自己 P=玩家 M=敌对 a=友好 T=树干 o=矿石 ~=水 !=岩浆 等图例行从上往下取每列地表方块 + 实体覆盖层）与 notableBlocks（24 格内矿石/箱子/工作台等含方向与距离）。
+- 教学式反馈回路（numen 核心机制）：worker 侧所有命令错误经 teach() 包装，按错误形态附加「提示：正确做法」（缺工具→equip/craft 木镐；缺工作台→放工作台链路；物品名→英文 ID 示例；寻路失败→看网格分段走）。
+- 玩法手册注入：personas/arona/references/minecraft-playbook.md 经 include_str 作为 MC 会话（key=minecraft）的 extra_preamble（AgentConfig 新增字段，build_preamble 追加在技能清单后），含中文指令→动作映射表、「最终回复即游戏内发言，不要用 say 重复」等铁律；工具 description 同步重写。
+变更文件：src-tauri/sidecar/minecraft/worker.js、src-tauri/src/minecraft.rs、src-tauri/src/agent_tools.rs、src-tauri/src/agent.rs、src-tauri/src/lib.rs、personas/arona/references/minecraft-playbook.md（新增）、PROJECT_PROGRESS.md。
+验证：cargo test 140 passed / 0 failed / 1 ignored；check-rust-discipline.ps1 OK；pnpm build 通过；node --check worker.js 通过。
+待实测：游戏内（≤1.21.x 世界）验证「跟着我」「砍 5 个橡木」「做一把木镐」「打怪」「给我 3 个木头」「看看周围」；观察失败时游戏内是否收到人话提示而非沉默。
+```
+
+### MC-003 Minecraft 化身体验加固（对标 numen 第二批）
+
+```text
+任务 ID：MC-003
+状态：代码与自动验证完成；游戏内实测待用户执行
+日期：2026-08-23
+目标：在 MC-002 基础上继续补齐 numen 式体验：长回复不腰斩、长任务有存在感、死亡不丢进度、生产链闭环（熔炼/箱子）、断线自愈。
+已实现：
+- 回复分段发送（minecraft.rs say_in_game）：游戏聊天 240 字截断改为按 230 字拆多条（400ms 间隔、最多 4 条、超出以省略号收尾），长回复不再被腰斩。
+- 死亡自动回归（worker.js）：记录死亡点，重生后自动喊话并 pathfind 走回捡掉落物；sidecar 状态清理时一并重置。
+- 采集进度自动播报（worker.js）：mine/collect 每批完成且距上次播报 >15s 时自动 bot.chat 进度，玩家看得到化身在干活。
+- smelt 熔炼（worker.js + minecraft.rs）：自动找/放熔炉、自动配燃料（煤/木炭→原木→木板）、等产物出炉（120s 上限），原料/燃料不足报教学式错误；Rust 侧超时 150s。
+- chest 箱子存取（worker.js + minecraft.rs）：list/deposit/withdraw，自动找附近箱子（含木桶/陷阱箱）。
+- 位置记忆（worker.js）：放置或路过 8 格内的工作台/熔炉/箱子记入 rememberedPlaces，方块被挖掉自动失效；snapshot 输出带方向距离，并新增 isDay/isRaining/lastDeath。
+- 断线自动重连（minecraft.rs）：记住最近房间（host/port/username），非主动断开且曾在世界里掉线时 25s 后自动重连一次；连接失败/主动断开/配置更新均不触发，避免重试死循环。
+- 工具 schema 与 playbook 同步：新增 smelt/chest/mode 参数与中文指令映射（烧/熔炼、存取箱子）；playbook 补充位置记忆与昼夜/天气规则、删除手动播报进度要求（已自动化）。
+变更文件：src-tauri/sidecar/minecraft/worker.js、src-tauri/src/minecraft.rs、src-tauri/src/agent_tools.rs、personas/arona/references/minecraft-playbook.md、PROJECT_PROGRESS.md。
+验证：cargo test --lib 140 passed / 0 failed / 1 ignored；check-rust-discipline.ps1 OK；pnpm build 通过；node --check worker.js 通过。
+待实测：长回复分段显示；死亡后自动走回；「烧 8 个生铁」「把石头存进箱子」「箱子里有什么」；被踢后 25s 自动回房间。
+```
+
+### MC-004 Minecraft 建造能力与会话轮次扩容
+
+```text
+任务 ID：MC-004
+状态：代码与自动验证完成；游戏内实测待用户执行
+日期：2026-08-23
+目标：让化身能搞建筑（玩家一句话盖房子），并支撑多步任务不断轮。
+已实现：
+- 建造执行器（worker.js placeBlocks）：按清单逐块放置——自下而上+同层由近及远排序（防悬空、减往返）、距离 >4.5 自动 pathfind 走近（GoalNear 3）、目标格是草/花等附着物先挖掉再放、已是目标方块自动跳过、缺材料记入 missing 继续不中断、失败面逐个换面重试、20s 节流游戏内播报进度、cancel-action 即时停工（每块检查 buildCancelled）。
+- build 动作：模型给绝对坐标清单（≤512 块，大型建筑拆多次），入参校验（英文 ID/数字坐标）。
+- fill 动作：长方体填充（x/y/z 与 x2/y2/z2 对角，≤512 格），hollow=true 只铺外壳（墙体/屋顶省材料）——模型用「地板+空心墙+屋顶」三次 fill 即可盖一栋小房子。
+- MC 会话 max_turns 16→32（agent.rs AgentConfig.max_turns，build_agent 读取；minecraft.rs 化身会话设 32，其余会话保持 16）。
+- 工具 schema/description 与 playbook 同步：build/fill 参数（blocks 数组、x2/y2/z2、hollow）、建造工作流六步（选址→小体量设计→算料补料→分层 fill→看 placed/missing/failed 收尾→cancel 可停）。
+变更文件：src-tauri/sidecar/minecraft/worker.js、src-tauri/src/minecraft.rs、src-tauri/src/agent.rs、src-tauri/src/lib.rs、src-tauri/src/agent_tools.rs、personas/arona/references/minecraft-playbook.md、PROJECT_PROGRESS.md。
+验证：cargo test --lib 140 passed / 0 failed / 1 ignored；check-rust-discipline.ps1 OK；node --check worker.js 通过。
+待实测：「在我旁边盖个小房子」全链路（选址→备料→分层建造→汇报）；建造中途说「停下」验证 cancel；缺料时验证 missing 报告与补料续建。
+```
+
+### MC-005 实测排障：multi_turn 硬编码、合成语义、采集健壮性
+
+```text
+任务 ID：MC-005
+状态：代码与自动验证完成；游戏内复测待用户执行
+日期：2026-08-23
+背景：首次游戏实测暴露——化身执行一段时间后「不回话」。日志定位三条独立 bug。
+已修复：
+- multi_turn(16) 硬编码（agent.rs:720 主对话流）：MC-004 的 max_turns=32 走了 default_max_turns，但 stream_chat 链路被显式 multi_turn(16) 覆盖，化身会话仍 16 轮撞 MaxTurnError 导致整轮回覆失败。改为读 config.max_turns。
+- craft 语义双 bug（worker.js craftItem）：①材料不足被误报成「需要工作台」（recipesFor 材料过滤后返回空，被误判 requiresTable）——现在区分三种情况：无配方（不可合成）/ 确实需要工作台（自动放置）/ 缺材料（从配方 delta 算出「X 需要 N 个、背包只有 M 个」逐项列出）；②bot.craft 的 count 参数是合成次数而非产物数（craft oak_planks count=16 实际要 16 次×4=64 个的材料）——按 recipe.resultCount 换算合成次数。
+- mine 健壮性（worker.js collectBlocks）：批量 16→8；搜索半径先 24 格后 64 格渐进（远距离开路实测卡死 180s 超时）；单批 75s 兜底，超时不吞整次任务、保留已采成果提前收尾。
+- goto/come 命令超时 30s→120s（minecraft.rs）：实测 30s 对跨几十格寻路不够。
+诊断依据：memory-extraction.log 显示 MaxTurnError、craft 误报需要工作台、sprint_log 采集 180s 超时、goto 30s 超时。
+变更文件：src-tauri/src/agent.rs、src-tauri/sidecar/minecraft/worker.js、src-tauri/src/minecraft.rs、PROJECT_PROGRESS.md。
+验证：cargo test --lib 140 passed / 0 failed / 1 ignored；check-rust-discipline.ps1 OK；node --check worker.js 通过。
+待复测：盖房子等多步任务不再撞 16 轮上限；「做个工作台/做木板」材料不足时报具体缺料；远距离采集不再卡死整轮。
+```
+
+### MC-006 借鉴 Minecraft_AI：生存动作补齐与重复失败熔断
+
+```text
+任务 ID：MC-006
+状态：代码与自动验证完成；游戏内实测待用户执行
+日期：2026-08-23
+目标：参考 Mai-xiyu/Minecraft_AI（同为 mineflayer 路线）补齐生存动作面并防「同一失败死循环重试」。
+已实现：
+- 五个新动作（worker.js + minecraft.rs + agent_tools.rs）：dig 按坐标破坏（自动选工具/走近，建筑清障与开门窗）、sleep 睡觉跳过夜晚（自动找 12 格内床、睡到自然醒、白天报错教学）、eat 进食（省略 item 自动选饱食度最高食物，mcData.foodsByName）、fish 钓鱼（自动装备鱼竿/找水/抛竿，超时收竿不算失败）、explore 随机方向探索并汇报发现（矿点/设施/实体，走不到也报半途发现）。
+- 重复失败熔断（minecraft.rs act() 包装层）：同一 action+args 连续失败 ≥2 次时，错误附加「禁止原样重试，换材料/换位置/先 snapshot」；成功即清零；只读查询（discover/status/snapshot）不计入。针对实测中 craft 同一错误连撞 3 次烧轮次的问题。
+- playbook 新增生存优先级（health≤8 先脱战回血、food≤10 先吃、夜晚没床提醒、工具先造后挖、熔断后必须换策略）与新动作中文映射；工具 description 同步。
+- 不搬的部分：Minecraft_AI 的缓存/模式识别系统服务于其「一步一调 LLM」架构，我们是多轮工具调用架构，意义不大，未引入。
+变更文件：src-tauri/sidecar/minecraft/worker.js、src-tauri/src/minecraft.rs、src-tauri/src/agent_tools.rs、personas/arona/references/minecraft-playbook.md、PROJECT_PROGRESS.md。
+验证：cargo test --lib 140 passed / 0 failed / 1 ignored；check-rust-discipline.ps1 OK；pnpm build 通过；node --check worker.js 通过。
+待实测：「睡觉」「吃点东西」「钓鱼」「挖掉那个方块」「去探索一下」；同一失败命令连发验证熔断提示出现。
 ```

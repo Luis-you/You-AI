@@ -180,13 +180,49 @@ impl Storage {
         if has_active_memory_duplicate(&transaction, &canonical_key)? {
             return Err("候选记忆与当前有效记忆重复。".to_string());
         }
+        // AG-008：同主题（type + 归一化 subject）但内容实质不同的新事实，自动挂
+        // 替代链（旧记忆 superseded），避免同一主题出现两条互相矛盾的 active 记忆
+        // （supersede 链只处理显式纠正，管不住这种静默冲突）。
+        let conflict_existing = find_active_subject_conflict(&transaction, &memory)?;
+        let supersedes_id = conflict_existing.as_ref().map(|record| record.id.clone());
 
-        insert_memory(&transaction, &memory_id, &memory, None)?;
+        insert_memory(&transaction, &memory_id, &memory, supersedes_id.as_deref())?;
+        let saved = read_memory(&transaction, &memory_id)?
+            .ok_or_else(|| "候选记忆创建后立即读取失败。".to_string())?;
+        if let Some(old) = &conflict_existing {
+            let old_version_id = new_record_id()?;
+            // 用新记录落库后的 valid_from（COALESCE 已解析具体时刻），不得在
+            // UPDATE 里写 'now' 字面量——CHECK 约束里的 julianday('now') 会被
+            // SQLite 判为非确定性而拒绝整句。
+            let updated = transaction
+                .execute(
+                    "UPDATE memory_items
+                     SET status = 'superseded',
+                         valid_to = CASE
+                             WHEN valid_to IS NULL OR julianday(valid_to) > julianday(?2) THEN ?2
+                             ELSE valid_to
+                         END,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?1 AND status = 'active'",
+                    params![old.id, saved.valid_from],
+                )
+                .map_err(|error| format!("无法标记同主题旧记忆为已替代：{error}"))?;
+            if updated != 1 {
+                return Err("同主题旧记忆状态已变化，候选写入中止。".to_string());
+            }
+            append_memory_version(
+                &transaction,
+                &old_version_id,
+                &old.id,
+                "superseded",
+                Some(SUBJECT_CONFLICT_REASON),
+            )?;
+            remove_memory_search_index(&transaction, &old.id)?;
+            remove_memory_vector_index(&transaction, &old.id)?;
+        }
         append_memory_version(&transaction, &version_id, &memory_id, "created", None)?;
         upsert_memory_search_index(&transaction, &memory_id)?;
         insert_memory_candidate_audit(&transaction, &audit_id, &audit, Some(&memory_id))?;
-        let saved = read_memory(&transaction, &memory_id)?
-            .ok_or_else(|| "候选记忆创建后立即读取失败。".to_string())?;
         transaction
             .commit()
             .map_err(|error| format!("无法提交记忆候选写入事务：{error}"))?;
@@ -1256,6 +1292,60 @@ fn has_active_memory_duplicate(
             |row| row.get::<_, bool>(0),
         )
         .map_err(|error| format!("无法检查重复记忆：{error}"))
+}
+
+// AG-008：同主题记忆矛盾检测——type+归一化 subject 相同但内容实质不同时，
+// 新事实自动替代旧事实（supersede 链），不再静默并存两条矛盾记忆。
+/// 内容相似度低于该值即视为「实质不同」（自动替代阈值）。
+const SUBJECT_CONFLICT_SIMILARITY: f64 = 0.85;
+/// 写入 memory_versions 的固定替代原因（保持简短，兼容 change_reason 长度约束）。
+const SUBJECT_CONFLICT_REASON: &str = "同主题内容冲突，新版本自动替代";
+
+/// 字符二元组 Jaccard 相似度（中文内容的轻量相似度基线，无外部依赖）。
+pub(crate) fn content_similarity(a: &str, b: &str) -> f64 {
+    fn grams(text: &str) -> std::collections::HashSet<(char, char)> {
+        let chars: Vec<char> = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        match chars.len() {
+            0 => std::collections::HashSet::new(),
+            1 => [(chars[0], '\0')].into_iter().collect(),
+            _ => chars.windows(2).map(|window| (window[0], window[1])).collect(),
+        }
+    }
+    let (ga, gb) = (grams(a), grams(b));
+    if ga.is_empty() || gb.is_empty() {
+        return if ga.is_empty() && gb.is_empty() { 1.0 } else { 0.0 };
+    }
+    let intersection = ga.intersection(&gb).count();
+    intersection as f64 / (ga.len() + gb.len() - intersection).max(1) as f64
+}
+
+/// 查找与候选同主题（type + 归一化 subject）但内容实质不同的活跃记忆，
+/// 返回最近更新的一条（无冲突返回 None）。
+fn find_active_subject_conflict(
+    connection: &Connection,
+    memory: &NewMemory<'_>,
+) -> Result<Option<MemoryRecord>, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT item.id, item.type, item.content, item.subject, item.source_event_id,
+                    item.confidence, item.importance, item.sensitivity, item.valid_from,
+                    item.valid_to, item.supersedes_id, item.last_recalled_at, item.status,
+                    item.created_at, item.updated_at, item.deleted_at
+             FROM memory_items AS item
+             WHERE item.status = 'active' AND item.type = ?1 AND lower(trim(item.subject)) = lower(trim(?2))
+             ORDER BY item.updated_at DESC, item.id
+             LIMIT 8",
+        )
+        .map_err(|error| format!("无法准备同主题记忆检索：{error}"))?;
+    let rows = statement
+        .query_map(params![memory.memory_type, memory.subject], map_memory)
+        .map_err(|error| format!("无法执行同主题记忆检索：{error}"))?;
+    let candidates = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("同主题记忆记录解析失败：{error}"))?;
+    Ok(candidates
+        .into_iter()
+        .find(|record| content_similarity(&record.content, memory.content) < SUBJECT_CONFLICT_SIMILARITY))
 }
 
 fn current_iso_timestamp() -> String {

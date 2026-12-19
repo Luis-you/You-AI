@@ -16,8 +16,11 @@ const USER_REQUEST_BEGIN: &str = "[YOU_AI_USER_REQUEST]";
 const MEMORY_CONTEXT_MAX_MEMORIES: usize = 6;
 const MEMORY_CONTEXT_MAX_CONTENT_CHARS: usize = 1_600;
 const EXTRACTION_MAX_TOKENS: u32 = 1_024;
-const MEMORY_RECALL_MIN_CONFIDENCE: f64 = 0.85;
-const MEMORY_RECALL_MIN_IMPORTANCE: f64 = 0.40;
+/// 召回门槛：低于此值的记忆永远不会被注入上下文。
+/// 写入侧必须使用同一组常量（D-003）：否则会产生「写进库里却永不召回」的
+/// 静默无效记忆——用户在管理页看得到，实际却永远不生效，也没有任何审计痕迹。
+pub(crate) const MEMORY_RECALL_MIN_CONFIDENCE: f64 = 0.85;
+pub(crate) const MEMORY_RECALL_MIN_IMPORTANCE: f64 = 0.40;
 
 // 提炼链路长期静默失败过（控制台 eprintln 在 GUI 应用里不可靠），诊断同时写入本地日志文件。
 // 日志含工具参数/输出截断片段，必须限制体积：超过上限即整体轮转为 .old（保留最近一份）。
@@ -41,6 +44,12 @@ pub(crate) fn diag_log(message: &str) {
         use std::io::Write;
         let _ = writeln!(file, "[{now}] {message}");
     }
+}
+
+/// 候选是否达到可召回门槛。写入侧与召回侧共用，防止产生「写进库却永不召回」
+/// 的静默无效记忆（D-003）。
+pub(crate) fn meets_recall_threshold(confidence: f64, importance: f64) -> bool {
+    confidence >= MEMORY_RECALL_MIN_CONFIDENCE && importance >= MEMORY_RECALL_MIN_IMPORTANCE
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -171,6 +180,7 @@ fn build_memory_context_block(memories: &[MemoryRecord]) -> String {
 
 /// 在对话轮次结束后异步提炼记忆候选并写入存储。
 pub(crate) async fn process_completed_turn(
+    app: Option<tauri::AppHandle>,
     storage: Arc<Storage>,
     config: MemoryExtractionConfig,
     hermes_session_id: Option<String>,
@@ -180,6 +190,14 @@ pub(crate) async fn process_completed_turn(
     user_text: String,
     assistant_reply: String,
 ) {
+    // 记忆列表刷新事件（D-002）：无论本轮写入成功、被拒还是失败，
+    // 管理页都应能看到最新状态（含审计原因），因此在函数出口统一广播一次。
+    let notify_updated = |app: &Option<tauri::AppHandle>, created: usize| {
+        if let Some(app) = app {
+            use tauri::Emitter;
+            let _ = app.emit("memory-updated", serde_json::json!({ "created": created }));
+        }
+    };
     let candidates = match run_extraction(&config, Arc::clone(&storage), &user_text, &assistant_reply).await {
         Ok(candidates) => candidates,
         Err(error) => {
@@ -194,6 +212,7 @@ pub(crate) async fn process_completed_turn(
                 "extraction_provider_failed",
                 "openai_compatible",
             );
+            notify_updated(&app, 0);
             return;
         }
     };
@@ -210,10 +229,35 @@ pub(crate) async fn process_completed_turn(
             "no_candidates_extracted",
             "openai_compatible",
         );
+        notify_updated(&app, 0);
         return;
     }
 
+    let mut created = 0usize;
     for candidate in candidates {
+        // 写入前用与召回同一组阈值筛一遍（D-003）：低于召回门槛的候选写进去也
+        // 永远不会被注入，属于静默无效记忆。这里显式拒绝并留审计，管理页可解释。
+        if !meets_recall_threshold(candidate.confidence, candidate.importance) {
+            diag_log(&format!(
+                "memory rejected below recall threshold: {} (confidence={:.2} < {:.2} or importance={:.2} < {:.2})",
+                candidate.subject,
+                candidate.confidence,
+                MEMORY_RECALL_MIN_CONFIDENCE,
+                candidate.importance,
+                MEMORY_RECALL_MIN_IMPORTANCE
+            ));
+            let _ = record_audit(
+                &storage,
+                hermes_session_id.as_deref(),
+                conversation_id.as_deref(),
+                source_user_message_id.as_deref(),
+                source_assistant_message_id.as_deref(),
+                "rejected_policy",
+                "below_recall_threshold",
+                "openai_compatible",
+            );
+            continue;
+        }
         let memory = NewMemory {
             memory_type: &candidate.memory_type,
             content: &candidate.content,
@@ -236,6 +280,7 @@ pub(crate) async fn process_completed_turn(
         };
         match storage.create_memory_with_candidate_audit(memory, audit) {
             Ok(_) => {
+                created += 1;
                 diag_log(&format!("memory created: [{}] {}", candidate.memory_type, candidate.subject));
             }
             Err(error) if error.contains("重复") => {
@@ -266,6 +311,8 @@ pub(crate) async fn process_completed_turn(
             }
         }
     }
+
+    notify_updated(&app, created);
 
     // 在后台补齐新记忆向量；失败不影响本次写入结果。
     let index_storage = Arc::clone(&storage);
@@ -341,9 +388,14 @@ Do NOT extract:\n\
 - The assistant's confirmations or actions (e.g. \"reminder has been set\").\n\n\
 Output one JSON object per line with this exact schema:\n\
 {{\"type\":\"semantic\"|\"episodic\"|\"procedural\"|\"relationship\",\"subject\":\"<short label>\",\"content\":\"<fact>\",\"confidence\":0.0-1.0,\"importance\":0.0-1.0,\"sensitivity\":\"normal\"|\"sensitive\"|\"restricted\"}}\n\n\
+Scoring rules (facts below these thresholds are discarded by the system, so do not pad the list):\n\
+- confidence must be at least {min_confidence:.2}: only output a fact if the turn states it clearly. If you are guessing, do not output it.\n\
+- importance must be at least {min_importance:.2}: only output facts worth recalling in future unrelated conversations.\n\n\
 If no new facts should be extracted, output exactly: NO_CANDIDATES\n\n\
 User: {user_text}\n\
 Assistant: {assistant_reply}",
+        min_confidence = MEMORY_RECALL_MIN_CONFIDENCE,
+        min_importance = MEMORY_RECALL_MIN_IMPORTANCE,
     );
     vec![ChatMessage::new(
         crate::provider::chat::ChatRole::User,
@@ -388,4 +440,33 @@ fn record_audit(
         reason_code,
         extractor,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D-003 回归：写入门槛必须与召回门槛一致，否则会产生
+    /// 「写进库却永不召回」的静默无效记忆。
+    #[test]
+    fn write_threshold_matches_recall_threshold() {
+        assert!(meets_recall_threshold(
+            MEMORY_RECALL_MIN_CONFIDENCE,
+            MEMORY_RECALL_MIN_IMPORTANCE
+        ));
+        // 置信度不足：模型自报 0.7 这类「猜测」候选不再写入。
+        assert!(!meets_recall_threshold(0.70, 0.90));
+        // 重要度不足：一次性琐事不再写入。
+        assert!(!meets_recall_threshold(0.95, 0.20));
+        assert!(meets_recall_threshold(0.95, 0.60));
+    }
+
+    /// 提炼 prompt 必须把两个门槛写进去，让模型自己别产出注定被丢弃的候选。
+    #[test]
+    fn extraction_prompt_declares_thresholds() {
+        let messages = extraction_messages("我喜欢喝冰美式", "记住了，老师。");
+        let prompt = &messages[0].content;
+        assert!(prompt.contains("0.85"), "prompt 必须声明置信度门槛");
+        assert!(prompt.contains("0.40"), "prompt 必须声明重要度门槛");
+    }
 }

@@ -38,7 +38,11 @@ impl LocalTtsRuntime {
         let python = root.join(".venv").join("Scripts").join("python.exe");
         let script = root.join("serve.py");
         if !python.is_file() || !script.is_file() {
-            return Err("本地 CosyVoice 尚未安装；请在 F:\\you_ai\\voice 运行 install.ps1。".to_string());
+            // 不写死机器路径（D-013）：报告实际探测到的目录，便于任意安装位置排障。
+            return Err(format!(
+                "本地 CosyVoice 尚未安装：{} 下缺少 .venv\\Scripts\\python.exe 或 serve.py，请在该目录运行 install.ps1。",
+                root.display()
+            ));
         }
 
         let mut command = Command::new(python);

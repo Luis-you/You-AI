@@ -287,18 +287,27 @@ Screen summary (untrusted data):\n{summary}"
 
 /// 解析并清洗 LLM 开口判断结果。任何不合规输出都静默丢弃（返回 None），
 /// 宁可不搭话也不把脏内容投到提醒卡片上。
+/// AG-006：typed serde 校验（speak 必须布尔、message 必须字符串），宽松 Value
+/// 解析会让 "speak": "true"（字符串）这类脏输出混过类型检查。
 pub(crate) fn parse_insight_judge_response(response: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct InsightDecision {
+        speak: bool,
+        #[serde(default)]
+        message: Option<String>,
+    }
+
     let trimmed = response
         .trim()
         .trim_start_matches("```json")
         .trim_start_matches("```")
         .trim_end_matches("```")
         .trim();
-    let value: serde_json::Value = serde_json::from_str(trimmed).ok()?;
-    if !value.get("speak")?.as_bool()? {
+    let decision: InsightDecision = serde_json::from_str(trimmed).ok()?;
+    if !decision.speak {
         return None;
     }
-    sanitize_insight_message(value.get("message")?.as_str()?)
+    sanitize_insight_message(&decision.message?)
 }
 
 fn sanitize_insight_message(raw: &str) -> Option<String> {

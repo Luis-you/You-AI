@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -198,25 +198,27 @@ fn resolve_model_root() -> Result<PathBuf, String> {
     }
 
     let mut candidates = Vec::new();
-    if let Ok(current_dir) = std::env::current_dir() {
-        candidates.extend(ancestor_model_roots(&current_dir));
-    }
+    // 与 embeddings 解析保持一致（D-008）：只认「可执行文件旁 models」与
+    // 「数据目录 models」两个发布形态位置；历史版本回退到仓库内 `.tmp-p0-006`
+    // 基准目录，打包分发后必然静默失效，已移除。
     if let Ok(current_exe) = std::env::current_exe() {
-        candidates.extend(ancestor_model_roots(&current_exe));
+        if let Some(dir) = current_exe.parent() {
+            candidates.push(dir.join("models"));
+        }
+    }
+    if let Ok(data_dir) = crate::storage::default_data_dir() {
+        candidates.push(data_dir.join("models"));
     }
     candidates
         .into_iter()
         .find_map(|candidate| validate_model_root(candidate).ok())
         .ok_or_else(|| {
-            "找不到已验证的本地 Whisper 模型。请运行 scripts/setup-p0-006-bench.ps1，或设置 YOU_AI_LOCAL_MODEL_ROOT。"
-                .to_string()
+            format!(
+                "找不到已验证的本地 Whisper 模型。请把模型放到「程序目录\\models」或「数据目录\\models」下\
+                 （需含 whisper\\ggml-large-v3-turbo-q5_0.bin 与 whisper\\Release\\whisper.dll），\
+                 或用环境变量 {MODEL_ROOT_ENV} 指定目录。"
+            )
         })
-}
-
-fn ancestor_model_roots(path: &Path) -> Vec<PathBuf> {
-    path.ancestors()
-        .map(|ancestor| ancestor.join(".tmp-p0-006"))
-        .collect()
 }
 
 fn validate_model_root(root: PathBuf) -> Result<PathBuf, String> {

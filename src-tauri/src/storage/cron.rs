@@ -35,6 +35,10 @@ pub(crate) struct NewCronJobInput {
     pub(crate) prompt: String,
     pub(crate) schedule_kind: String,
     pub(crate) schedule_value: String,
+    /// true = 执行型任务（到点由 Agent 真正执行并汇报结果）；
+    /// false / 缺省 = 提醒型（到点只弹气泡 + 播报）。
+    #[serde(default)]
+    pub(crate) task: bool,
 }
 
 /// 计算下一次执行时间（ISO8601 字符串）。

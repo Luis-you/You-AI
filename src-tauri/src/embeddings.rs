@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{Read, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -146,25 +146,27 @@ fn resolve_model_root() -> Result<PathBuf, String> {
     }
 
     let mut candidates = Vec::new();
-    if let Ok(current_dir) = std::env::current_dir() {
-        candidates.extend(ancestor_model_roots(&current_dir));
-    }
+    // 发布形态优先：可执行文件旁的 `models/bge-m3`（打包时随产物分发）。
     if let Ok(current_exe) = std::env::current_exe() {
-        candidates.extend(ancestor_model_roots(&current_exe));
+        if let Some(dir) = current_exe.parent() {
+            candidates.push(dir.join("models"));
+        }
+    }
+    // 用户数据目录：开发机与终端用户都把模型放进 AppData（D-008：
+    // 历史版本还回退到仓库内 `.tmp-p0-006` 基准目录，打包分发后必然静默失效）。
+    if let Ok(data_dir) = crate::storage::default_data_dir() {
+        candidates.push(data_dir.join("models"));
     }
     candidates
         .into_iter()
         .find_map(|candidate| validate_model_root(candidate).ok())
         .ok_or_else(|| {
-            "找不到已验证的本地 BGE-M3 模型。请运行 scripts/setup-p0-006-bench.ps1；将继续使用关键词检索。"
-                .to_string()
+            format!(
+                "找不到本地 BGE-M3 模型，语义召回暂不可用（仍会使用关键词检索）。\
+                 请把模型放到「程序目录\\models」或「数据目录\\models」下（需含 bge-m3\\onnx\\model_int8.onnx、\
+                 bge-m3\\tokenizer.json 与 python-deps），或用环境变量 {MODEL_ROOT_ENV} 指定目录。"
+            )
         })
-}
-
-fn ancestor_model_roots(path: &Path) -> Vec<PathBuf> {
-    path.ancestors()
-        .map(|ancestor| ancestor.join(".tmp-p0-006"))
-        .collect()
 }
 
 fn validate_model_root(root: PathBuf) -> Result<PathBuf, String> {

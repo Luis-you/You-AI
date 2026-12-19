@@ -47,16 +47,27 @@ function normalizePayload(type: string, payload: Record<string, unknown>): Recor
       detail: argsPreview || description,
     };
   }
-  if (type === "tool.complete") {
+  if (type.startsWith("tool.")) {
     return {
       ...payload,
       name: payload.toolName,
       tool_name: payload.toolName,
       tool_call_id: payload.toolCallId ?? payload.id,
-      status: payload.status ?? "completed",
+      status: payload.status ?? (type === "tool.start" ? "running" : "completed"),
     };
   }
   return payload;
+}
+
+/** Rust `tool-event` 携带 status（running / completed / failed）。
+ *  D-004：早期实现一律映射为 `tool.complete`，导致「工具开始」永不被识别——
+ *  同一工具多次调用的计数永远停在 1，「运行中」判定也失真。现按 status 分流。 */
+function resolveEventType(rustEvent: string, payload: Record<string, unknown>): string {
+  if (rustEvent !== "tool-event") return "";
+  const status = String(payload.status ?? "").toLowerCase();
+  if (status === "running") return "tool.start";
+  if (status === "failed") return "tool.failed";
+  return "tool.complete";
 }
 
 class AgentClient {
@@ -97,6 +108,7 @@ class AgentClient {
       ["approval-request", "approval.request"],
       ["agent-error", "error"],
       ["agent-status", "agent.status"],
+      ["plan-updated", "plan.updated"],
     ];
     try {
       // 会话就绪事件（提交早期）：独立于普通事件流，直接回调。
@@ -107,10 +119,12 @@ class AgentClient {
       const stops = await Promise.all(
         mapping.map(([rustEvent, frontendType]) =>
           listen<Record<string, unknown>>(rustEvent, ({ payload }) => {
+            // tool-event 按 status 分流为 tool.start / tool.complete / tool.failed。
+            const type = resolveEventType(rustEvent, payload) || frontendType;
             const event: AgentGatewayEvent = {
-              type: frontendType,
+              type,
               sessionId: typeof payload.sessionId === "string" ? payload.sessionId : undefined,
-              payload: normalizePayload(frontendType, payload),
+              payload: normalizePayload(type, payload),
             };
             for (const listener of [...this.listeners]) listener(event);
           }),

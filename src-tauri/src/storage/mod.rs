@@ -446,6 +446,78 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_same_subject_memory_auto_supersedes() {
+        let dir = temp_data_dir("memory-subject-conflict");
+        let storage = Storage::open_in_dir(&dir).expect("open storage");
+        let original = storage
+            .create_memory(sample_memory("用户最喜欢的颜色是蓝色。"))
+            .expect("create original");
+
+        // 同主题、内容实质不同（事实变更/矛盾）的新事实经候选管线写入：
+        // 自动挂替代链，旧版本 superseded，不再静默并存两条矛盾记忆（AG-008）。
+        let audit = crate::storage::memory::MemoryCandidateAudit {
+            hermes_session_id: None,
+            conversation_id: None,
+            source_user_message_id: None,
+            source_assistant_message_id: None,
+            decision: "accepted",
+            reason_code: "extracted_from_turn",
+            extractor: "openai_compatible",
+        };
+        let conflicting = NewMemory {
+            content: "用户最喜欢的颜色是红色。",
+            valid_from: None,
+            ..sample_memory("unused")
+        };
+        let accepted = storage
+            .create_memory_with_candidate_audit(conflicting, audit)
+            .expect("conflicting candidate accepted with supersede");
+
+        let old = storage
+            .get_memory(&original.id)
+            .expect("read old")
+            .expect("old exists");
+        assert_eq!(old.status, "superseded");
+        assert_eq!(accepted.status, "active");
+        assert_eq!(accepted.supersedes_id.as_deref(), Some(original.id.as_str()));
+        let active = storage.list_active_memories(10).expect("list active");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, accepted.id);
+
+        // 完全重复（同 canonical key）仍走原拒绝路径，不被误判为冲突。
+        let duplicate_audit = crate::storage::memory::MemoryCandidateAudit {
+            hermes_session_id: None,
+            conversation_id: None,
+            source_user_message_id: None,
+            source_assistant_message_id: None,
+            decision: "accepted",
+            reason_code: "extracted_from_turn",
+            extractor: "openai_compatible",
+        };
+        let duplicate = NewMemory {
+            content: "用户最喜欢的颜色是红色。",
+            valid_from: None,
+            ..sample_memory("unused")
+        };
+        assert!(storage
+            .create_memory_with_candidate_audit(duplicate, duplicate_audit)
+            .is_err());
+
+        drop(storage);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_similarity_buckets_chinese_variants() {
+        use crate::storage::memory::content_similarity;
+        assert!(content_similarity("用户最喜欢的颜色是蓝色。", "用户最喜欢的颜色是蓝色。") > 0.99);
+        // 仅关键事实不同：相似度掉出替代阈值（<0.85）。
+        assert!(content_similarity("用户最喜欢的颜色是蓝色。", "用户最喜欢的颜色是红色。") < 0.85);
+        assert_eq!(content_similarity("", "非空"), 0.0);
+        assert_eq!(content_similarity("", ""), 1.0);
+    }
+
+    #[test]
     fn correcting_memory_preserves_old_fact_and_marks_new_fact_active() {
         let dir = temp_data_dir("memory-correction");
         let storage = Storage::open_in_dir(&dir).expect("open storage");

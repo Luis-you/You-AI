@@ -1,5 +1,6 @@
 param(
-    [string]$BenchRoot = (Join-Path $PSScriptRoot "..\.tmp-p0-006"),
+    # 默认读应用数据目录 models/（与运行时一致，D-008）。
+    [string]$BenchRoot = (Join-Path $env:LOCALAPPDATA "com.youai.desktop\data\models"),
     [int]$WhisperThreads = 8,
     [int]$BgeThreads = 8,
     [switch]$UseCuda,

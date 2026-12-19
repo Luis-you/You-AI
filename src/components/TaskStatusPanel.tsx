@@ -134,9 +134,11 @@ export function TaskStatusPanel() {
         });
         return;
       }
-      // 会话恢复推进（新一轮开始/回复完成）后，旧的待确认项视为已处理。
+      // 本轮推进即视为旧待确认项已处理。
+      // D-010：早期还监听 turn.start / message.start，但内核从不发这两个事件；
+      // 现按实际事件（新一轮工具开始 / 回复完成）清理，不再依赖 TTL 兜底。
       if (
-        (event.type === "turn.start" || event.type === "message.start" || event.type === "message.complete") &&
+        (event.type === "message.complete" || event.type === "tool.start") &&
         event.sessionId
       ) {
         for (const [token, approval] of approvalsRef.current) {
